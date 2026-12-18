@@ -6,6 +6,20 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+### Ajouts
+
+- **Des métadonnées propres.** Un système, projet compris, peut maintenant avoir ses propres
+  métadonnées : des champs qu'il renseigne pour lui seul, sans les transmettre aux systèmes qu'il
+  contient. Elles figurent dans l'inspecteur, sur la carte du système et dans les exports, et les
+  IA peuvent aussi en créer.
+
+### Changements
+
+- **Des noms plus clairs pour les métadonnées dans l'inspecteur.** Un système affiche désormais
+  « Métadonnées héritées » (avec le système d'où vient chacune), « Métadonnées propres » et
+  « Métadonnées transmises au contenu », qui remplace « Champs définis ici » et précise que chaque
+  système contenu devra les renseigner.
+
 ## [0.1.0] - 2026-12-18
 
 Première version publique.

@@ -108,12 +108,27 @@ impl Fixture {
     }
 
     pub fn field(&mut self, owner: SystemId, kind: MetadataKind) -> MetadataFieldId {
+        self.scoped_field(owner, kind, MetadataScope::Descendants)
+    }
+
+    /// Champ propre à `owner`, qui ne se transmet pas.
+    pub fn own_field(&mut self, owner: SystemId, kind: MetadataKind) -> MetadataFieldId {
+        self.scoped_field(owner, kind, MetadataScope::Own)
+    }
+
+    fn scoped_field(
+        &mut self,
+        owner: SystemId,
+        kind: MetadataKind,
+        scope: MetadataScope,
+    ) -> MetadataFieldId {
         let field = MetadataField {
             id: MetadataFieldId::new(),
             owner,
             name: "Champ".into(),
             description: String::new(),
             kind,
+            scope,
             required: false,
             order: 0,
         };

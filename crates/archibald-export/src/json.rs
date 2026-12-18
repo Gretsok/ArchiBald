@@ -80,6 +80,7 @@ struct Ancestor {
     strict_dependencies: bool,
     metadata: Vec<MetadataEntry>,
     metadata_fields: Vec<FieldDef>,
+    own_metadata_fields: Vec<FieldDef>,
     dependencies: Vec<DependencyOut>,
 }
 
@@ -110,7 +111,10 @@ struct SystemNode {
     position: PositionJson,
     metadata: Vec<MetadataEntry>,
     missing_required_metadata: Vec<FieldRef>,
+    /// Champs que le système transmet à son contenu.
     metadata_fields: Vec<FieldDef>,
+    /// Champs propres au système : lui seul les renseigne.
+    own_metadata_fields: Vec<FieldDef>,
     dependencies: Vec<DependencyOut>,
     used_by: Vec<DependencyIn>,
     classes: Vec<ClassNode>,
@@ -373,6 +377,11 @@ impl Builder<'_> {
         fields.into_iter().map(Self::field_def).collect()
     }
 
+    fn own_metadata_fields(&self, id: SystemId) -> Vec<FieldDef> {
+        let fields = self.project.own_fields(id);
+        fields.into_iter().map(Self::field_def).collect()
+    }
+
     fn dependencies_of(&self, id: SystemId) -> Vec<DependencyOut> {
         let outgoing = self.dependencies.outgoing(id);
         outgoing.iter().map(|d| self.dep_out(d)).collect()
@@ -417,6 +426,7 @@ impl Builder<'_> {
             strict_dependencies: s.strict_dependencies,
             metadata: self.metadata(s.id).0,
             metadata_fields: self.metadata_fields(s.id),
+            own_metadata_fields: self.own_metadata_fields(s.id),
             dependencies: self.dependencies_of(s.id),
         }
     }
@@ -439,6 +449,7 @@ impl Builder<'_> {
             metadata,
             missing_required_metadata,
             metadata_fields: self.metadata_fields(id),
+            own_metadata_fields: self.own_metadata_fields(id),
             dependencies: self.dependencies_of(id),
             used_by: self
                 .dependencies

@@ -345,6 +345,7 @@ impl Renderer<'_> {
                 let list: Vec<_> = list.lines().map(|l| format!("    {l}")).collect();
                 lines.push(format!("  - {}", list.join("\n").trim_start()));
             }
+            fields.extend(self.own_field_lines(a.id));
             fields.extend(self.field_lines(a.id));
         }
         out.push(lines.join("\n"));
@@ -384,6 +385,11 @@ impl Renderer<'_> {
                 self.t("export.metadata_title"),
                 meta.join("\n")
             ));
+        }
+        let own = self.own_field_lines(s.id);
+        if !own.is_empty() {
+            let title = self.t("export.own_fields_title");
+            out.push(format!("**{title}**\n{}", own.join("\n")));
         }
         let fields = self.field_lines(s.id);
         if !fields.is_empty() {
@@ -432,6 +438,12 @@ impl Renderer<'_> {
     /// Champs qu'un système définit pour son contenu.
     fn field_lines(&self, system: SystemId) -> Vec<String> {
         let fields = self.project.fields_defined_by(system).into_iter();
+        fields.map(|f| self.field_line(f)).collect()
+    }
+
+    /// Champs propres à un système : leur sens éclaire ses valeurs.
+    fn own_field_lines(&self, system: SystemId) -> Vec<String> {
+        let fields = self.project.own_fields(system).into_iter();
         fields.map(|f| self.field_line(f)).collect()
     }
 

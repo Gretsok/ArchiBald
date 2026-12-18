@@ -115,6 +115,14 @@ fn record(entity: &Entity) -> Record {
                 ),
                 ("required", f.required.into()),
                 ("sort_order", f.order.into()),
+                (
+                    "scope",
+                    match f.scope {
+                        MetadataScope::Descendants => "descendants",
+                        MetadataScope::Own => "own",
+                    }
+                    .into(),
+                ),
             ],
         },
         Entity::MetadataValue(v) => Record {
@@ -480,10 +488,18 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
             label: r.text(2)?,
         });
     }
-    for r in conn.query(
-        "SELECT id, owner_id, name, description, kind, required, sort_order FROM metadata_fields",
-        &[],
-    )? {
+    // Une base ouverte en lecture seule n'est pas migrée : avant V3, tout se transmettait.
+    let fields = match schema::read_version(conn)? >= schema::WITH_SCOPE {
+        true => {
+            "SELECT id, owner_id, name, description, kind, required, sort_order, scope \
+             FROM metadata_fields"
+        }
+        false => {
+            "SELECT id, owner_id, name, description, kind, required, sort_order, 'descendants' \
+             FROM metadata_fields"
+        }
+    };
+    for r in conn.query(fields, &[])? {
         let id = r.text(0)?;
         let kind = match r.text(4)?.as_str() {
             "free_text" => MetadataKind::FreeText,
@@ -497,6 +513,11 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
                 name: r.text(2)?,
                 description: r.text(3)?,
                 kind,
+                scope: match r.text(7)?.as_str() {
+                    "descendants" => MetadataScope::Descendants,
+                    "own" => MetadataScope::Own,
+                    other => return Err(corrupt(format!("unknown field scope {other:?}"))),
+                },
                 required: r.flag(5)?,
                 order: to_i32(r.int(6)?)?,
             }

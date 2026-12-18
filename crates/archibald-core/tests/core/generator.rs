@@ -134,6 +134,11 @@ pub fn resolve(step: &Step, p: &Project, ids: &mut Ids) -> Option<Command> {
                 name: name.into(),
                 description,
                 kind: kind(id, b),
+                // Un champ sur trois est propre à son système.
+                scope: match (c / 4) % 3 {
+                    0 => MetadataScope::Own,
+                    _ => MetadataScope::Descendants,
+                },
                 required: c % 2 == 0,
                 order,
             }
@@ -211,6 +216,12 @@ fn resolve_change(step: &Step, p: &Project) -> Option<Command> {
                 Entity::System(x) if other => x.name = text,
                 Entity::System(x) => x.description = text,
                 Entity::MetadataField(x) if other => x.name = text,
+                Entity::MetadataField(x) if c % 3 == 0 => {
+                    x.scope = match x.scope {
+                        MetadataScope::Own => MetadataScope::Descendants,
+                        MetadataScope::Descendants => MetadataScope::Own,
+                    }
+                }
                 Entity::MetadataField(x) => x.order = c as i32,
                 Entity::MetadataValue(_) => return None,
                 Entity::Dependency(x) => x.description = text,
@@ -246,8 +257,7 @@ pub fn check_integrity(p: &Project) {
             Entity::MetadataField(f) => vec![EntityId::System(f.owner)],
             Entity::MetadataValue(v) => {
                 let field = p.metadata_field(v.field).expect("champ de la valeur");
-                assert_ne!(field.owner, v.system);
-                assert!(p.is_ancestor_or_self(field.owner, v.system));
+                assert!(p.field_applies(field, v.system));
                 match (&field.kind, &v.content) {
                     (MetadataKind::FreeText, MetadataContent::Text(_)) => {}
                     (MetadataKind::Enumeration(o), MetadataContent::Option(id)) => {

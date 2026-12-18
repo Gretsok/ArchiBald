@@ -282,7 +282,8 @@ pub enum Operation {
         target: String,
         description: String,
     },
-    /// Define a metadata field for all the descendants of `owner`, not for `owner` itself.
+    /// Define a metadata field for all the descendants of `owner`, not for `owner` itself; with
+    /// `own`, for `owner` alone instead.
     CreateMetadataField {
         #[serde(default, rename = "ref")]
         alias: Option<String>,
@@ -293,9 +294,13 @@ pub enum Operation {
         /// Allowed choices. Omit for a free text field.
         #[serde(default)]
         options: Vec<String>,
-        /// A diagnostic is reported for each descendant that leaves it empty.
+        /// A diagnostic is reported for each system that leaves it empty.
         #[serde(default)]
         required: bool,
+        /// True: the field is filled in by `owner` itself and is not passed down to its
+        /// descendants.
+        #[serde(default)]
+        own: bool,
     },
     UpdateMetadataField {
         /// A reference such as "Owner/Path/Field name".
@@ -313,6 +318,11 @@ pub enum Operation {
         rename_options: BTreeMap<String, String>,
         #[serde(default)]
         required: Option<bool>,
+        /// Switch between a field of the owner itself (true) and one passed down to its
+        /// descendants (false). Values of the systems it no longer applies to are lost.
+        #[serde(default)]
+        own: Option<bool>,
+        /// Position among the fields of the same kind (own or passed down).
         #[serde(default)]
         index: Option<usize>,
     },

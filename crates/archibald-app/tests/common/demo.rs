@@ -3,8 +3,8 @@
 use archibald_core::{
     Attribute, AttributeId, Class, ClassId, Command, Dependency, DependencyId, Entity,
     MetadataContent, MetadataField, MetadataFieldId, MetadataKind, MetadataOption,
-    MetadataOptionId, MetadataValue, Method, MethodId, Parameter, ParameterId, Passing, Position,
-    Project, ReturnValue, System, SystemId, TypeRef, TypeSpec, Workspace,
+    MetadataOptionId, MetadataScope, MetadataValue, Method, MethodId, Parameter, ParameterId,
+    Passing, Position, Project, ReturnValue, System, SystemId, TypeRef, TypeSpec, Workspace,
 };
 
 pub struct Builder(pub Workspace);
@@ -167,6 +167,7 @@ pub fn shop() -> Project {
         name: "Criticité".into(),
         description: "Conséquence d'une panne de ce système.".into(),
         kind: MetadataKind::Enumeration(options),
+        scope: MetadataScope::Descendants,
         required: true,
         order: 0,
     });
@@ -177,6 +178,7 @@ pub fn shop() -> Project {
         name: "Équipe".into(),
         description: String::new(),
         kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
         required: false,
         order: 1,
     });
@@ -189,6 +191,23 @@ pub fn shop() -> Project {
         system: orders,
         field: team,
         content: MetadataContent::Text("Vente".into()),
+    }));
+    // Propre à Commandes : ne se transmet pas à son contenu.
+    let contact = MetadataFieldId::new();
+    b.create(MetadataField {
+        id: contact,
+        owner: orders,
+        name: "Contact".into(),
+        description: "Qui répond des questions sur ce système.".into(),
+        kind: MetadataKind::FreeText,
+        scope: MetadataScope::Own,
+        required: false,
+        order: 0,
+    });
+    b.create(Entity::MetadataValue(MetadataValue {
+        system: orders,
+        field: contact,
+        content: MetadataContent::Text("Camille".into()),
     }));
 
     let customer = b.class(customers, "Client", "Une personne qui achète.", 0.0, 0.0);

@@ -138,11 +138,8 @@ impl Project {
         });
         unique
             && self.metadata_values.values().all(|v| {
-                self.metadata_field(v.field).is_some_and(|f| {
-                    f.kind.accepts(&v.content)
-                        && f.owner != v.system
-                        && self.is_ancestor_or_self(f.owner, v.system)
-                })
+                self.metadata_field(v.field)
+                    .is_some_and(|f| f.kind.accepts(&v.content) && self.field_applies(f, v.system))
             })
     }
 
@@ -336,16 +333,27 @@ impl Project {
         self.ancestors_or_self(id).any(|s| s.id == ancestor)
     }
 
-    /// Champs définis par `owner` pour ses descendants.
-    pub fn fields_defined_by(&self, owner: SystemId) -> Vec<&MetadataField> {
+    /// Champs de `owner` d'une portée donnée, dans l'ordre de leur liste.
+    pub fn fields_of(&self, owner: SystemId, scope: MetadataScope) -> Vec<&MetadataField> {
         let ids = self.index.fields.of(owner);
-        let mut v: Vec<_> = ids.filter_map(|id| self.metadata_field(id)).collect();
+        let fields = ids.filter_map(|id| self.metadata_field(id));
+        let mut v: Vec<_> = fields.filter(|f| f.scope == scope).collect();
         v.sort_by_key(|f| (f.order, f.id));
         v
     }
 
-    /// Champs que `system` peut renseigner : ceux de tous ses ancêtres, racine en premier.
-    pub fn fields_applicable_to(&self, system: SystemId) -> Vec<&MetadataField> {
+    /// Champs définis par `owner` pour ses descendants : ceux qu'il leur transmet.
+    pub fn fields_defined_by(&self, owner: SystemId) -> Vec<&MetadataField> {
+        self.fields_of(owner, MetadataScope::Descendants)
+    }
+
+    /// Champs propres à `system` : lui seul les renseigne, ils ne se transmettent pas.
+    pub fn own_fields(&self, system: SystemId) -> Vec<&MetadataField> {
+        self.fields_of(system, MetadataScope::Own)
+    }
+
+    /// Champs que `system` hérite de tous ses ancêtres, racine en premier.
+    pub fn fields_inherited_by(&self, system: SystemId) -> Vec<&MetadataField> {
         let mut owners: Vec<_> = self
             .ancestors_or_self(system)
             .skip(1)
@@ -356,6 +364,23 @@ impl Project {
             .into_iter()
             .flat_map(|o| self.fields_defined_by(o))
             .collect()
+    }
+
+    /// Champs que `system` peut renseigner : ceux qu'il hérite, puis les siens.
+    pub fn fields_applicable_to(&self, system: SystemId) -> Vec<&MetadataField> {
+        let mut fields = self.fields_inherited_by(system);
+        fields.extend(self.own_fields(system));
+        fields
+    }
+
+    /// Vrai si `system` peut renseigner `field`.
+    pub fn field_applies(&self, field: &MetadataField, system: SystemId) -> bool {
+        match field.scope {
+            MetadataScope::Own => field.owner == system,
+            MetadataScope::Descendants => {
+                field.owner != system && self.is_ancestor_or_self(field.owner, system)
+            }
+        }
     }
 
     /// Le nœud visible dans le graphe de `graph` qui représente `system` (lui-même ou son

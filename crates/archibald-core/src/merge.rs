@@ -23,6 +23,8 @@ pub enum Field {
     /// Type et options d'un champ de métadonnées.
     Kind,
     Required,
+    /// Portée d'un champ de métadonnées : transmis au contenu ou propre.
+    Scope,
     Order,
     /// Valeur d'une métadonnée.
     Content,

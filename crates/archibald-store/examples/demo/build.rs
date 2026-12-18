@@ -4,8 +4,8 @@
 use archibald_core::{
     Attribute, AttributeId, Change, ChangeSet, Class, ClassId, Command, Dependency, DependencyId,
     Entity, MetadataContent, MetadataField, MetadataFieldId, MetadataKind, MetadataOption,
-    MetadataOptionId, Method, MethodId, NodeId, Parameter, ParameterId, Passing, Position, Project,
-    ReturnValue, System, SystemId, TypeRef, TypeSpec, Workspace,
+    MetadataOptionId, MetadataScope, Method, MethodId, NodeId, Parameter, ParameterId, Passing,
+    Position, Project, ReturnValue, System, SystemId, TypeRef, TypeSpec, Workspace,
 };
 use std::collections::HashMap;
 
@@ -217,6 +217,7 @@ impl Builder {
             name: name.into(),
             description: description.into(),
             kind,
+            scope: MetadataScope::Descendants,
             required,
             order,
         };

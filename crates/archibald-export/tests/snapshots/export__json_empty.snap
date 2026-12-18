@@ -32,6 +32,7 @@ expression: "to_json(&p, p.root())"
   "metadata": [],
   "missing_required_metadata": [],
   "metadata_fields": [],
+  "own_metadata_fields": [],
   "dependencies": [],
   "used_by": [],
   "classes": [],

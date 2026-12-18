@@ -8,12 +8,15 @@ use rusqlite::ErrorCode;
 
 /// Migrations dans l'ordre : l'indice + 1 est le numéro de version. Chaque script doit laisser
 /// `schema_version.version` égal à son numéro (le premier crée la table et la ligne).
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3];
 
 pub(crate) const CURRENT_VERSION: i64 = MIGRATIONS.len() as i64;
 
 /// Première version qui a un historique et des transactions.
 pub(crate) const WITH_LOG: i64 = 2;
+
+/// Première version où un champ de métadonnées peut être propre à son système.
+pub(crate) const WITH_SCOPE: i64 = 3;
 
 const V1: &str = "
 CREATE TABLE schema_version (
@@ -196,6 +199,14 @@ CREATE UNIQUE INDEX commits_revision ON commits (revision) WHERE revision IS NOT
 CREATE UNIQUE INDEX commits_seq ON commits (transaction_id, seq) WHERE seq IS NOT NULL;
 
 UPDATE schema_version SET version = 2;
+";
+
+/// Portée des champs de métadonnées. Les champs existants se transmettaient tous au contenu.
+const V3: &str = "
+ALTER TABLE metadata_fields ADD COLUMN scope TEXT NOT NULL DEFAULT 'descendants'
+    CHECK (scope IN ('descendants', 'own'));
+
+UPDATE schema_version SET version = 3;
 ";
 
 /// La base contient-elle un projet ArchiBald (table `schema_version`) ?

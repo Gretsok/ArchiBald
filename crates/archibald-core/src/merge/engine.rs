@@ -541,8 +541,20 @@ impl<'a> Engine<'a> {
             let id = EntityId::MetadataValue(value.system, value.field);
             let field_id = EntityId::MetadataField(field.id);
             let old = self.target.metadata_value(value.system, value.field);
-            let path = Self::lineage(result, value.system);
-            if path.is_some_and(|path| !path[1..].contains(&field.owner)) {
+            if field.scope == MetadataScope::Own {
+                // Une valeur propre ne dépend d'aucun déplacement : seule la portée a pu changer.
+                if field.owner != value.system {
+                    let changed = self.in_play(id) && old != Some(value);
+                    let guilty = if changed {
+                        [id, field_id]
+                    } else {
+                        [field_id, id]
+                    };
+                    self.blame_one(&guilty, CommandError::MetadataNotApplicable);
+                }
+            } else if Self::lineage(result, value.system)
+                .is_some_and(|path| !path[1..].contains(&field.owner))
+            {
                 let mut guilty = vec![id];
                 if old.is_some() {
                     // Elle s'appliquait dans le projet : c'est un déplacement qui l'en empêche.

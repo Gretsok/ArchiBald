@@ -679,7 +679,53 @@ mod tests {
         let version: i64 = conn
             .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, schema::CURRENT_VERSION);
+    }
+
+    #[test]
+    fn v2_fields_are_passed_down_after_migration() {
+        use archibald_core::{Change, MetadataField, MetadataFieldId, MetadataKind, MetadataScope};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v2.archibald");
+        let project = Project::new("ancien");
+        let field = MetadataField {
+            id: MetadataFieldId::new(),
+            owner: project.root(),
+            name: "Langage".into(),
+            description: String::new(),
+            kind: MetadataKind::FreeText,
+            scope: MetadataScope::Descendants,
+            required: false,
+            order: 0,
+        };
+        {
+            let mut conn = Conn::open_sqlite(&path, FileAccess::Create).unwrap();
+            conn.tune_sqlite().unwrap();
+            conn.transaction(TxMode::Write, |c| {
+                c.batch(schema::MIGRATIONS[0])?;
+                c.batch(schema::MIGRATIONS[1])?;
+                repo::initialize(c, &project, 42)?;
+                // Le champ tel qu'une version 2 l'écrivait, sans portée.
+                c.batch(&format!(
+                    "INSERT INTO metadata_fields \
+                     (id, owner_id, name, description, kind, required, sort_order) \
+                     VALUES ('{}', '{}', 'Langage', '', 'free_text', 0, 0);",
+                    field.id.0,
+                    project.root().0
+                ))
+            })
+            .unwrap();
+            assert_eq!(schema::read_version(&mut conn).unwrap(), 2);
+        }
+        let mut expected = project.clone();
+        expected.apply(&ChangeSet(vec![Change::created(field)]));
+        let location = Location::Sqlite(path.clone());
+        let bytes = std::fs::read(&path).unwrap();
+        let (_, snapshot) = Store::open_read_only(&location).unwrap();
+        assert_eq!(snapshot.project, expected);
+        assert!(std::fs::read(&path).unwrap() == bytes);
+        let (_, snapshot) = Store::open(&location).unwrap();
+        assert_eq!(snapshot.project, expected);
     }
 
     #[test]

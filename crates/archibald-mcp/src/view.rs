@@ -99,7 +99,9 @@ fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize,
         }
         return;
     }
-    for f in project.fields_defined_by(id) {
+    let own = project.own_fields(id).into_iter().map(|f| (f, ", own"));
+    let passed = project.fields_defined_by(id).into_iter();
+    for (f, scope) in own.chain(passed.map(|f| (f, ""))) {
         let kind = match &f.kind {
             MetadataKind::FreeText => "text".into(),
             MetadataKind::Enumeration(options) => {
@@ -110,7 +112,7 @@ fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize,
         let required = if f.required { ", required" } else { "" };
         let _ = writeln!(
             out,
-            "{indent}  * {} [metadata field {}] ({kind}{required}){}",
+            "{indent}  * {} [metadata field {}] ({kind}{required}{scope}){}",
             shown(&f.name),
             f.id,
             with_summary(&f.description)

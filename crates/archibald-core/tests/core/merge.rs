@@ -463,6 +463,32 @@ fn metadata_rules_hold_after_merge() {
 }
 
 #[test]
+fn scope_change_and_new_value_conflict() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let a1 = f.system(a, "A1");
+    let field = f.field(a, MetadataKind::FreeText);
+    let set = set_text(a1, field, "x");
+    let mut own = f.project().metadata_field(field).expect("champ").clone();
+    own.scope = MetadataScope::Own;
+    let restrict = Command::Update(own.into());
+    let value = EntityId::MetadataValue(a1, field);
+    let inapplicable = ConflictKind::Invalid(CommandError::MetadataNotApplicable);
+    for (target, incoming, entity) in [
+        (&set, &restrict, EntityId::MetadataField(field)),
+        (&restrict, &set, value),
+    ] {
+        let mut b = Branches::new(&f);
+        b.target.run(target.clone());
+        b.incoming(incoming.clone());
+        assert_eq!(b.conflicts(), [(entity, inapplicable.clone())]);
+        let merged = b.merged(&[(entity, KEEP)]);
+        assert_eq!(&merged, b.target.project());
+        assert!(merged.is_valid());
+    }
+}
+
+#[test]
 fn keeping_target_drops_what_depends_on_the_entity() {
     let mut f = Fixture::new();
     let a = f.system(f.root, "A");

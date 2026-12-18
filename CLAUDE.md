@@ -41,7 +41,10 @@ y compris celles d'une IA (`archibald-mcp`).
 - La racine (`parent == None`) est le projet ; son nom est celui du projet. Ni supprimable ni
   déplaçable.
 - Un champ de métadonnées défini par un système s'applique à **tous ses descendants**, pas à
-  lui-même. Les frères partagent donc la même liste ; chaque niveau peut en ajouter.
+  lui-même (« transmis », `MetadataScope::Descendants`). Les frères partagent donc la même liste ;
+  chaque niveau peut en ajouter. Un champ **propre** (`MetadataScope::Own`) ne s'applique qu'à
+  son système, racine comprise, et ne se transmet pas. Changer la portée efface les valeurs qui ne
+  s'appliquent plus.
 - Donner à un attribut, un paramètre ou un retour le type d'une classe d'un autre système crée la
   dépendance manquante dans la même étape d'annulation. Entre un système et son contenu, la
   dépendance est implicite (`Project::dependency_satisfied`).

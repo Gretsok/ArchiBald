@@ -131,7 +131,10 @@ impl Transaction<'_> {
                 // Les valeurs partent avant les options qu'elles désignent.
                 let values = self.project.values_of_field(field.id);
                 let stale: Vec<_> = values
-                    .filter(|v| !field.kind.accepts(&v.content))
+                    .filter(|v| {
+                        !field.kind.accepts(&v.content)
+                            || !self.project.field_applies(field, v.system)
+                    })
                     .map(|v| EntityId::MetadataValue(v.system, v.field))
                     .collect();
                 stale.into_iter().for_each(|id| self.remove(id));
@@ -345,7 +348,7 @@ impl Transaction<'_> {
             .project
             .metadata_field(field)
             .ok_or(CommandError::NotFound(id))?;
-        if field.owner == system || !self.project.is_ancestor_or_self(field.owner, system) {
+        if !self.project.field_applies(field, system) {
             return Err(CommandError::MetadataNotApplicable);
         }
         Ok(field)
