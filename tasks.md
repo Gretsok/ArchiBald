@@ -61,7 +61,10 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] Branches `main` (versions publiées) et `develop` (prochaine version), règles décrites dans CONTRIBUTING.md
 - [x] README anglais et français orientés utilisateurs ; images générées par l'application (`tests/readme.rs`)
 - [x] Modèles d'issues et de pull request, Dependabot, SECURITY.md, skill `archibald-publier-version`
-- [~] Dépôt public créé, CI et publication vérifiées sur GitHub, version 0.1.0
+- [x] Dépôt public créé ; `develop` et `main` protégées (pull request, contrôles exigés, pas de force-push)
+- [x] CI verte sur GitHub (Linux et Windows avec captures, macOS compilé, PostgreSQL, cargo-deny) ; contrôle « Notes de version » essayé sur une vraie pull request (refus sans note, accord avec l'étiquette)
+- [x] Version 0.1.0 publiée : trois archives et `SHA256SUMS`, liens du README valides, archive Windows téléchargée, somme vérifiée, application lancée
+- [x] `InitialPrompt.txt` retiré ; skill `archibald-flux-de-travail` pour les prochaines sessions
 
 ## Décisions
 | Sujet | Choix | Raison |
