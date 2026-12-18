@@ -50,13 +50,16 @@ impl View<'_> {
             |view, ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let open = view.disclosure(ui, target, &name);
-                let label = view.tr("inspector.field_name");
+                // Le nom seul ne dirait pas, dans la liste, de quel champ il s'agit.
+                let label = view
+                    .lang
+                    .tr_with("inspector.field_name_of", &[("name", &name)]);
                 Field::new(
                     FieldKey::new(target, Slot::Name),
                     &field.name,
-                    Label::Named(label),
+                    Label::Named(&label),
                 )
-                .hint(label)
+                .hint(view.tr("inspector.field_name"))
                 .show(ui, &mut view.fields);
                 open
             },
@@ -151,7 +154,10 @@ impl View<'_> {
                 let remove = self
                     .lang
                     .tr_with("inspector.remove_option", &[("name", &option.label)]);
-                let name = self.tr("inspector.option");
+                let shown = self.name(&option.label);
+                let name = self
+                    .lang
+                    .tr_with("inspector.option_of", &[("name", &shown)]);
                 let mut removed = false;
                 widgets::row(
                     ui,
@@ -161,7 +167,7 @@ impl View<'_> {
                         Field::new(
                             FieldKey::new(target, Slot::Option(option.id)),
                             &option.label,
-                            Label::Named(name),
+                            Label::Named(&name),
                         )
                         .show(ui, fields)
                     },

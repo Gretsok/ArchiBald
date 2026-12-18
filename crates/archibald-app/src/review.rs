@@ -54,12 +54,12 @@ pub struct Review {
 }
 
 impl Review {
-    /// `previous` : relecture précédente du même sujet. Un choix y est repris seulement si le
-    /// conflit est resté exactement le même.
+    /// `previous` : choix de la relecture précédente du même sujet (`kept_choices`). Un choix y
+    /// est repris seulement si le conflit est resté exactement le même.
     pub fn new(
         subject: &Subject,
         data: ReviewData,
-        previous: Option<&Self>,
+        previous: &[(Conflict, Resolution)],
         lang: Lang,
     ) -> Option<Self> {
         let ReviewData { main, transaction } = data;
@@ -96,11 +96,9 @@ impl Review {
             dropped: 0,
         };
         review.merge();
-        for (old, choice) in previous.into_iter().flat_map(Self::choices) {
-            if let Some(choice) = choice
-                && review.conflicts.contains(old)
-            {
-                review.choose(old.entity, choice);
+        for (old, choice) in previous {
+            if review.conflicts.contains(old) {
+                review.choose(old.entity, *choice);
             }
         }
         Some(review)
@@ -134,6 +132,12 @@ impl Review {
             let choice = self.resolutions.get(&conflict.entity).copied();
             (conflict, choice.filter(|_| settled))
         })
+    }
+
+    /// Les choix faits, à reprendre dans la relecture suivante.
+    pub fn kept_choices(&self) -> Vec<(Conflict, Resolution)> {
+        let chosen = self.choices().filter_map(|(c, r)| Some((c.clone(), r?)));
+        chosen.collect()
     }
 
     pub fn unsettled(&self) -> usize {
@@ -359,7 +363,7 @@ mod tests {
         changes.0.extend(rename(&mut theirs, b, "B2").0);
         let subject = Subject::Transaction(id());
         let data = data(&base, base.clone(), changes);
-        let review = Review::new(&subject, data, None, Lang::Fr).unwrap();
+        let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         assert_eq!(review.groups.len(), 2);
         assert_eq!(review.count(), 2);
         let application = review.application(String::new()).unwrap();
@@ -375,7 +379,7 @@ mod tests {
         rename(&mut main, a, "Principale");
         let subject = Subject::Transaction(id());
         let fresh = || data(&base, main.clone(), changes.clone());
-        let mut review = Review::new(&subject, fresh(), None, Lang::Fr).unwrap();
+        let mut review = Review::new(&subject, fresh(), &[], Lang::Fr).unwrap();
         assert_eq!(review.unsettled(), 1);
         assert!(review.application(String::new()).is_none());
 
@@ -399,13 +403,13 @@ mod tests {
         rename(&mut main, a, "Principale");
         let subject = Subject::Transaction(id());
         let read = |main: &Project| data(&base, main.clone(), changes.clone());
-        let mut review = Review::new(&subject, read(&main), None, Lang::Fr).unwrap();
+        let mut review = Review::new(&subject, read(&main), &[], Lang::Fr).unwrap();
         review.choose(EntityId::System(a), Resolution::TakeIncoming);
 
-        let same = Review::new(&subject, read(&main), Some(&review), Lang::Fr).unwrap();
+        let same = Review::new(&subject, read(&main), &review.kept_choices(), Lang::Fr).unwrap();
         assert_eq!(same.unsettled(), 0);
         rename(&mut main, a, "Encore autre chose");
-        let changed = Review::new(&subject, read(&main), Some(&review), Lang::Fr).unwrap();
+        let changed = Review::new(&subject, read(&main), &review.kept_choices(), Lang::Fr).unwrap();
         assert_eq!(changed.unsettled(), 1);
     }
 
@@ -423,7 +427,7 @@ mod tests {
         main.apply(&ChangeSet(vec![Change::deleted(gone)]));
         let subject = Subject::Transaction(id());
         let data = data(&base, main, changes);
-        let mut review = Review::new(&subject, data, None, Lang::Fr).unwrap();
+        let mut review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         assert_eq!(review.dropped(), 0, "nothing is decided yet");
         while let Some(entity) = review.unsettled.first().copied() {
             review.choose(entity, Resolution::KeepTarget);
@@ -479,7 +483,7 @@ mod tests {
         main.apply(&ChangeSet(vec![Change::updated(before, after)]));
         let subject = Subject::Transaction(id());
         let data = data(&base, main, changes);
-        let review = Review::new(&subject, data, None, Lang::Fr).unwrap();
+        let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         assert!(review.application(String::new()).is_some());
         assert_eq!(review.dropped(), 0);
     }
@@ -506,7 +510,7 @@ mod tests {
             transaction: None,
         };
         let subject = Subject::Revert(Box::new(commit));
-        let review = Review::new(&subject, data, None, Lang::Fr).unwrap();
+        let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         let application = review.application("x".into()).unwrap();
         assert_eq!(application.transaction, None);
         main.apply(&application.merged);

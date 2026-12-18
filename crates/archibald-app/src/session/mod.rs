@@ -6,7 +6,7 @@ mod rebase;
 pub mod worker;
 
 use crate::diff::ProjectDiff;
-use analysis::{Findings, Job, Report};
+use analysis::{ExportSpec, Exported, Findings, Job, Report};
 use archibald_core::{ChangeSet, Command, CommandError, EntityId, Project, Workspace};
 use archibald_store::{Location, Revision, Transaction, TransactionId, TransactionStatus};
 use backend::{Connector, Failure};
@@ -86,6 +86,7 @@ impl Opening {
                     jobs,
                     reports,
                     findings: None,
+                    exported: None,
                 }))
             }
             Ok(Reply::OpenFailed(failure)) => OpeningState::Failed(failure),
@@ -135,6 +136,8 @@ pub struct Session {
     jobs: Sender<Job>,
     reports: Receiver<Report>,
     findings: Option<Box<Findings>>,
+    /// Dernier export reçu, qui peut ne plus correspondre au projet affiché.
+    exported: Option<Box<Exported>>,
 }
 
 /// Le projet affiché vient d'être remplacé.
@@ -190,6 +193,20 @@ impl Session {
     /// Vrai si `findings` correspond au projet affiché.
     pub fn is_examined(&self) -> bool {
         self.findings().is_some_and(|f| f.epoch == self.epoch)
+    }
+
+    /// Demande l'export du projet affiché ; il est écrit par le fil des contrôles, qui en tient
+    /// une copie à jour.
+    pub fn ask_export(&mut self, spec: ExportSpec) {
+        let epoch = self.epoch;
+        let _ = self.jobs.send(Job::Export { epoch, spec });
+    }
+
+    /// L'export demandé, s'il est prêt et décrit bien le projet affiché.
+    pub fn exported(&self, spec: ExportSpec) -> Option<&str> {
+        let exported = self.exported.as_deref()?;
+        let current = exported.epoch == self.epoch && exported.spec == spec;
+        current.then_some(exported.text.as_str())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -353,6 +370,7 @@ impl Session {
         while let Ok(report) = self.reports.try_recv() {
             match report {
                 Report::Changed(diff) => self.events.push(Event::Changed(diff)),
+                Report::Exported(exported) => self.exported = Some(exported),
                 Report::Findings(mut findings) => {
                     if findings.epoch != self.epoch
                         && let Some(previous) = &mut self.findings

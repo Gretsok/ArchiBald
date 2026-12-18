@@ -7,7 +7,7 @@ use crate::{
     diff::{ProjectDiff, node_of, path_to_root, surviving_graph},
     draft::{self, Drafts, FieldKey, Slot},
     export_dialog::ExportDialog,
-    history::History,
+    history::{self, History},
     icons::Icon,
     inspector::{Subject, View},
     notices::Notices,
@@ -15,7 +15,12 @@ use crate::{
     review::Subject as ReviewSubject,
     review_dialog::ReviewDialog,
     search,
-    session::{Event, Session, analysis::Findings, backend::FailureKind, worker::Asked},
+    session::{
+        Event, Session,
+        analysis::Findings,
+        backend::FailureKind,
+        worker::{Asked, Waker},
+    },
     settings::Settings,
     text_field::{FieldState, validate_orphans},
     title_block::{self, TitleBlock},
@@ -35,6 +40,7 @@ use egui::{Context, Key, Label, Rect, Role, Sense, Stroke, Ui, UiBuilder, Widget
 use std::{
     collections::{BTreeSet, HashSet},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 
@@ -163,15 +169,24 @@ impl Editor {
                 self.reveal(target, lang);
             }
         }
+        let wake = waker(ctx);
         for event in self.session.take_events() {
-            self.receive(event, lang);
+            self.receive(event, lang, &wake);
         }
         let (session, review) = (&self.session, &mut self.review);
         if let Some(dialog) = review {
             let main = session.revision().number;
-            if dialog.needs_reading(|r| r.is_outdated(main, session.transactions())) {
+            let outdated = dialog.needs_reading(|r| r.is_outdated(main, session.transactions()));
+            // Préparée dans une autre langue : la relire plutôt que la montrer.
+            if dialog.poll(lang) || outdated {
                 self.session.ask_review(dialog.subject().transaction());
             }
+        }
+        if let Some(history) = &mut self.history
+            && history.poll(lang, &wake)
+        {
+            *history = History::new();
+            self.session.ask_history(None);
         }
         self.refresh(lang);
     }
@@ -200,17 +215,17 @@ impl Editor {
         }
     }
 
-    fn receive(&mut self, event: Event, lang: Lang) {
+    fn receive(&mut self, event: Event, lang: Lang, wake: &Waker) {
         match event {
             Event::Changed(diff) => self.announce_reload(&diff, lang),
             Event::Review(data) => {
                 if let Some(dialog) = &mut self.review {
-                    dialog.receive(*data, lang);
+                    dialog.receive(*data, lang, wake.clone());
                 }
             }
             Event::History(page) => {
                 if let Some(history) = &mut self.history {
-                    history.receive(*page, lang);
+                    history.receive(*page, lang, wake.clone());
                 }
             }
             Event::Applied => {
@@ -652,16 +667,21 @@ impl Editor {
                 }
             }
         }
-        let project = self.session.project();
-        let epoch = self.session.epoch();
+        let session = &mut self.session;
         self.export
-            .take_if(|dialog| !dialog.show(ctx, project, epoch, lang, out));
+            .take_if(|dialog| !dialog.show(ctx, session, lang, out));
         let location = &self.session.location;
         self.ai
             .take_if(|dialog| !dialog.show(ctx, location, env.ai_server, lang, out));
         self.new_transaction_dialog(ctx, lang, out);
+        let wake = waker(ctx);
+        let shown = history::Shown {
+            lang,
+            now_ms: env.now_ms,
+            wake: &wake,
+        };
         self.history
-            .take_if(|history| !history.show(ctx, lang, env.now_ms, out));
+            .take_if(|history| !history.show(ctx, shown, out));
         self.review
             .take_if(|dialog| !dialog.show(ctx, lang, env.now_ms, out));
         if self.confirm_discard {
@@ -1093,4 +1113,10 @@ fn error_key(error: &CommandError) -> &'static str {
         CommandError::MetadataTypeMismatch => "command.metadata_mismatch",
         CommandError::OwnerIsFixed => "command.owner_is_fixed",
     }
+}
+
+/// Redessine l'interface quand un calcul fait à part est prêt.
+fn waker(ctx: &Context) -> Waker {
+    let ctx = ctx.clone();
+    Arc::new(move || ctx.request_repaint())
 }

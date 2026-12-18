@@ -334,3 +334,42 @@ fn a_project_reopened_at_once_has_the_last_text_typed() {
     app.until("open again", |a| a.harness.state().editor().is_some());
     assert!(app.project().systems().any(|s| s.name == "Caisse"));
 }
+
+/// Un lecteur d'écran lit le nom seul : dans une liste, il doit dire de quelle ligne il s'agit.
+#[test]
+fn repeated_fields_say_which_element_they_edit() {
+    let mut app = App::shop(Options::default());
+    let named = |app: &App, name: &str| app.harness.query_all_by_label(name).next().is_some();
+    // La racine, affichée au départ, définit deux champs.
+    assert!(named(&app, "Nom du champ Criticité"));
+    assert!(named(&app, "Nom du champ Équipe"));
+    assert!(!named(&app, "Nom du champ"));
+
+    app.go_to("Commande");
+    assert!(named(&app, "Nom de total"));
+    assert!(named(&app, "Nom de lignes"));
+    assert!(named(&app, "Nom de valider"));
+    let inputs = app
+        .harness
+        .query_all_by(|n| n.role() == Role::TextInput && n.label().as_deref() == Some("Nom"));
+    assert_eq!(inputs.count(), 1, "the class only");
+
+    // Deux lignes dépliées à la fois : leurs détails doivent rester distincts à l'oreille.
+    app.click("Déplier total");
+    app.click("Déplier lignes");
+    for name in ["total", "lignes"] {
+        assert!(named(&app, &format!("Description de {name}")), "{name}");
+        assert!(named(&app, &format!("Passage de {name}")), "{name}");
+    }
+    let bare = app
+        .harness
+        .query_all_by(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some("Passage"));
+    assert_eq!(bare.count(), 0);
+    let combo = |label: &str| {
+        let label = label.to_owned();
+        app.harness
+            .query_all_by(move |n| n.role() == Role::ComboBox && n.label() == Some(label.clone()))
+            .count()
+    };
+    assert_eq!(combo("Passage de total"), 1);
+}

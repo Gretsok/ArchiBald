@@ -208,6 +208,12 @@ pub fn hint(ui: &mut Ui, text: &str) {
     ui.add(Label::new(small(ui, text)).wrap());
 }
 
+/// Calcul en cours, dit par un texte que lit le lecteur d'écran. Sans animation : elle
+/// redessinerait l'interface à chaque image pour un calcul qui dure à peine.
+pub fn busy(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).weak());
+}
+
 /// Ligne dont la droite est réservée à de petits boutons : `right` est dessiné à droite après
 /// `left`, qui occupe tout le reste. `state` est prêté tour à tour aux deux.
 pub fn row<S: ?Sized, R>(

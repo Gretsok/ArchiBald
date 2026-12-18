@@ -13,8 +13,9 @@ use crate::{
 };
 use archibald_core::{EntityId, NodeId};
 use egui::{
-    Align2, Color32, FontId, Galley, Painter, Shape, Stroke, StrokeKind,
+    Align, Color32, FontId, Galley, Painter, Shape, Stroke, StrokeKind,
     emath::{Pos2, Rect, Vec2, pos2, vec2},
+    text::LayoutJob,
 };
 use std::{collections::HashSet, sync::Arc};
 
@@ -249,9 +250,15 @@ impl Pencil<'_> {
             out.push(Shape::rect_filled(rect, 0, back));
             let size = LABEL_SIZE * step_zoom(zoom_step(self.zoom()));
             let font = FontId::proportional(size);
-            let galley = self.painter.layout_no_wrap(label.text.clone(), font, color);
-            let at = Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
-            out.push(Shape::galley(self.crisp(at.min), galley, color));
+            // Un texte sur deux lignes : chacune centrée sur la flèche.
+            let mut job = LayoutJob::simple(label.text.clone(), font, color, f32::INFINITY);
+            job.halign = Align::Center;
+            let galley = self.painter.layout_job(job);
+            // Le bord gauche calé sur le pixel, comme pour tout texte : l'ancre d'un texte centré
+            // est son milieu.
+            let half = vec2(galley.size().x / 2.0, 0.0);
+            let corner = rect.center() - galley.size() / 2.0;
+            out.push(Shape::galley(self.crisp(corner) + half, galley, color));
         }
         let flagged = match &scene.content.edges[i].kind {
             EdgeKind::Direct { id, .. } => self.flagged.contains(&EntityId::Dependency(*id)),

@@ -2,11 +2,12 @@
 
 use crate::{
     action::Action,
+    background::Background,
     dialog,
     icons::Icon,
     review::{self, Group},
     review_dialog::{byline, list_height, show_groups},
-    session::worker::{HistoryPage, PAGE},
+    session::worker::{HistoryPage, PAGE, Waker},
     widgets::{self, Look},
 };
 use archibald_canvas::theme::Palette;
@@ -18,6 +19,7 @@ use egui::{
     Align2, Context, Role, ScrollArea, Sense, Stroke, TextStyle, TextWrapMode, Ui, WidgetInfo,
     WidgetText, vec2,
 };
+use std::sync::Arc;
 
 const ROW: f32 = 42.0;
 
@@ -40,18 +42,50 @@ impl Entry {
     }
 }
 
+/// Une page de l'historique, décrite à part.
+struct Read {
+    lang: Lang,
+    /// Première page : elle remplace tout ce qui était lu.
+    newest: Option<Arc<Project>>,
+    oldest: Project,
+    entries: Vec<Entry>,
+    complete: bool,
+    damaged: bool,
+}
+
+/// Commit dont on lit le détail ; `groups` manque le temps de le décrire.
+struct Opened {
+    index: usize,
+    lang: Lang,
+    groups: Option<Vec<Group>>,
+}
+
+/// Ce dont la fenêtre a besoin pour s'afficher.
+#[derive(Clone, Copy)]
+pub struct Shown<'a> {
+    pub lang: Lang,
+    pub now_ms: i64,
+    pub wake: &'a Waker,
+}
+
 #[derive(Default)]
 pub struct History {
     entries: Vec<Entry>,
-    /// Le projet après le commit le plus récent, et avant le plus ancien déjà lu.
-    newest: Option<Project>,
+    /// Le projet après le commit le plus récent, et avant le plus ancien déjà lu. `oldest` manque
+    /// pendant la description d'une page, qui part de lui.
+    newest: Option<Arc<Project>>,
     oldest: Option<Project>,
     complete: bool,
     /// Un commit plus ancien ne s'annule pas en un projet cohérent : la lecture s'arrête avant lui.
     damaged: bool,
     reading: bool,
-    /// Commit dont on lit le détail.
-    opened: Option<(usize, Vec<Group>)>,
+    opened: Option<Opened>,
+    /// Langue des titres affichés.
+    lang: Option<Lang>,
+    /// Sur un grand projet, annuler et décrire des commits prend plusieurs images : c'est fait à
+    /// part.
+    pages: Background<Read>,
+    details: Background<(usize, Lang, Vec<Group>)>,
 }
 
 impl History {
@@ -62,41 +96,55 @@ impl History {
         }
     }
 
-    pub fn receive(&mut self, page: HistoryPage, lang: Lang) {
-        if let Some(main) = page.main {
-            *self = Self {
-                newest: Some(main.project.clone()),
-                oldest: Some(main.project),
-                ..Self::default()
-            };
-        } else if page.before != self.last_revision() {
-            return;
-        }
-        self.reading = false;
-        self.complete = page.commits.len() < PAGE;
-        let Some(after) = &mut self.oldest else {
-            return;
+    /// Décrit la page reçue, hors du fil d'interface ; `poll` la reçoit.
+    pub fn receive(&mut self, page: HistoryPage, lang: Lang, wake: Waker) {
+        let (start, fresh) = match page.main {
+            Some(main) => (main.project, true),
+            None if page.before != self.last_revision() => return,
+            None => match self.oldest.take() {
+                Some(oldest) => (oldest, false),
+                None => return,
+            },
         };
-        // Un commit sépare toujours les deux projets. Une seule copie pour toute la page : sur un
-        // grand projet, en faire une par commit figeait l'interface une demi-seconde.
-        let mut before = after.clone();
-        for commit in page.commits {
-            let undo = commit.changes.inverse();
-            before.apply(&undo);
-            if !before.is_valid() {
-                // Base modifiée par un autre outil : ne rien parcourir de ce projet-là.
-                self.damaged = true;
-                self.complete = true;
-                break;
+        let commits = page.commits;
+        self.pages
+            .start(wake, move || describe(start, fresh, commits, lang));
+    }
+
+    /// Reçoit ce qui a été décrit à part. Vrai s'il faut tout relire : la langue a changé.
+    pub fn poll(&mut self, lang: Lang, wake: &Waker) -> bool {
+        if let Some(read) = self.pages.poll() {
+            if read.lang != lang {
+                return true;
             }
-            let title = if commit.signature.message.trim().is_empty() {
-                summarize(&before, after, &commit.changes, lang)
-            } else {
-                commit.signature.message.clone()
-            };
-            after.apply(&undo);
-            self.entries.push(Entry { commit, title });
+            if read.newest.is_some() {
+                self.entries.clear();
+                self.opened = None;
+                self.damaged = false;
+                self.newest = read.newest;
+            }
+            self.entries.extend(read.entries);
+            self.oldest = Some(read.oldest);
+            self.complete = read.complete;
+            self.damaged |= read.damaged;
+            self.reading = false;
+            self.lang = Some(lang);
         }
+        if self.lang.is_some_and(|shown| shown != lang) && !self.pages.is_running() {
+            return true;
+        }
+        if let Some((index, at, groups)) = self.details.poll()
+            && let Some(opened) = &mut self.opened
+            && (opened.index, opened.lang) == (index, at)
+        {
+            opened.groups = Some(groups);
+        }
+        if let Some(opened) = &self.opened
+            && opened.lang != lang
+        {
+            self.open(opened.index, lang, wake.clone());
+        }
+        false
     }
 
     /// La lecture demandée a échoué. Faux s'il n'y a rien à montrer.
@@ -109,50 +157,66 @@ impl History {
         self.entries.last()?.commit.revision
     }
 
-    /// Changements du commit, décrits avec les noms de son époque.
-    fn open(&mut self, index: usize, lang: Lang) {
-        let Some(mut after) = self.newest.clone() else {
+    /// Décrit, à part, les changements du commit avec les noms de son époque.
+    fn open(&mut self, index: usize, lang: Lang, wake: Waker) {
+        let Some(newest) = self.newest.clone() else {
             return;
         };
-        for entry in &self.entries[..index] {
-            after.apply(&entry.commit.changes.inverse());
-        }
-        let changes = &self.entries[index].commit.changes;
-        let mut before = after.clone();
-        before.apply(&changes.inverse());
-        self.opened = Some((index, review::group(&before, &after, changes, lang)));
+        let Some(entry) = self.entries.get(index) else {
+            return;
+        };
+        let changes = entry.commit.changes.clone();
+        let later: Vec<_> = self.entries[..index]
+            .iter()
+            .map(|e| e.commit.changes.clone())
+            .collect();
+        self.opened = Some(Opened {
+            index,
+            lang,
+            groups: None,
+        });
+        self.details.start(wake, move || {
+            let mut after = Project::clone(&newest);
+            for changes in &later {
+                after.apply(&changes.inverse());
+            }
+            let mut before = after.clone();
+            before.apply(&changes.inverse());
+            (index, lang, review::group(&before, &after, &changes, lang))
+        });
     }
 
     /// Faux quand la fenêtre doit se fermer.
-    pub fn show(&mut self, ctx: &Context, lang: Lang, now_ms: i64, out: &mut Vec<Action>) -> bool {
+    pub fn show(&mut self, ctx: &Context, env: Shown<'_>, out: &mut Vec<Action>) -> bool {
+        let lang = env.lang;
         let title = lang.tr("history.title");
         let close = lang.tr("app.close");
         let ((), closed) = dialog::show(ctx, "history", title, close, 680.0, |ui, _| {
             let height = list_height(ui, 250.0, 500.0);
             match self.opened.take() {
-                Some((index, groups)) => {
-                    if self.detail(ui, lang, now_ms, height, index, &groups, out) {
-                        self.opened = Some((index, groups));
+                Some(opened) => {
+                    if self.detail(ui, lang, env.now_ms, height, &opened, out) {
+                        self.opened = Some(opened);
                     }
                 }
-                None => self.list(ui, lang, now_ms, height, out),
+                None => self.list(ui, env, height, out),
             }
         });
         !closed
     }
 
-    fn list(&mut self, ui: &mut Ui, lang: Lang, now_ms: i64, height: f32, out: &mut Vec<Action>) {
+    fn list(&mut self, ui: &mut Ui, env: Shown<'_>, height: f32, out: &mut Vec<Action>) {
+        let Shown { lang, now_ms, wake } = env;
         widgets::hint(ui, lang.tr("history.help"));
         ui.add_space(6.0);
         if self.entries.is_empty() {
-            let text = if self.reading {
-                "review.reading"
+            if self.reading {
+                widgets::busy(ui, lang.tr("review.reading"));
             } else if self.damaged {
-                "history.damaged"
+                ui.label(lang.tr("history.damaged"));
             } else {
-                "history.empty"
-            };
-            ui.label(lang.tr(text));
+                ui.label(lang.tr("history.empty"));
+            }
             return;
         }
         let mut opened = None;
@@ -184,23 +248,21 @@ impl History {
                 }
             });
         if let Some(index) = opened {
-            self.open(index, lang);
+            self.open(index, lang, wake.clone());
         }
     }
 
     /// Faux pour revenir à la liste.
-    #[expect(clippy::too_many_arguments, reason = "display context, used once")]
     fn detail(
         &self,
         ui: &mut Ui,
         lang: Lang,
         now_ms: i64,
         height: f32,
-        index: usize,
-        groups: &[Group],
+        opened: &Opened,
         out: &mut Vec<Action>,
     ) -> bool {
-        let Some(entry) = self.entries.get(index) else {
+        let Some(entry) = self.entries.get(opened.index) else {
             return false;
         };
         let mut stay = true;
@@ -216,9 +278,12 @@ impl History {
             .id_salt("changes")
             .max_height(height)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
-                let mut go = |entity| out.push(Action::RevealIn(None, entity));
-                show_groups(ui, lang, groups, &mut go);
+            .show(ui, |ui| match &opened.groups {
+                Some(groups) => {
+                    let mut go = |entity| out.push(Action::RevealIn(None, entity));
+                    show_groups(ui, lang, groups, &mut go);
+                }
+                None => widgets::busy(ui, lang.tr("review.reading")),
             });
         dialog::buttons(ui, |ui| {
             let revert = lang.tr("history.revert");
@@ -227,6 +292,43 @@ impl History {
             }
         });
         stay
+    }
+}
+
+/// Remonte les commits d'une page à partir du projet qui les suit.
+fn describe(start: Project, fresh: bool, commits: Vec<LoggedCommit>, lang: Lang) -> Read {
+    let newest = fresh.then(|| Arc::new(start.clone()));
+    let mut after = start;
+    let mut complete = commits.len() < PAGE;
+    let mut damaged = false;
+    let mut entries = Vec::new();
+    // Un commit sépare toujours les deux projets. Une seule copie pour toute la page : sur un
+    // grand projet, en faire une par commit coûtait une demi-seconde.
+    let mut before = after.clone();
+    for commit in commits {
+        let undo = commit.changes.inverse();
+        before.apply(&undo);
+        if !before.is_valid() {
+            // Base modifiée par un autre outil : ne rien parcourir de ce projet-là.
+            damaged = true;
+            complete = true;
+            break;
+        }
+        let title = if commit.signature.message.trim().is_empty() {
+            summarize(&before, &after, &commit.changes, lang)
+        } else {
+            commit.signature.message.clone()
+        };
+        after.apply(&undo);
+        entries.push(Entry { commit, title });
+    }
+    Read {
+        lang,
+        newest,
+        oldest: after,
+        entries,
+        complete,
+        damaged,
     }
 }
 
@@ -297,6 +399,52 @@ mod tests {
     use super::*;
     use archibald_core::{Change, ChangeSet, Position, System};
     use archibald_store::{CommitId, Revision, Signature, Snapshot};
+    use std::time::Duration;
+
+    fn wake() -> Waker {
+        Arc::new(|| {})
+    }
+
+    /// Fait vivre la fenêtre jusqu'à la fin des calculs ; vrai s'il a fallu tout relire.
+    fn wait(history: &mut History, lang: Lang) -> bool {
+        let mut again = false;
+        for _ in 0..5000 {
+            again |= history.poll(lang, &wake());
+            if !history.pages.is_running() && !history.details.is_running() {
+                return again;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("timeout");
+    }
+
+    fn groups(history: &History) -> &[Group] {
+        let opened = history.opened.as_ref().unwrap();
+        opened.groups.as_deref().unwrap()
+    }
+
+    /// Un système créé puis renommé.
+    fn renamed() -> HistoryPage {
+        let mut project = Project::new("P");
+        let system = System::new(Some(project.root()), "Ancien", Position::default());
+        let create = ChangeSet(vec![Change::created(system.clone())]);
+        let renamed = System {
+            name: "Nouveau".into(),
+            ..system.clone()
+        };
+        let rename = ChangeSet(vec![Change::updated(system, renamed)]);
+        project.apply(&create);
+        project.apply(&rename);
+        let revision = Revision {
+            number: 3,
+            updated_at_ms: 0,
+        };
+        HistoryPage {
+            before: None,
+            commits: vec![commit(3, rename, "Renommage"), commit(2, create, "")],
+            main: Some(Snapshot { project, revision }),
+        }
+    }
 
     fn commit(revision: i64, changes: ChangeSet, message: &str) -> LoggedCommit {
         LoggedCommit {
@@ -315,34 +463,40 @@ mod tests {
 
     #[test]
     fn commits_are_described_as_they_were_at_the_time() {
-        let mut project = Project::new("P");
-        let system = System::new(Some(project.root()), "Ancien", Position::default());
-        let create = ChangeSet(vec![Change::created(system.clone())]);
-        let renamed = System {
-            name: "Nouveau".into(),
-            ..system.clone()
-        };
-        let rename = ChangeSet(vec![Change::updated(system, renamed)]);
-        project.apply(&create);
-        project.apply(&rename);
-
         let mut history = History::new();
-        let revision = Revision {
-            number: 3,
-            updated_at_ms: 0,
-        };
-        let page = HistoryPage {
-            before: None,
-            commits: vec![commit(3, rename, "Renommage"), commit(2, create, "")],
-            main: Some(Snapshot { project, revision }),
-        };
-        history.receive(page, Lang::Fr);
+        history.receive(renamed(), Lang::Fr, wake());
+        assert!(
+            history.entries.is_empty() && history.reading,
+            "described apart"
+        );
+        assert!(!wait(&mut history, Lang::Fr));
         assert_eq!(history.entries[0].title, "Renommage");
         assert!(history.entries[1].title.contains("Ancien"));
-        assert!(history.complete);
-        history.open(1, Lang::Fr);
-        let (_, groups) = history.opened.as_ref().unwrap();
-        assert!(groups[0].lines[0].title.contains("Ancien"));
+        assert!(history.complete && !history.reading);
+        history.open(1, Lang::Fr, wake());
+        wait(&mut history, Lang::Fr);
+        assert!(groups(&history)[0].lines[0].title.contains("Ancien"));
+    }
+
+    #[test]
+    fn what_was_described_in_another_language_is_not_shown() {
+        let mut history = History::new();
+        history.receive(renamed(), Lang::Fr, wake());
+        // La langue change pendant le calcul : tout est à relire.
+        assert!(wait(&mut history, Lang::En));
+        assert!(history.entries.is_empty());
+
+        let mut history = History::new();
+        history.receive(renamed(), Lang::En, wake());
+        assert!(!wait(&mut history, Lang::En));
+        history.open(1, Lang::En, wake());
+        assert!(!wait(&mut history, Lang::En));
+        let english = groups(&history)[0].lines[0].title.clone();
+        // Ce qui est affiché aussi : la liste est à relire, le détail se décrit à nouveau.
+        assert!(history.poll(Lang::Fr, &wake()));
+        history.lang = Some(Lang::Fr);
+        wait(&mut history, Lang::Fr);
+        assert_ne!(groups(&history)[0].lines[0].title, english);
     }
 
     /// Une base modifiée à la main peut décrire un passé impossible.
@@ -380,11 +534,13 @@ mod tests {
             ],
             main: Some(Snapshot { project, revision }),
         };
-        history.receive(page, Lang::Fr);
+        history.receive(page, Lang::Fr, wake());
+        wait(&mut history, Lang::Fr);
         assert_eq!(history.entries.len(), 1);
         assert!(history.damaged && history.complete);
-        history.open(0, Lang::Fr);
-        assert!(history.opened.is_some());
+        history.open(0, Lang::Fr, wake());
+        wait(&mut history, Lang::Fr);
+        assert!(!groups(&history).is_empty());
     }
 
     #[test]
@@ -395,7 +551,8 @@ mod tests {
             commits: vec![commit(8, ChangeSet::default(), "x")],
             main: None,
         };
-        history.receive(page, Lang::Fr);
-        assert!(history.entries.is_empty());
+        history.receive(page, Lang::Fr, wake());
+        wait(&mut history, Lang::Fr);
+        assert!(history.entries.is_empty() && history.reading);
     }
 }

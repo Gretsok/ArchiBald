@@ -7,7 +7,11 @@
 use super::worker::Waker;
 use crate::diff::ProjectDiff;
 use archibald_canvas::ChangeMark;
-use archibald_core::{Change, ChangeSet, Diagnostic, Entity, EntityId, Project, diagnose};
+use archibald_core::{
+    Change, ChangeSet, Diagnostic, Entity, EntityId, Project, SystemId, diagnose,
+};
+use archibald_export::{to_json, to_markdown};
+use archibald_i18n::Lang;
 use std::{
     collections::{HashMap, HashSet},
     sync::mpsc::{Receiver, Sender, channel},
@@ -60,6 +64,27 @@ impl Findings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Markdown,
+    Json,
+}
+
+/// Ce que l'on exporte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExportSpec {
+    pub scope: SystemId,
+    pub format: Format,
+    pub lang: Lang,
+}
+
+/// Texte exporté, pour le projet d'une époque.
+pub struct Exported {
+    pub epoch: u64,
+    pub spec: ExportSpec,
+    pub text: String,
+}
+
 pub(super) enum Job {
     Load {
         epoch: u64,
@@ -73,11 +98,17 @@ pub(super) enum Job {
         epoch: u64,
         changes: ChangeSet,
     },
+    /// Écrire l'export du projet tel qu'il est à cette époque.
+    Export {
+        epoch: u64,
+        spec: ExportSpec,
+    },
 }
 
 pub(super) enum Report {
     Changed(Box<ProjectDiff>),
     Findings(Box<Findings>),
+    Exported(Box<Exported>),
 }
 
 pub(super) fn spawn(wake: Waker) -> (Sender<Job>, Receiver<Report>) {
@@ -95,6 +126,8 @@ fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
     let mut base = None;
     while let Ok(first) = jobs.recv() {
         let mut epoch = 0;
+        // Un export seul ne demande pas de refaire les contrôles.
+        let mut changed = false;
         // Ce qui s'est accumulé pendant le calcul précédent ne demande qu'un seul calcul.
         for job in std::iter::once(first).chain(jobs.try_iter()) {
             match job {
@@ -111,16 +144,34 @@ fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
                     project = Some(*new);
                     base = from;
                     epoch = at;
+                    changed = true;
                 }
                 Job::Change { epoch: at, changes } => {
                     if let Some(project) = &mut project {
                         project.apply(&changes);
                     }
                     epoch = at;
+                    changed = true;
+                }
+                // Fait sans attendre la fin du lot : le projet est exactement celui de son époque.
+                Job::Export { epoch: at, spec } => {
+                    let Some(project) = &project else {
+                        continue;
+                    };
+                    let text = export(project, spec);
+                    let exported = Box::new(Exported {
+                        epoch: at,
+                        spec,
+                        text,
+                    });
+                    if reports.send(Report::Exported(exported)).is_err() {
+                        return;
+                    }
+                    wake();
                 }
             }
         }
-        let Some(project) = &project else {
+        let Some(project) = project.as_ref().filter(|_| changed) else {
             continue;
         };
         let findings = Box::new(examine(project, base.as_deref(), epoch));
@@ -128,6 +179,13 @@ fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
             return;
         }
         wake();
+    }
+}
+
+fn export(project: &Project, spec: ExportSpec) -> String {
+    match spec.format {
+        Format::Markdown => to_markdown(project, spec.scope, spec.lang),
+        Format::Json => to_json(project, spec.scope),
     }
 }
 
@@ -223,7 +281,7 @@ mod tests {
             match reports.recv().unwrap() {
                 Report::Findings(f) if f.epoch == 2 => break f,
                 Report::Findings(_) => {}
-                Report::Changed(_) => panic!("nothing to announce"),
+                Report::Changed(_) | Report::Exported(_) => panic!("nothing to announce"),
             }
         };
         assert_eq!(findings.marks[&a], ChangeMark::Added);
@@ -235,6 +293,38 @@ mod tests {
         };
         assert_eq!(diff.removed.len(), 2);
     }
+
+    #[test]
+    fn the_export_is_written_from_the_followed_project() {
+        let mut project = Project::new("P");
+        let (jobs, reports) = spawn(Arc::new(|| {}));
+        jobs.send(Job::Load {
+            epoch: 0,
+            project: Box::new(project.clone()),
+            base: None,
+            compare: false,
+        })
+        .unwrap();
+        let system = System::new(Some(project.root()), "Paiement", Position::default());
+        let changes = ChangeSet(vec![Change::created(system)]);
+        project.apply(&changes);
+        jobs.send(Job::Change { epoch: 1, changes }).unwrap();
+        let spec = ExportSpec {
+            scope: project.root(),
+            format: Format::Markdown,
+            lang: archibald_i18n::Lang::Fr,
+        };
+        jobs.send(Job::Export { epoch: 1, spec }).unwrap();
+        let exported = loop {
+            let report = reports.recv_timeout(std::time::Duration::from_secs(5));
+            if let Report::Exported(exported) = report.unwrap() {
+                break exported;
+            }
+        };
+        assert_eq!((exported.epoch, exported.spec), (1, spec));
+        assert!(exported.text.contains("Paiement"));
+    }
+
     #[test]
     fn what_the_transaction_removed_is_still_shown() {
         let mut base = Project::new("P");

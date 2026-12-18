@@ -88,6 +88,7 @@ pub struct Loaded {
     pub transaction: Option<(Transaction, Project)>,
 }
 
+#[derive(Clone)]
 pub struct ReviewData {
     pub main: Snapshot,
     pub transaction: Option<TransactionSnapshot>,

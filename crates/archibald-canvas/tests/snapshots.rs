@@ -254,3 +254,33 @@ fn crossed_dependencies() {
     h.run();
     h.snapshot_options("crossed", &snapshot_options());
 }
+
+/// Textes trop longs pour une ligne : sur un segment court, sur un vertical, et zoomés.
+fn long_texts() -> (Project, SystemId) {
+    let mut s = Shop::empty("Longs");
+    let root = s.root;
+    let a = s.system(root, "Caisse", "", (0.0, 0.0));
+    let b = s.system(root, "Paiement", "", (342.0, 0.0));
+    let c = s.system(root, "Expédition", "", (0.0, 420.0));
+    s.link(a, b, "Encaisser la commande");
+    s.link(
+        a,
+        c,
+        "Préparer le colis puis prévenir le transporteur et le service client",
+    );
+    (s.project(), a)
+}
+
+#[test]
+fn long_texts_take_two_lines() {
+    let (project, caisse) = long_texts();
+    let mut h = harness(Host::new(project), (720.0, 620.0), Theme::Light);
+    h.run();
+    h.snapshot_options("two_lines", &snapshot_options());
+    let root = h.state().graph;
+    let canvas = &mut h.state_mut().canvas;
+    canvas.reveal(root, NodeId::System(caisse));
+    canvas.set_zoom(root, 1.5);
+    h.run();
+    h.snapshot_options("two_lines_zoomed", &snapshot_options());
+}

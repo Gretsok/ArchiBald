@@ -2,10 +2,11 @@
 
 use crate::{
     action::Action,
+    background::Background,
     dialog::{self, JustOpened},
     icons::Icon,
     review::{Group, Review, Subject, can_take_incoming, has_contents},
-    session::worker::ReviewData,
+    session::worker::{ReviewData, Waker},
     time_text,
     widgets::{self, Look},
 };
@@ -28,6 +29,11 @@ pub struct ReviewDialog {
     /// Le projet a changé pendant la relecture.
     updated: bool,
     confirm_discard: bool,
+    /// Décrire et fusionner prend plusieurs images sur un grand projet : c'est fait à part, dans
+    /// la langue demandée.
+    computing: Background<(Lang, Option<Review>)>,
+    /// Langue de la relecture affichée.
+    lang: Option<Lang>,
 }
 
 impl ReviewDialog {
@@ -38,6 +44,8 @@ impl ReviewDialog {
             reading: true,
             updated: false,
             confirm_discard: false,
+            computing: Background::default(),
+            lang: None,
         }
     }
 
@@ -57,9 +65,37 @@ impl ReviewDialog {
         needed
     }
 
-    pub fn receive(&mut self, data: ReviewData, lang: Lang) {
-        self.reading = false;
-        self.review = Review::new(&self.subject, data, self.review.as_ref(), lang);
+    /// Prépare la relecture de ces données, hors du fil d'interface.
+    pub fn receive(&mut self, data: ReviewData, lang: Lang, wake: Waker) {
+        let subject = self.subject.clone();
+        let previous = self.review.as_ref().map(Review::kept_choices);
+        self.computing.start(wake, move || {
+            let previous = previous.unwrap_or_default();
+            (lang, Review::new(&subject, data, &previous, lang))
+        });
+    }
+
+    /// Reçoit la relecture préparée. Vrai s'il faut relire : la langue a changé entre-temps.
+    pub fn poll(&mut self, lang: Lang) -> bool {
+        if let Some((at, review)) = self.computing.poll() {
+            if at != lang {
+                return true;
+            }
+            self.reading = false;
+            self.review = review;
+            self.lang = Some(lang);
+        }
+        let shown = self.lang.is_some_and(|shown| shown != lang);
+        if shown && !self.reading {
+            self.reading = true;
+            return true;
+        }
+        false
+    }
+
+    #[cfg(test)]
+    fn is_computing(&self) -> bool {
+        self.computing.is_running()
     }
 
     /// Faux quand la fenêtre doit se fermer.
@@ -85,7 +121,7 @@ impl ReviewDialog {
         out: &mut Vec<Action>,
     ) -> bool {
         let Some(review) = &mut self.review else {
-            ui.label(lang.tr("review.reading"));
+            widgets::busy(ui, lang.tr("review.reading"));
             return false;
         };
         let (signature, includes_ai, date) = match (&self.subject, review.transaction()) {
@@ -392,6 +428,68 @@ fn show_line(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(Enti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use archibald_core::{Change, ChangeSet, Position, Project, System};
+    use archibald_store::{CommitId, LoggedCommit, Revision, Snapshot};
+    use std::{sync::Arc, time::Duration};
+
+    fn revert() -> (Subject, ReviewData) {
+        let mut project = Project::new("P");
+        let system = System::new(Some(project.root()), "A", Position::default());
+        let changes = ChangeSet(vec![Change::created(system)]);
+        project.apply(&changes);
+        let commit = LoggedCommit {
+            id: CommitId(Default::default()),
+            signature: Signature::default(),
+            created_at_ms: 0,
+            revision: Some(1),
+            transaction: None,
+            includes_ai: false,
+            changes,
+        };
+        let main = Snapshot {
+            project,
+            revision: Revision {
+                number: 1,
+                updated_at_ms: 0,
+            },
+        };
+        let data = ReviewData {
+            main,
+            transaction: None,
+        };
+        (Subject::Revert(Box::new(commit)), data)
+    }
+
+    /// Fait vivre la fenêtre jusqu'à la fin du calcul ; vrai s'il a fallu relire.
+    fn wait(dialog: &mut ReviewDialog, lang: Lang) -> bool {
+        let mut again = false;
+        for _ in 0..5000 {
+            again |= dialog.poll(lang);
+            if !dialog.is_computing() {
+                return again;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("timeout");
+    }
+
+    #[test]
+    fn a_review_prepared_in_another_language_is_not_shown() {
+        let (subject, data) = revert();
+        let mut dialog = ReviewDialog::new(subject);
+        dialog.receive(data.clone(), Lang::Fr, Arc::new(|| {}));
+        // La langue change pendant le calcul.
+        assert!(wait(&mut dialog, Lang::En), "read again");
+        assert!(dialog.review().is_none());
+
+        dialog.receive(data, Lang::En, Arc::new(|| {}));
+        assert!(!wait(&mut dialog, Lang::En));
+        let review = dialog.review().unwrap();
+        assert!(review.groups[0].lines[0].title.contains('A'));
+        // Une langue changée ensuite fait relire aussi ce qui est affiché.
+        assert!(dialog.poll(Lang::Fr));
+        assert!(!dialog.poll(Lang::Fr), "said once");
+    }
 
     #[test]
     fn what_the_ai_wrote_is_said_even_when_the_user_signs() {

@@ -158,6 +158,24 @@ impl<'a> View<'a> {
         .show(ui, &mut self.fields);
     }
 
+    /// Description d'une ligne d'une liste : plusieurs peuvent être dépliées à la fois, son nom
+    /// accessible dit donc de quel élément elle parle.
+    fn member_description(&mut self, ui: &mut Ui, target: EntityId, text: &str, owner: &str) {
+        ui.add_space(4.0);
+        widgets::field_label(ui, self.tr("common.description"));
+        let name = self
+            .lang
+            .tr_with("inspector.description_of", &[("name", owner)]);
+        Field::new(
+            FieldKey::new(target, Slot::Description),
+            text,
+            Label::Named(&name),
+        )
+        .hint(self.tr("inspector.member_hint"))
+        .multiline()
+        .show(ui, &mut self.fields);
+    }
+
     /// Champ d'ajout rapide : Entrée crée l'élément et reste prête pour le suivant.
     fn quick_add(&mut self, ui: &mut Ui, target: EntityId, slot: Slot, name: &'static str) {
         let name = self.tr(name);

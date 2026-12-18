@@ -3,29 +3,28 @@
 use crate::{
     action::Action,
     dialog::{self, JustOpened},
+    session::{
+        Session,
+        analysis::{ExportSpec, Format},
+    },
     widgets::{self, Look},
 };
-use archibald_core::{Project, SystemId};
-use archibald_export::{display_name, to_json, to_markdown};
+use archibald_core::SystemId;
+use archibald_export::display_name;
 use archibald_i18n::Lang;
 use egui::{Context, ScrollArea, TextEdit, TextStyle, Ui};
 
 /// Octets montrés dans l'aperçu : au-delà, afficher le texte bloquerait l'interface à chaque image.
 const SHOWN: usize = 60_000;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
-    Markdown,
-    Json,
-}
-
 pub struct ExportDialog {
     /// Système ouvert quand la fenêtre a été demandée.
     open: SystemId,
     whole: bool,
     format: Format,
-    /// Aperçu et ce dont il dépend : recalculé seulement si l'un d'eux change.
-    preview: Option<((bool, Format, u64, Lang), String)>,
+    /// Dernier export demandé, et pour quelle époque du projet : il n'est redemandé que si l'un
+    /// des deux change.
+    asked: Option<(ExportSpec, u64)>,
 }
 
 impl ExportDialog {
@@ -34,7 +33,7 @@ impl ExportDialog {
             open,
             whole: true,
             format: Format::Markdown,
-            preview: None,
+            asked: None,
         }
     }
 
@@ -42,15 +41,14 @@ impl ExportDialog {
     pub fn show(
         &mut self,
         ctx: &Context,
-        project: &Project,
-        epoch: u64,
+        session: &mut Session,
         lang: Lang,
         out: &mut Vec<Action>,
     ) -> bool {
         let title = lang.tr("export_dialog.title");
         let close = lang.tr("app.close");
         let ((), closed) = dialog::show(ctx, "export", title, close, 760.0, |ui, opened| {
-            self.content(ui, project, epoch, lang, opened, out);
+            self.content(ui, session, lang, opened, out);
         });
         !closed
     }
@@ -58,12 +56,12 @@ impl ExportDialog {
     fn content(
         &mut self,
         ui: &mut Ui,
-        project: &Project,
-        epoch: u64,
+        session: &mut Session,
         lang: Lang,
         JustOpened(just_opened): JustOpened,
         out: &mut Vec<Action>,
     ) {
+        let project = session.project();
         let can_scope = self.open != project.root() && project.system(self.open).is_some();
         if !can_scope {
             self.whole = true;
@@ -91,15 +89,32 @@ impl ExportDialog {
         } else {
             self.open
         };
-        let key = (self.whole, self.format, epoch, lang);
-        if self.preview.as_ref().is_none_or(|(k, _)| *k != key) {
-            let text = match self.format {
-                Format::Markdown => to_markdown(project, scope, lang),
-                Format::Json => to_json(project, scope),
-            };
-            self.preview = Some((key, text));
+        let name = project.system(scope).map_or("", |s| &s.name);
+        let file_name = format!(
+            "{}.{}",
+            file_stem(&display_name(lang, name)),
+            match self.format {
+                Format::Markdown => "md",
+                Format::Json => "json",
+            }
+        );
+        let spec = ExportSpec {
+            scope,
+            format: self.format,
+            lang,
+        };
+        // Écrit par le fil des contrôles : sur un grand projet, il y faut plusieurs images.
+        let asked = (spec, session.epoch());
+        if self.asked != Some(asked) {
+            self.asked = Some(asked);
+            // Déjà prêt si la fenêtre a été rouverte sans que rien ne change.
+            if session.exported(spec).is_none() {
+                session.ask_export(spec);
+            }
         }
-        let text = self.preview.as_ref().map_or("", |(_, text)| text.as_str());
+        // Rien plutôt qu'un texte qui ne décrit plus ce qui est demandé.
+        let ready = session.exported(spec);
+        let text = ready.unwrap_or_default();
 
         let height = (ui.ctx().content_rect().height() - 260.0).clamp(120.0, 460.0);
         egui::Frame::new()
@@ -111,6 +126,13 @@ impl ExportDialog {
                     .min_scrolled_height(height)
                     .auto_shrink(false)
                     .show(ui, |ui| {
+                        if ready.is_none() {
+                            let frame = egui::Frame::new().inner_margin(12);
+                            frame.show(ui, |ui| {
+                                widgets::busy(ui, lang.tr("export_dialog.preparing"));
+                            });
+                            return;
+                        }
                         // Lecture seule, mais sélectionnable et parcourable au clavier.
                         let mut text = beginning(text);
                         let edit = TextEdit::multiline(&mut text)
@@ -127,20 +149,18 @@ impl ExportDialog {
             widgets::hint(ui, lang.tr("export_dialog.partial"));
         }
         dialog::buttons(ui, |ui| {
-            if widgets::button(ui, Look::Accent, None, lang.tr("app.copy")).clicked() {
-                out.push(Action::Copy(text.to_owned()));
-            }
-            if widgets::button(ui, Look::Outline, None, lang.tr("export_dialog.save")).clicked() {
-                let name = project.system(scope).map_or("", |s| &s.name);
-                let extension = match self.format {
-                    Format::Markdown => "md",
-                    Format::Json => "json",
-                };
-                out.push(Action::SaveText {
-                    file_name: format!("{}.{extension}", file_stem(&display_name(lang, name))),
-                    text: text.to_owned(),
-                });
-            }
+            ui.add_enabled_ui(ready.is_some(), |ui| {
+                if widgets::button(ui, Look::Accent, None, lang.tr("app.copy")).clicked() {
+                    out.push(Action::Copy(text.to_owned()));
+                }
+                let save = lang.tr("export_dialog.save");
+                if widgets::button(ui, Look::Outline, None, save).clicked() {
+                    out.push(Action::SaveText {
+                        file_name,
+                        text: text.to_owned(),
+                    });
+                }
+            });
         });
     }
 }

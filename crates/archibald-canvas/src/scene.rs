@@ -437,7 +437,8 @@ fn place_label(
     const TAIL: f32 = 14.0;
     const MAX: f32 = 220.0;
     const MIN: f32 = 56.0;
-    let natural = m.width(text, Face::Sans, LABEL_SIZE).min(MAX) + 1.0;
+    let full = m.width(text, Face::Sans, LABEL_SIZE) + 1.0;
+    let natural = full.min(MAX + 1.0);
     let mut segments: Vec<(Pos2, Pos2)> = points.windows(2).map(|w| (w[0], w[1])).collect();
     // Les segments horizontaux d'abord, du plus long au plus court.
     segments.sort_by(|a, b| {
@@ -460,18 +461,51 @@ fn place_label(
         if width < natural.min(MIN) {
             continue;
         }
-        let size: Vec2 = vec2(width + 2.0 * PAD, LABEL_HEIGHT);
-        for t in [0.5, 0.35, 0.65, 0.2, 0.8] {
-            let rect = Rect::from_center_size(a + along * t, size);
-            let reach = if horizontal { size.x } else { size.y } / 2.0 + TAIL - 0.5;
-            let to_ends = along.length() * f32::min(t, 1.0 - t);
-            if to_ends >= reach && is_free(rect) {
-                let (text, elided) = elide(text, Face::Sans, LABEL_SIZE, width, m);
+        let spot = |size: Vec2| {
+            [0.5, 0.35, 0.65, 0.2, 0.8].into_iter().find_map(|t| {
+                let rect = Rect::from_center_size(a + along * t, size);
+                let reach = if horizontal { size.x } else { size.y } / 2.0 + TAIL - 0.5;
+                let to_ends = along.length() * f32::min(t, 1.0 - t);
+                (to_ends >= reach && is_free(rect)).then_some(rect)
+            })
+        };
+        // Trop long pour une ligne : deux lignes plutôt qu'un texte abrégé, si la place est libre.
+        if full > width
+            && let Some((lines, elided)) = two_lines(text, room.min(MAX), m)
+        {
+            let widest = lines.iter().map(|l| m.width(l, Face::Sans, LABEL_SIZE));
+            let inner = (widest.fold(0.0, f32::max) + 1.0).min(width);
+            if let Some(rect) = spot(vec2(inner + 2.0 * PAD, 2.0 * LABEL_HEIGHT)) {
+                let text = lines.join("\n");
                 return Some(Label { rect, text, elided });
             }
         }
+        if let Some(rect) = spot(vec2(width + 2.0 * PAD, LABEL_HEIGHT)) {
+            let (text, elided) = elide(text, Face::Sans, LABEL_SIZE, width, m);
+            return Some(Label { rect, text, elided });
+        }
     }
     None
+}
+
+/// Coupe `text` à une espace en deux lignes de `max` au plus, la première aussi remplie que
+/// possible ; chaque ligne n'est abrégée que si elle ne tient pas. Rien pour un seul mot : deux
+/// lignes n'en montreraient pas davantage.
+fn two_lines(text: &str, max: f32, m: &mut dyn Measure) -> Option<([String; 2], bool)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() < 2 {
+        return None;
+    }
+    let fits = |m: &mut dyn Measure, k: usize| {
+        m.width(&words[..k].join(" "), Face::Sans, LABEL_SIZE) <= max
+    };
+    let split = (2..words.len())
+        .take_while(|k| fits(m, *k))
+        .last()
+        .unwrap_or(1);
+    let (first, cut_first) = elide(&words[..split].join(" "), Face::Sans, LABEL_SIZE, max, m);
+    let (second, cut_second) = elide(&words[split..].join(" "), Face::Sans, LABEL_SIZE, max, m);
+    Some(([first, second], cut_first || cut_second))
 }
 
 #[cfg(test)]
@@ -481,9 +515,13 @@ mod tests {
     use archibald_core::{Dependency, System};
 
     fn project(description: &str, distance: f32) -> (Project, [SystemId; 2], DependencyId) {
+        placed(description, vec2(distance, 0.0))
+    }
+
+    fn placed(description: &str, offset: Vec2) -> (Project, [SystemId; 2], DependencyId) {
         let root = System::new(None, "P", Position::default());
         let a = System::new(Some(root.id), "A", Position::new(0.0, 0.0));
-        let b = System::new(Some(root.id), "B", Position::new(distance, 0.0));
+        let b = System::new(Some(root.id), "B", Position::new(offset.x, offset.y));
         let d = Dependency {
             id: DependencyId::new(),
             from: a.id,
@@ -529,6 +567,68 @@ mod tests {
         assert_eq!(label.text, "débite la carte");
         let (narrow, ..) = project("débite la carte", 240.0);
         assert_eq!(scene(&narrow).labels[0], None);
+    }
+
+    #[test]
+    fn a_description_too_long_for_one_line_takes_two() {
+        // 6 px par caractère : 28 caractères ne tiennent pas sur une ligne entre ces deux nœuds.
+        let (short, ..) = project("encaisser la commande client", 340.0);
+        let label = scene(&short).labels[0].clone().expect("a label");
+        assert_eq!(label.text, "encaisser la\ncommande client");
+        assert!(!label.elided);
+        assert!(label.rect.height() >= 2.0 * LABEL_HEIGHT);
+        // Chaque ligne n'est abrégée que si elle ne tient pas.
+        let (long, ..) = project("encaisser la commande client immédiatement", 340.0);
+        let label = scene(&long).labels[0].clone().expect("a label");
+        let lines: Vec<&str> = label.text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "encaisser la");
+        assert!(lines[1].ends_with('…'), "{lines:?}");
+        assert!(label.elided);
+    }
+
+    #[test]
+    fn a_vertical_arrow_also_takes_two_lines() {
+        let text = "encaisser la commande client puis prévenir le service des expéditions";
+        let (tall, ..) = placed(text, vec2(0.0, 500.0));
+        let label = scene(&tall).labels[0].clone().expect("a label");
+        assert_eq!(label.text.lines().count(), 2, "{label:?}");
+        assert!(label.rect.height() >= 2.0 * LABEL_HEIGHT);
+    }
+
+    #[test]
+    fn labels_never_cover_each_other_nor_nodes() {
+        let root = System::new(None, "P", Position::default());
+        let mut entities = vec![];
+        let hub = System::new(Some(root.id), "Hub", Position::new(0.0, 0.0));
+        for k in 0..6 {
+            let other = System::new(
+                Some(root.id),
+                "N",
+                Position::new(400.0, k as f32 * 140.0 - 350.0),
+            );
+            entities.push(
+                Dependency {
+                    id: DependencyId::new(),
+                    from: hub.id,
+                    to: other.id,
+                    description: "encaisser la commande client".into(),
+                }
+                .into(),
+            );
+            entities.push(other.into());
+        }
+        entities.extend([root.into(), hub.into()]);
+        let project = Project::from_entities(entities).expect("one root");
+        let scene = scene(&project);
+        let rects: Vec<Rect> = scene.labels.iter().flatten().map(|l| l.rect).collect();
+        assert!(!rects.is_empty());
+        for (i, a) in rects.iter().enumerate() {
+            assert!(scene.rects.iter().all(|n| !n.intersects(*a)), "{a:?}");
+            for b in &rects[i + 1..] {
+                assert!(!a.intersects(*b), "{a:?} {b:?}");
+            }
+        }
     }
 
     #[test]

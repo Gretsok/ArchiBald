@@ -33,13 +33,13 @@ impl View<'_> {
                     let open = view.disclosure(ui, target, &shown);
                     let name_width = (ui.available_width() - 4.0) * 0.46;
                     sized(ui, name_width, |ui| {
-                        let label = view.tr("common.name");
+                        let label = view.lang.tr_with("inspector.name_of", &[("name", &shown)]);
                         Field::new(
                             FieldKey::new(target, Slot::Name),
                             &name,
-                            Label::Named(label),
+                            Label::Named(&label),
                         )
-                        .hint(label)
+                        .hint(view.tr("common.name"))
                         .show(ui, &mut view.fields);
                     });
                     let label = view.lang.tr_with("inspector.type_of", &[("name", &shown)]);
@@ -52,7 +52,7 @@ impl View<'_> {
             );
             if open {
                 self.indented(ui, |view, ui| {
-                    view.spec_details(ui, target, &spec, &description);
+                    view.spec_details(ui, target, &spec, &description, &shown);
                 });
             }
         });
@@ -72,23 +72,27 @@ impl View<'_> {
         .show(ui, self.project, self.labels, &mut self.fields);
     }
 
-    fn spec_details(&mut self, ui: &mut Ui, target: EntityId, spec: &TypeSpec, description: &str) {
+    /// `owner` : nom de l'élément, pour distinguer au lecteur d'écran les lignes dépliées ensemble.
+    fn spec_details(
+        &mut self,
+        ui: &mut Ui,
+        target: EntityId,
+        spec: &TypeSpec,
+        description: &str,
+        owner: &str,
+    ) {
         let width = ui.available_width();
-        let label = self.tr("inspector.passing");
-        widgets::field_label(ui, label);
-        if let Some(passing) = self.passing_choice(ui, target, spec.passing, label, width) {
+        widgets::field_label(ui, self.tr("inspector.passing"));
+        let name = self
+            .lang
+            .tr_with("inspector.passing_of", &[("name", owner)]);
+        if let Some(passing) = self.passing_choice(ui, target, spec.passing, &name, width) {
             let command = with_type_spec(self.project, target, |spec| spec.passing = passing);
             if let Some(command) = command {
                 self.execute(command);
             }
         }
-        self.description_field(
-            ui,
-            target,
-            description,
-            "common.description",
-            "inspector.member_hint",
-        );
+        self.member_description(ui, target, description, owner);
     }
 
     pub(super) fn method(&mut self, ui: &mut Ui, method: &Method, ids: &[EntityId], index: usize) {
@@ -105,13 +109,13 @@ impl View<'_> {
                 |view, ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let open = view.disclosure(ui, target, &shown);
-                    let label = view.tr("common.name");
+                    let label = view.lang.tr_with("inspector.name_of", &[("name", &shown)]);
                     Field::new(
                         FieldKey::new(target, Slot::Name),
                         &method.name,
-                        Label::Named(label),
+                        Label::Named(&label),
                     )
-                    .hint(label)
+                    .hint(view.tr("common.name"))
                     .show(ui, &mut view.fields);
                     open
                 },
@@ -168,8 +172,11 @@ impl View<'_> {
             });
             // Passage et description n'ont de sens qu'une fois un retour décrit.
             if self.project.return_value(method.id).is_some() {
+                let owner = self
+                    .lang
+                    .tr_with("inspector.return_of", &[("name", &self.name(&method.name))]);
                 self.indented(ui, |view, ui| {
-                    view.spec_details(ui, result, &spec, &description);
+                    view.spec_details(ui, result, &spec, &description, &owner);
                 });
             }
         });

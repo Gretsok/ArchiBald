@@ -7,6 +7,7 @@ pub mod action;
 mod ai_dialog;
 pub mod ai_link;
 pub mod app;
+mod background;
 mod dialog;
 pub mod diff;
 pub mod draft;

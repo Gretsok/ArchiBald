@@ -648,3 +648,29 @@ fn a_project_file_removed_during_use_is_not_silently_written() {
     until(&mut session, true, |s| s.pending() == 0);
     assert_eq!(names(&disk.store().load().unwrap().project), ["A"]);
 }
+
+#[test]
+fn an_export_written_before_a_change_is_not_shown() {
+    use analysis::Format;
+    let db = FakeDb::new();
+    let mut session = db.session();
+    let spec = ExportSpec {
+        scope: session.project().root(),
+        format: Format::Markdown,
+        lang: archibald_i18n::Lang::Fr,
+    };
+    session.ask_export(spec);
+    add(&mut session, "Nouveau");
+    // Le contrôle suit l'export dans le même fil : une fois là, l'export ancien est arrivé aussi.
+    until(&mut session, false, Session::is_examined);
+    assert_eq!(session.exported(spec), None);
+
+    session.ask_export(spec);
+    until(&mut session, false, |s| s.exported(spec).is_some());
+    assert!(session.exported(spec).unwrap().contains("Nouveau"));
+    let english = ExportSpec {
+        lang: archibald_i18n::Lang::En,
+        ..spec
+    };
+    assert_eq!(session.exported(english), None, "another language");
+}
