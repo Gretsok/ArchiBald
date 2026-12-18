@@ -8,6 +8,7 @@
 mod accessibility;
 mod anim;
 mod camera;
+mod clipboard;
 mod content;
 mod create;
 mod geometry;
@@ -24,7 +25,7 @@ pub mod theme;
 mod tips;
 
 use accessibility::Item;
-use archibald_core::{Command, DependencyId, EntityId, NodeId, Project, SystemId};
+use archibald_core::{Command, DependencyId, EntityId, Fragment, NodeId, Project, SystemId};
 use archibald_i18n::Lang;
 use camera::Camera;
 use egui::{Pos2, Rect, Sense, UiBuilder};
@@ -35,6 +36,8 @@ use scene::Scene;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use text::{Advances, AtlasWatch, FontMeasure, NodeText};
 use theme::Palette;
+
+pub use clipboard::{DraggedNodes, move_into};
 
 /// Ce que l'utilisateur a demandé pendant cette image.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +125,12 @@ pub struct CanvasState {
     menu: Option<menu::OpenMenu>,
     tip: Option<tips::Tip>,
     anim: anim::Animations,
+    /// Ce que ce graphe a mis dans le presse-papiers, ou y a lu en dernier : le menu peut le
+    /// coller, et des nœuds coupés s'affichent estompés.
+    clipboard: Option<Fragment>,
+    /// Nœuds coupés tout juste collés dans ce graphe : une fois déplacés, le presse-papiers n'en
+    /// garde qu'une copie.
+    moved: Option<(SystemId, Fragment)>,
 }
 
 /// Sélection demandée avant que le projet ne contienne l'élément : l'application exécute la
@@ -181,6 +190,7 @@ impl CanvasState {
         input: &CanvasInput<'_>,
     ) -> Vec<CanvasEvent> {
         self.view = Some(view);
+        self.settle_clipboard(ui.ctx(), input.project);
         let mut scene = self.take_scene(ui, input);
         scene.set_marks(input.marks);
         self.settle_camera(view, &scene);
@@ -359,7 +369,10 @@ impl CanvasState {
         };
         pencil.painter.rect_filled(view, 0, input.palette.table);
         pencil.grid();
-        let light = self.highlight(ui, scene, &pencil);
+        let mut light = self.highlight(ui, scene, &pencil);
+        light.faded = self.cut_nodes(input.project);
+        light.faded.extend(self.gesture.dropping());
+        light.target = (self.gesture.drop_target()).and_then(|id| scene.rank(NodeId::System(id)));
         let frame = anim::Frame {
             now: ui.input(|i| i.time),
             motion: input.motion,

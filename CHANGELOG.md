@@ -11,8 +11,19 @@ Every change that matters to ArchiBald users, newest first. The format follows
 - **Own metadata.** A system, the project included, can now have metadata of its own: fields it
   fills in for itself and does not pass down to the systems inside it. They appear in the
   inspector, on the system's card and in the exports, and AI assistants can create them too.
+- **Copy and paste between systems.** Select items in the graph, press Ctrl+C (or "Copy" in their
+  menu), open another system and press Ctrl+V (or "Paste here" on the background). A copied system
+  brings everything it contains: systems, classes, dependencies and metadata. Pasting works from
+  one project to another too.
+- **Cut to move.** Ctrl+X (or "Cut") fades the items until you paste them: they then move where you
+  paste, keeping their links. Escape cancels the cut.
+- **Drag items into a system.** Drop items onto a system in the graph, or onto a system in the path
+  at the top of the window, to move them inside it.
 
 ### Changed
+
+- **"Move to…" places items beside what the destination already contains**, instead of where they
+  were in their former system, so they no longer land on top of other items.
 
 - **Clearer metadata names in the inspector.** A system now shows "Inherited metadata" (with the
   system each one comes from), "Own metadata" and "Metadata passed down", which replaces "Fields

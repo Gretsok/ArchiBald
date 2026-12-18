@@ -9,7 +9,10 @@ use crate::{
     shortcuts::keys,
     widgets::{self, Look},
 };
-use archibald_canvas::theme::{self, Palette, motion::QUICK};
+use archibald_canvas::{
+    DraggedNodes, move_into,
+    theme::{self, Palette, motion::QUICK},
+};
 use archibald_core::{EntityId, SystemId};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
@@ -78,7 +81,8 @@ impl TopBar<'_> {
     }
 
     /// Le chemin du système ouvert, en pastille : chaque ancêtre est un segment, celui qu'on
-    /// regarde est une carte blanche posée dessus.
+    /// regarde est une carte blanche posée dessus. Des nœuds tirés du graphe et lâchés sur un
+    /// ancêtre y remontent.
     fn breadcrumb(&self, ui: &mut Ui, palette: &Palette, room: Rect, out: &mut Vec<Action>) {
         let project = self.session.project();
         let mut path: Vec<_> = project
@@ -167,6 +171,9 @@ impl TopBar<'_> {
             let rect = Rect::from_min_size(pos2(x, track.top() + INSET), vec2(width, height));
             x += width;
             let response = crumb(ui, rect, name, &galleys[index], current, palette);
+            if !current && let Some(dragged) = response.dnd_release_payload::<DraggedNodes>() {
+                out.push(Action::Execute(move_into(project, &dragged.0, *id)));
+            }
             if response.clicked() {
                 out.push(if current {
                     Action::Reveal(EntityId::System(project.root()))
@@ -306,6 +313,8 @@ fn crumb(
     let response = ui.interact(rect, ui.scope_id().with(("crumb", name)), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     let radius = theme::RADIUS_CONTROL - 2;
+    // Des nœuds tirés du graphe passent au-dessus : ce segment peut les recevoir.
+    let target = !current && response.dnd_hover_payload::<DraggedNodes>().is_some();
     let hover = motion::toggle(
         ui.ctx(),
         response.id.with("hover"),
@@ -325,6 +334,12 @@ fn crumb(
     }
     if response.has_focus() {
         widgets::focus_ring_inside(ui, rect, radius);
+    }
+    if target {
+        ui.painter().rect_filled(rect, radius, palette.sheet);
+        let ring = Stroke::new(2.0, palette.accent);
+        ui.painter()
+            .rect_stroke(rect, radius, ring, egui::StrokeKind::Inside);
     }
     let color = if current {
         palette.ink

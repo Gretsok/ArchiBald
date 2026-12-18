@@ -151,6 +151,7 @@ impl CanvasState {
             .max_rect(t.view)
             .accessibility_parent(graph);
         let (scene, input) = (&*t.scene, t.input);
+        let cut = self.cut_nodes(input.project);
         t.ui.scope_builder(inside, |ui| {
             let all = items(scene);
             let total = all.len();
@@ -177,7 +178,10 @@ impl CanvasState {
                             && self.selection.dependency.is_none()
                     }
                 };
-                let label = describe(item, scene, input);
+                let mut label = describe(item, scene, input);
+                if matches!(item, Item::Node(id) if cut.contains(&id)) {
+                    label = format!("{label}, {}", input.lang.tr("canvas.cut_state"));
+                }
                 ui.ctx().accesskit_node_builder(response.id, |node| {
                     node.set_role(Role::ListBoxOption);
                     node.set_label(label);

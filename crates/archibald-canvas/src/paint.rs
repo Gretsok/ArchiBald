@@ -51,6 +51,8 @@ const FLOW_SPEED: f64 = 20.0;
 const FLOW_GAP: f32 = 7.0;
 /// Contenu d'une carte retirée : atténué, encore lisible.
 const REMOVED_INK: f32 = 0.78;
+/// Carte en retrait : coupée, ou portée jusqu'au système qui la recevra.
+const FADED_INK: f32 = 0.45;
 
 /// Ce qui change l'aspect d'un élément sans changer la scène.
 #[derive(Default)]
@@ -64,6 +66,10 @@ pub struct Highlight {
     /// Système dont on montre les poignées de liaison.
     pub handles: Option<usize>,
     pub hovered_handle: Option<Side>,
+    /// Nœuds en retrait : coupés et pas encore collés, ou portés au-dessus d'un système.
+    pub faded: HashSet<NodeId>,
+    /// Système qui recevra les nœuds portés : dessiné par-dessus eux, il reste lisible.
+    pub target: Option<usize>,
 }
 
 pub struct Pencil<'a> {
@@ -235,16 +241,21 @@ impl Pencil<'_> {
                 || light.hovered == Some(i)
                 || light.focused == Some(i)
         };
+        let is_target = |i: usize| light.target == Some(i);
         let nodes = 0..scene.rects.len();
         let order: Vec<usize> = nodes
             .clone()
-            .filter(|i| !is_top(*i))
-            .chain(nodes.filter(|i| is_top(*i)))
+            .filter(|i| !is_top(*i) && !is_target(*i))
+            .chain(nodes.filter(|i| is_top(*i) && !is_target(*i)))
+            .chain(light.target)
             .filter(|i| scene.rects[*i].expand(16.0).intersects(visible))
             .collect();
         for i in order {
             let start = out.len();
             self.node(scene, i, light, looks[i], m, &mut out);
+            if light.faded.contains(&scene.content.nodes[i].id) {
+                out[start..].iter_mut().for_each(|s| fade(s, FADED_INK));
+            }
             let center = self.rect(scene.rects[i]).center();
             appear(&mut out[start..], center, looks[i].appear);
         }
