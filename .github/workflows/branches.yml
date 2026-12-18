@@ -11,6 +11,8 @@ on:
 
 permissions:
   contents: read
+  # Lire les étiquettes actuelles de la pull request.
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -35,11 +37,16 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-          NO_NOTE: ${{ contains(github.event.pull_request.labels.*.name, 'sans note de version') }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "$NO_NOTE" = true ] || [ "$AUTHOR" = 'dependabot[bot]' ]; then
+          # Les étiquettes du moment, pas celles de l'événement : une pull request créée avec son
+          # étiquette déclenche deux exécutions (ouverture, étiquette) qui s'annulent l'une l'autre,
+          # et celle qui reste peut être l'ouverture, encore sans étiquette.
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')
+          if grep -qxF 'sans note de version' <<<"$labels" || [ "$AUTHOR" = 'dependabot[bot]' ]; then
             echo "Pas de note de version demandée pour ce changement."
             exit 0
           fi
