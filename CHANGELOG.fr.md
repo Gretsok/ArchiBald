@@ -19,6 +19,9 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
   « Métadonnées héritées » (avec le système d'où vient chacune), « Métadonnées propres » et
   « Métadonnées transmises au contenu », qui remplace « Champs définis ici » et précise que chaque
   système contenu devra les renseigner.
+- **Les projets enregistrés par cette version ne s'ouvrent plus dans la 0.1.0.** Ils sont mis à
+  jour automatiquement à leur première ouverture ; gardez-en une copie si vous pourriez revenir à
+  la 0.1.0.
 
 ## [0.1.0] - 2026-12-18
 

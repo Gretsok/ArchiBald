@@ -33,8 +33,18 @@ confronter aux pull requests fusionnées depuis le dernier tag :
 - les deux langues disent la même chose, chacune écrite naturellement ;
 - les libellés sont ceux de l'interface (`crates/archibald-i18n/locales/*.toml`).
 
-Choisir le numéro : `patch` si seulement des corrections, `minor` sinon (tant qu'on est en 0.x),
-préversion (`0.3.0-beta.1`) pour faire essayer. Proposer le numéro à l'utilisateur.
+Choisir le numéro selon la section « Choisir le numéro » de `CONTRIBUTING.md`, d'après ce que
+contiennent les notes en attente et le diff `origin/main..origin/develop` :
+
+- `patch` : des corrections seules, **sans** nouvelle migration dans
+  `crates/archibald-store/src/schema.rs` ;
+- `minor` : au moins une nouveauté ou une migration de schéma ; avant 1.0, aussi pour une rupture ;
+- `major` (à partir de 1.0) : au moins une rupture du contrat (projets enregistrés, export JSON,
+  serveur MCP, CLI) ;
+- préversion (`0.3.0-beta.1`) pour faire essayer.
+
+Vérifier aussi que chaque rupture et chaque migration de schéma ont leur ligne dans les notes. Le
+cas échéant, l'ajouter dans les deux langues. Proposer le numéro à l'utilisateur, avec la raison.
 
 ## 2. Préparer la branche
 
