@@ -275,6 +275,7 @@ dependencies = [
  "archibald-core",
  "archibald-i18n",
  "egui",
+ "egui-wgpu",
  "egui_kittest",
 ]
 

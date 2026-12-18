@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod demo;
+mod gpu;
 
 use archibald_app::{
     app::{ArchiBald, Services},
@@ -244,6 +245,7 @@ impl App {
             .with_step_dt(0.01)
             .with_max_steps(400)
             .with_theme(theme)
+            .renderer(gpu::renderer())
             .build_eframe(move |cc| ArchiBald::new(&cc.egui_ctx, services, path));
         let mut app = Self {
             harness,
