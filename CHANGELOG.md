@@ -17,6 +17,8 @@ Every change that matters to ArchiBald users, newest first. The format follows
 - **Clearer metadata names in the inspector.** A system now shows "Inherited metadata" (with the
   system each one comes from), "Own metadata" and "Metadata passed down", which replaces "Fields
   defined here" and says that every system inside it is asked to fill them in.
+- **Projects saved by this version no longer open in 0.1.0.** They are upgraded automatically the
+  first time they are opened; keep a copy if you may need to go back to 0.1.0.
 
 ## [0.1.0] - 2026-12-18
 
