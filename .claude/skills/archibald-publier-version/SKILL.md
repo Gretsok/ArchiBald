@@ -6,7 +6,8 @@ description: Publier une nouvelle version d'ArchiBald sur GitHub — relire et c
 # Publier une version d'ArchiBald
 
 Le fonctionnement (branches, journaux, contrôles) est décrit dans `CONTRIBUTING.md` ; ce skill dit
-comment le mener de bout en bout sans rien publier par surprise.
+comment le mener de bout en bout sans rien publier par surprise. Pour les pull requests ordinaires
+(branches, notes, contrôles, fusion par squash), voir `archibald-flux-de-travail`.
 
 ## Ce qui est public, et quand demander
 
