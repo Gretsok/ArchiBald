@@ -50,11 +50,9 @@ impl View<'_> {
                     widgets::more_menu(ui, &more, |ui| view.list_menu(ui, ids, index));
                 },
             );
-            if open {
-                self.indented(ui, |view, ui| {
-                    view.spec_details(ui, target, &spec, &description, &shown);
-                });
-            }
+            self.unfold(ui, target, open, |view, ui| {
+                view.spec_details(ui, target, &spec, &description, &shown);
+            });
         });
     }
 
@@ -123,17 +121,16 @@ impl View<'_> {
                     widgets::more_menu(ui, &more, |ui| view.list_menu(ui, ids, index));
                 },
             );
-            if open {
-                self.indented(ui, |view, ui| view.method_details(ui, method));
-            } else {
+            if !open {
                 widgets::small_row(ui, |ui| {
-                    ui.add_space(38.0);
+                    ui.add_space(34.0);
                     let text = widgets::small(ui, self.signature(method));
                     let text = text.text_style(TextStyle::Monospace).size(12.0);
                     ui.add(egui::Label::new(text).truncate());
                 });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
+            self.unfold(ui, target, open, |view, ui| view.method_details(ui, method));
         });
     }
 
@@ -146,8 +143,8 @@ impl View<'_> {
             "common.description",
             "inspector.method_hint",
         );
-        ui.add_space(4.0);
-        ui.label(widgets::small(ui, self.tr("inspector.parameters")));
+        ui.add_space(8.0);
+        widgets::field_label(ui, self.tr("inspector.parameters"));
         let parameters = self.project.parameters_of(method.id);
         let ids: Vec<_> = parameters
             .iter()
@@ -158,16 +155,16 @@ impl View<'_> {
         }
         self.quick_add(ui, target, Slot::NewParameter, "inspector.add_parameter");
 
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         let result = EntityId::ReturnValue(method.id);
         let label = self.tr("common.return_value");
-        ui.label(widgets::small(ui, label));
+        widgets::field_label(ui, label);
         let value = self.project.return_value(method.id).cloned();
         let (spec, description) = value.map_or_else(Default::default, |v| (v.spec, v.description));
         ui.push_id("return", |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add_space(CONTROL + 4.0);
+                ui.add_space(CONTROL - 2.0);
                 self.type_field(ui, result, &spec, label);
             });
             // Passage et description n'ont de sens qu'une fois un retour décrit.

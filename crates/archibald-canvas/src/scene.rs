@@ -17,9 +17,12 @@ use egui::emath::{Pos2, Rect, Vec2, pos2, vec2};
 use std::collections::HashMap;
 
 pub const LABEL_SIZE: f32 = 12.0;
+/// Hauteur réservée à une ligne de texte sur une flèche.
 const LABEL_HEIGHT: f32 = 16.0;
+/// Les textes des flèches sont écrits en demi-gras.
+pub const LABEL_FACE: Face = Face::Medium;
 
-/// Texte posé sur une flèche, dont il interrompt le trait.
+/// Texte posé sur une flèche, dans une pastille qui en interrompt le trait.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     pub rect: Rect,
@@ -33,13 +36,6 @@ pub struct TypeArrow {
     pub to: usize,
 }
 
-/// Bout d'une dépendance dans le mur d'un nœud.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Door {
-    pub edge: usize,
-    pub arriving: bool,
-}
-
 pub struct Scene {
     pub graph: SystemId,
     lang: Lang,
@@ -50,8 +46,6 @@ pub struct Scene {
     pub texts: Vec<NodeText>,
     /// Par dépendance affichée, dans l'ordre de `content.edges`.
     pub labels: Vec<Option<Label>>,
-    /// Par nœud, les dépendances qui en partent ou y arrivent.
-    pub doors: Vec<Vec<Door>>,
     /// Où poser le signe d'une dépendance sans texte, calculé seulement s'il y en a un à poser.
     signs: Vec<Option<Pos2>>,
     signed: Vec<bool>,
@@ -65,6 +59,8 @@ pub struct Scene {
     pub marks: Marks,
     changes: HashMap<EntityId, ChangeMark>,
     marks_stale: bool,
+    /// Change à chaque reconstruction : la liste des nœuds a pu changer.
+    pub generation: u64,
 }
 
 impl Scene {
@@ -78,7 +74,6 @@ impl Scene {
             rects: Vec::new(),
             texts: Vec::new(),
             labels: Vec::new(),
-            doors: Vec::new(),
             signs: Vec::new(),
             signed: Vec::new(),
             types: Vec::new(),
@@ -89,6 +84,7 @@ impl Scene {
             marks: Marks::default(),
             changes: HashMap::new(),
             marks_stale: true,
+            generation: 0,
         };
         scene.rebuild(m);
         scene
@@ -133,6 +129,7 @@ impl Scene {
 
     fn rebuild(&mut self, m: &mut dyn Measure) {
         self.marks_stale = true;
+        self.generation += 1;
         let unnamed = self.lang.tr("common.unnamed");
         let content = Content::new(&self.project, self.graph, unnamed);
         let layouts: Vec<NodeLayout> = content
@@ -155,12 +152,6 @@ impl Scene {
             .zip(&layouts)
             .map(|(n, l)| Rect::from_min_size(tame(n.position.x, n.position.y), l.size))
             .collect();
-        self.doors = vec![Vec::new(); content.nodes.len()];
-        for (edge, e) in content.edges.iter().enumerate() {
-            for (node, arriving) in [(e.from, false), (e.to, true)] {
-                self.doors[node].push(Door { edge, arriving });
-            }
-        }
 
         self.links = content
             .edges
@@ -299,7 +290,7 @@ impl Scene {
         for label in self.labels.iter().flatten() {
             // Le texte porte ses propres signes sur sa gauche.
             let mut rect = label.rect;
-            rect.min.x -= 26.0;
+            rect.min.x -= 30.0;
             placed.add(rect);
         }
         let mut signs = vec![None; signed.len()];
@@ -313,7 +304,7 @@ impl Scene {
                     steps.map(move |t| w[0].lerp(w[1], t))
                 })
             };
-            let sheet = |p: Pos2| Rect::from_center_size(p, vec2(34.0, 16.0));
+            let sheet = |p: Pos2| Rect::from_center_size(p, vec2(34.0, 20.0));
             let apart = |p: &Pos2| !placed.touches(sheet(*p));
             let clear = spots().find(|p| apart(p) && around.is_free(sheet(*p), i));
             let found = clear.or_else(|| spots().find(apart));
@@ -432,12 +423,12 @@ fn place_label(
     m: &mut dyn Measure,
     is_free: impl Fn(Rect) -> bool,
 ) -> Option<Label> {
-    const PAD: f32 = 6.0;
+    const PAD: f32 = 8.0;
     /// Trait laissé visible de chaque côté du texte.
     const TAIL: f32 = 14.0;
     const MAX: f32 = 220.0;
     const MIN: f32 = 56.0;
-    let full = m.width(text, Face::Sans, LABEL_SIZE) + 1.0;
+    let full = m.width(text, LABEL_FACE, LABEL_SIZE) + 1.0;
     let natural = full.min(MAX + 1.0);
     let mut segments: Vec<(Pos2, Pos2)> = points.windows(2).map(|w| (w[0], w[1])).collect();
     // Les segments horizontaux d'abord, du plus long au plus court.
@@ -473,7 +464,7 @@ fn place_label(
         if full > width
             && let Some((lines, elided)) = two_lines(text, room.min(MAX), m)
         {
-            let widest = lines.iter().map(|l| m.width(l, Face::Sans, LABEL_SIZE));
+            let widest = lines.iter().map(|l| m.width(l, LABEL_FACE, LABEL_SIZE));
             let inner = (widest.fold(0.0, f32::max) + 1.0).min(width);
             if let Some(rect) = spot(vec2(inner + 2.0 * PAD, 2.0 * LABEL_HEIGHT)) {
                 let text = lines.join("\n");
@@ -481,7 +472,7 @@ fn place_label(
             }
         }
         if let Some(rect) = spot(vec2(width + 2.0 * PAD, LABEL_HEIGHT)) {
-            let (text, elided) = elide(text, Face::Sans, LABEL_SIZE, width, m);
+            let (text, elided) = elide(text, LABEL_FACE, LABEL_SIZE, width, m);
             return Some(Label { rect, text, elided });
         }
     }
@@ -497,14 +488,14 @@ fn two_lines(text: &str, max: f32, m: &mut dyn Measure) -> Option<([String; 2], 
         return None;
     }
     let fits = |m: &mut dyn Measure, k: usize| {
-        m.width(&words[..k].join(" "), Face::Sans, LABEL_SIZE) <= max
+        m.width(&words[..k].join(" "), LABEL_FACE, LABEL_SIZE) <= max
     };
     let split = (2..words.len())
         .take_while(|k| fits(m, *k))
         .last()
         .unwrap_or(1);
-    let (first, cut_first) = elide(&words[..split].join(" "), Face::Sans, LABEL_SIZE, max, m);
-    let (second, cut_second) = elide(&words[split..].join(" "), Face::Sans, LABEL_SIZE, max, m);
+    let (first, cut_first) = elide(&words[..split].join(" "), LABEL_FACE, LABEL_SIZE, max, m);
+    let (second, cut_second) = elide(&words[split..].join(" "), LABEL_FACE, LABEL_SIZE, max, m);
     Some(([first, second], cut_first || cut_second))
 }
 

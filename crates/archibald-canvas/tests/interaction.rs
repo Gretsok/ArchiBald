@@ -686,3 +686,40 @@ fn stacked_nodes_are_all_reachable() {
     seen.extend(h.state().canvas.selection.nodes.iter().copied());
     assert_eq!(seen.len(), ids.len());
 }
+
+/// La place laissée au graphe change avant qu'on y touche (un bandeau apparaît une image plus
+/// tard, un résultat de fond arrive) : il est recadré comme s'il avait été ouvert à cette taille.
+#[test]
+fn an_untouched_graph_is_reframed_when_its_room_changes() {
+    // Vue étroite : le graphe doit être réduit pour tenir, l'échelle dépend donc de la place.
+    let narrow = |neighbours: bool| {
+        let mut host = Host::new(small(false).h.state().project.clone());
+        host.neighbours = neighbours;
+        let mut h = harness(host, (420.0, 300.0), Theme::Light);
+        h.run();
+        h
+    };
+    let mut late = narrow(false);
+    late.state_mut().neighbours = true;
+    late.run();
+    let fresh = narrow(true);
+    let at = |h: &TestApp| h.get_by_label_contains(B).rect();
+    let (moved, expected) = (at(&late), at(&fresh));
+    assert!(
+        moved.min.distance(expected.min) < 0.5 && moved.max.distance(expected.max) < 0.5,
+        "{moved:?} au lieu de {expected:?}"
+    );
+}
+
+/// Une vue que l'utilisateur a réglée ne bouge plus d'elle-même quand la place change.
+#[test]
+fn a_view_set_by_the_user_stays_put_when_its_room_changes() {
+    let mut t = small(false);
+    let root = t.root;
+    t.h.state_mut().canvas.set_zoom(root, 0.37);
+    t.h.run();
+    t.h.state_mut().neighbours = true;
+    t.h.run();
+    let zoom = t.h.state().canvas.zoom(root);
+    assert!((zoom - 0.37).abs() < 1e-3, "{zoom}");
+}

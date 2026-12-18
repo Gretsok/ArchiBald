@@ -40,7 +40,7 @@ fn recents() -> Settings {
                 4 * day + MINUTE,
             ),
         ],
-        ..Settings::default()
+        ..Options::default().settings
     }
 }
 
@@ -240,10 +240,14 @@ fn history() {
         app.until("notice gone", |a| !a.has(applied));
         // Les identifiants sont tirés au sort.
         let id = |x, y| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(66.0, 15.0));
-        let ids = [id(890.0, 425.0), id(890.0, 467.0)];
+        let ids = [id(884.0, 414.0), id(884.0, 468.0)];
         app.snapshot_without(&mut shots, name, &ids);
         app.click_containing("Noé");
-        let ids = [id(405.0, 368.0)];
+        // Le détail est calculé hors du fil d'interface : sur une machine chargée, il arrive
+        // quelques images plus tard.
+        app.until("detail read", |a| a.has("Boutique en ligne / Encaissement"));
+        app.settle();
+        let ids = [id(880.0, 349.0)];
         app.snapshot_without(&mut shots, &format!("{name}_detail"), &ids);
     }
 }

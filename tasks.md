@@ -46,6 +46,15 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [ ] Non vérifiable ici : vrai lecteur d'écran (Narrateur, NVDA), vrai client Claude sur le serveur MCP, workflows GitHub (dépôt non poussé)
 - [ ] Plus tard : choisir un conflit dans la relecture refait la fusion dans le fil d'interface (non mesuré)
 
+## 3 · Direction artistique « Atelier clair » (18 décembre)
+- [x] Trois directions maquettées et animées (Plan de nuit, Atelier clair, Maquette) ; choisie par l'utilisateur : Atelier clair
+- [x] Thème : palettes claire et sombre (contrastes AA vérifiés), rayons, ombres douces, courbes de mouvement communes
+- [x] Graphe : cartes à ombre douce, sélection soulevée en ressort, coudes arrondis, libellés en pastilles, trame fine, apparition en cascade, pointillé qui avance sur les ajouts ; allégé selon le zoom (1 000 nœuds : < 4,3 ms par image, 19,7 ms en glissant de loin)
+- [x] Interface : composants communs animés, logo, accueil en carte, barre d'état, inspecteur, toutes les fenêtres, notification en pilule ; réglage « Animations : activées / réduites »
+- [x] Graphe recadré quand sa place change avant qu'on y touche (bandeau, panneau) ; captures stables sur machine chargée (horloge des tests figée, attente des calculs de fond, tolérance d'anticrénelage)
+- [x] 547 tests, clippy et fmt ; captures regardées en clair et en sombre ; vraie fenêtre vérifiée
+- [x] Polices de la maquette, téléchargées depuis leurs dépôts officiels (empreintes vérifiées, OFL 1.1) : Inter variable (graisses 400, 500, 600) pour le texte, Plus Jakarta Sans Bold pour les titres ; IBM Plex Mono gardée pour les types
+
 ## Décisions
 | Sujet | Choix | Raison |
 |---|---|---|
@@ -56,4 +65,5 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 | Dépendance liée à un type | Créée automatiquement | « le système doit avoir la dépendance » |
 | Accès des IA | Serveur MCP local (stdio), mêmes commandes que l'interface | Standard compris par Claude et d'autres ; mêmes règles, même synchronisation |
 | Transactions | L'IA écrit dans la sienne, l'utilisateur relit et applique | Rien n'entre dans le projet sans accord ; `--allow-apply` pour déléguer |
+| Identité visuelle | « Atelier clair » : cartes blanches, ombres douces, accent vermillon, focus bleu, ressorts courts | Choisie par l'utilisateur parmi trois maquettes |
 | Conflits entre postes | Dernier écrit gagne, par champ | Pas d'édition simultanée du même champ attendue |

@@ -28,7 +28,10 @@ use crate::{
     types::ClassLabels,
     widgets::{self, Look},
 };
-use archibald_canvas::{CanvasEvent, CanvasInput, CanvasState, Selection, theme::Palette};
+use archibald_canvas::{
+    CanvasEvent, CanvasInput, CanvasState, Selection,
+    theme::{Palette, motion::QUICK},
+};
 use archibald_core::{
     ChangeSet, Command, CommandError, Dependency, DependencyId, Entity, EntityId, NodeId, Project,
     SystemId,
@@ -36,7 +39,7 @@ use archibald_core::{
 use archibald_export::display_name;
 use archibald_i18n::Lang;
 use archibald_store::{TransactionId, TransactionStatus};
-use egui::{Context, Key, Label, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo};
+use egui::{Context, Key, Label, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, vec2};
 use std::{
     collections::{BTreeSet, HashSet},
     path::Path,
@@ -47,7 +50,7 @@ use std::{
 const INSPECTOR_MIN: f32 = 270.0;
 const INSPECTOR_MAX: f32 = 560.0;
 /// Hauteur du rappel « dans une transaction ».
-const STRIP: f32 = 40.0;
+const STRIP: f32 = 48.0;
 /// Attente des écritures en cours avant de changer de version.
 const PATIENCE: Duration = Duration::from_secs(3);
 
@@ -98,6 +101,8 @@ pub struct Editor {
     lost_undo: bool,
     /// Élément à montrer une fois la version demandée affichée.
     reveal_after_move: Option<EntityId>,
+    /// Animations du graphe, d'après les réglages.
+    motion: bool,
 }
 
 impl Editor {
@@ -125,6 +130,7 @@ impl Editor {
             new_transaction: None,
             reveal_after_move: None,
             lost_undo: false,
+            motion: true,
         }
     }
 
@@ -325,6 +331,7 @@ impl Editor {
             ui.disable();
             ui.set_opacity(1.0);
         }
+        self.motion = env.settings.motion.is_on();
         let full = ui.max_rect();
         let palette = Palette::of(ui.ctx());
         ui.painter().rect_filled(full, 0.0, palette.panel);
@@ -363,7 +370,7 @@ impl Editor {
         let ctx = ui.ctx().clone();
         out.extend(
             self.notices
-                .show(&ctx, graph.left_bottom(), graph.width().max(260.0)),
+                .show(&ctx, graph.center_bottom(), graph.width().max(260.0)),
         );
         self.dialogs(&ctx, env, out);
     }
@@ -413,13 +420,21 @@ impl Editor {
         }
         let palette = Palette::of(ui.ctx());
         let active = response.hovered() || response.dragged() || response.has_focus();
-        let stroke = if active {
+        if active {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            Stroke::new(2.0, palette.pencil)
-        } else {
-            Stroke::new(1.0, palette.rule)
-        };
-        ui.painter().vline(x, middle.y_range(), stroke);
+        }
+        ui.painter()
+            .vline(x, middle.y_range(), Stroke::new(1.0, palette.rule));
+        let lit = crate::motion::toggle(ui.ctx(), id.with("lit"), active, QUICK);
+        if lit > 0.0 {
+            // Une poignée apparaît au milieu du bord.
+            let grip = Rect::from_center_size(
+                egui::pos2(x, middle.center().y),
+                vec2(4.0, 28.0 + 12.0 * lit),
+            );
+            ui.painter()
+                .rect_filled(grip, 2, palette.pencil.gamma_multiply(lit));
+        }
     }
 
     fn show_canvas(
@@ -439,6 +454,7 @@ impl Editor {
             lang,
             flagged: &findings.flagged,
             marks: &findings.marks,
+            motion: self.motion,
         };
         let builder = UiBuilder::new().id_salt("canvas").max_rect(rect);
         let events = ui
@@ -530,38 +546,65 @@ impl Editor {
         let palette = Palette::of(ui.ctx());
         let shown = ui.scope_builder(UiBuilder::new().id_salt("banner").max_rect(rect), |ui| {
             egui::Frame::new()
-                .fill(palette.sheet)
-                .inner_margin(egui::Margin::symmetric(14, 8))
+                .fill(palette.panel)
+                .inner_margin(egui::Margin::symmetric(16, 10))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    let count = self.session.pending().to_string();
-                    let key = if self.session.pending() == 1 {
-                        "banner.unwritten_one"
-                    } else {
-                        "banner.unwritten_many"
-                    };
-                    widgets::alert(ui, &lang.tr_with(key, &[("n", &count)]));
-                    ui.add(Label::new(lang.tr(failure.message_key())).wrap());
-                    if !failure.detail.is_empty() {
-                        let detail = widgets::small(ui, &failure.detail);
-                        ui.add(Label::new(detail).truncate());
-                    }
-                    ui.horizontal(|ui| {
-                        let retry = lang.tr("banner.retry");
-                        if widgets::button(ui, Look::Outline, None, retry).clicked() {
-                            out.push(Action::RetryWrites);
-                        }
-                        let discard = lang.tr("banner.discard");
-                        if widgets::button(ui, Look::Quiet, None, discard).clicked() {
-                            out.push(Action::AskDiscardUnwritten);
-                        }
+                    let mut frame = widgets::tinted(palette, palette.error);
+                    frame.inner_margin = egui::Margin::symmetric(14, 10);
+                    frame.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            let (icon, _) =
+                                ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
+                            Icon::Warning.paint(ui.painter(), icon, palette.error);
+                            ui.vertical(|ui| self.banner_text(ui, failure, lang, out));
+                        });
                     });
                 });
         });
         let bottom = shown.response.rect.bottom();
         ui.painter()
-            .hline(rect.x_range(), bottom, Stroke::new(2.0, palette.error));
+            .hline(rect.x_range(), bottom, Stroke::new(1.0, palette.rule));
         rect.with_min_y(bottom + 1.0)
+    }
+
+    fn banner_text(
+        &self,
+        ui: &mut Ui,
+        failure: &crate::session::backend::Failure,
+        lang: Lang,
+        out: &mut Vec<Action>,
+    ) {
+        let count = self.session.pending().to_string();
+        let key = if self.session.pending() == 1 {
+            "banner.unwritten_one"
+        } else {
+            "banner.unwritten_many"
+        };
+        let title = lang.tr_with(key, &[("n", &count)]);
+        let font = egui::FontId::new(14.0, archibald_canvas::theme::semibold());
+        let title = ui.add(Label::new(egui::RichText::new(title).font(font)).wrap());
+        ui.ctx().accesskit_node_builder(title.id, |node| {
+            node.set_live(egui::accesskit::Live::Assertive);
+        });
+        ui.add(Label::new(lang.tr(failure.message_key())).wrap());
+        if !failure.detail.is_empty() {
+            let detail = widgets::small(ui, &failure.detail);
+            ui.add(Label::new(detail).truncate());
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let retry = lang.tr("banner.retry");
+            if widgets::button(ui, Look::Outline, Some(Icon::Sync), retry).clicked() {
+                out.push(Action::RetryWrites);
+            }
+            let discard = lang.tr("banner.discard");
+            if widgets::button(ui, Look::Quiet, None, discard).clicked() {
+                out.push(Action::AskDiscardUnwritten);
+            }
+        });
     }
 
     /// Rappel permanent que l'on n'est pas dans la version principale. Renvoie la place restante.
@@ -577,22 +620,26 @@ impl Editor {
         };
         let palette = Palette::of(ui.ctx());
         let (strip, rest) = rect.split_top_bottom_at_y(rect.top() + STRIP);
-        ui.painter().rect_filled(strip, 0.0, palette.sheet);
-        let (edge, _) = strip.split_left_right_at_x(strip.left() + 5.0);
-        ui.painter().rect_filled(edge, 0.0, palette.modified);
-        let line = Stroke::new(1.0, palette.rule);
+        // Teinte de la transaction, doublée d'une pastille écrite.
+        ui.painter().rect_filled(
+            strip,
+            0.0,
+            palette.panel.lerp_to_gamma(palette.modified, 0.06),
+        );
+        let line = Stroke::new(1.0, palette.panel.lerp_to_gamma(palette.modified, 0.25));
         ui.painter()
             .hline(strip.x_range(), strip.bottom() - 0.5, line);
 
         let compact = strip.width() < 620.0;
         let layout = egui::Layout::right_to_left(egui::Align::Center);
-        let inner = strip.with_min_x(strip.left() + 14.0);
+        let inner = strip.with_min_x(strip.left() + 16.0);
         let inner = inner.with_max_x(strip.right() - 12.0);
         let builder = UiBuilder::new()
             .id_salt("strip")
             .max_rect(inner)
             .layout(layout);
         ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             let review = lang.tr("version.review");
             let review = widgets::button_with(ui, Look::Accent, Some(Icon::Check), review, false);
             if review.clicked() {
@@ -605,10 +652,24 @@ impl Editor {
             }
             let layout = egui::Layout::left_to_right(egui::Align::Center);
             ui.with_layout(layout, |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let kind = lang.tr("version.transaction");
+                let font = egui::FontId::new(12.0, archibald_canvas::theme::semibold());
+                let tag = ui
+                    .painter()
+                    .layout_no_wrap(kind.to_owned(), font, palette.ink);
+                let size = tag.size() + vec2(26.0, 8.0);
+                let (pill, _) = ui.allocate_exact_size(size, Sense::hover());
+                let fill = palette.panel.lerp_to_gamma(palette.modified, 0.16);
+                ui.painter().rect_filled(pill, pill.height() / 2.0, fill);
+                let dot = egui::pos2(pill.left() + 10.0, pill.center().y);
+                ui.painter().circle_filled(dot, 3.5, palette.modified);
+                let at = egui::pos2(pill.left() + 18.0, pill.center().y - tag.size().y / 2.0);
+                ui.painter().galley(at, tag, palette.ink);
+
                 let title = transaction_title(&open.signature.message, lang);
-                let text = lang.tr_with("version.in_transaction", &[("name", title)]);
-                let font = egui::FontId::new(14.0, archibald_canvas::theme::medium());
-                let text = egui::RichText::new(text).font(font);
+                let font = egui::FontId::new(14.0, archibald_canvas::theme::semibold());
+                let text = egui::RichText::new(title).font(font);
                 ui.add(Label::new(text).truncate());
                 if ui.available_width() > 240.0 {
                     let help = widgets::small(ui, lang.tr("version.in_transaction_help"));
@@ -627,13 +688,11 @@ impl Editor {
         let close = lang.tr("app.close");
         let (begun, closed) = dialog::show(ctx, "transaction", name, close, 460.0, |ui, opened| {
             ui.add(Label::new(lang.tr("version.new_help")).wrap());
-            ui.add_space(8.0);
+            ui.add_space(14.0);
+            let id = ui.scope_id().with("title");
             let label = widgets::field_label(ui, lang.tr("version.new_name"));
-            let edit = egui::TextEdit::singleline(title)
-                .hint_text(lang.tr("version.new_hint"))
-                .desired_width(f32::INFINITY)
-                .margin(egui::Margin::symmetric(7, 5));
-            let field = ui.add(edit).labelled_by(label);
+            let edit = egui::TextEdit::singleline(title).hint_text(lang.tr("version.new_hint"));
+            let field = widgets::text_input(ui, id, edit).labelled_by(label);
             if opened.0 {
                 field.request_focus();
             }
@@ -957,6 +1016,7 @@ impl Editor {
             lang,
             flagged: &findings.flagged,
             marks: &findings.marks,
+            motion: self.motion,
         };
         let events = if system {
             self.canvas.create_system(&input)

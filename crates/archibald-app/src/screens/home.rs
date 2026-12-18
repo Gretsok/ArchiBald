@@ -5,7 +5,8 @@ use crate::{
     dialog::{self, JustOpened},
     export_dialog::file_stem,
     files::{projects_dir, with_project_extension},
-    icons::{self, Icon},
+    icons::Icon,
+    motion,
     session::backend::Failure,
     settings::{Recent, SavedLocation, Settings},
     shortcuts::keys,
@@ -13,17 +14,20 @@ use crate::{
     top_bar::preferences_menu,
     widgets::{self, Look},
 };
-use archibald_canvas::theme::{self, Palette};
+use archibald_canvas::theme::{self, Palette, motion::QUICK};
 use archibald_i18n::Lang;
 use archibald_store::{Location, PostgresConfig};
 use egui::{
-    Align2, Context, FontId, Key, Label, Margin, Pos2, Rect, RichText, Role, ScrollArea, Sense,
-    Stroke, StrokeKind, TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo, WidgetText,
-    pos2, vec2,
+    Align2, Context, FontId, Key, Label, Margin, Popup, Pos2, Rect, RichText, Role, ScrollArea,
+    Sense, Stroke, StrokeKind, TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, WidgetInfo,
+    WidgetText, pos2, vec2,
 };
 use std::path::PathBuf;
 
-const ROW: f32 = 44.0;
+/// Hauteur d'une carte de projet récent.
+const CARD: f32 = 64.0;
+/// Hauteur du bas de la carte d'accueil.
+const FOOTER: f32 = 48.0;
 
 #[derive(Default)]
 pub struct Home {
@@ -162,59 +166,69 @@ impl Home {
         drafting_table(ui, full, palette);
 
         let margin = if full.width() < 760.0 { 12.0 } else { 40.0 };
+        let narrow = full.width() - 2.0 * margin < 620.0;
+        let padding = if narrow { 16.0 } else { 44.0 };
+        let top = if full.height() < 420.0 { 12.0 } else { 36.0 };
+        // La carte épouse son contenu, mesuré à l'image précédente : pas de grand vide sous une
+        // liste courte.
+        let measured = ui.scope_id().with("home_content_height");
+        let content_height: f32 = ui.data(|d| d.get_temp(measured)).unwrap_or(440.0);
         let size = vec2(
-            (full.width() - 2.0 * margin).min(820.0),
-            (full.height() - 2.0 * margin).min(640.0),
+            (full.width() - 2.0 * margin).min(840.0),
+            (content_height + 8.0 + 2.0 * top + FOOTER)
+                .max(380.0)
+                .min(full.height() - 2.0 * margin),
         );
-        let sheet = Rect::from_center_size(full.center(), size);
-        let ink = Stroke::new(1.0, palette.ink);
+        let card = Rect::from_center_size(full.center(), size);
+        let radius = theme::RADIUS_WINDOW;
         ui.painter()
-            .rect(sheet, 0, palette.sheet, ink, StrokeKind::Inside);
-        let border = sheet.shrink(6.0);
+            .add(palette.soft_shadow(2.6).as_shape(card, radius));
+        let border = Stroke::new(1.0, palette.rule);
         ui.painter()
-            .rect_stroke(border, 0, Stroke::new(2.0, palette.ink), StrokeKind::Inside);
+            .rect(card, radius, palette.sheet, border, StrokeKind::Inside);
 
-        let (body, block) = border
-            .shrink(2.0)
-            .split_top_bottom_at_y(border.bottom() - 42.0);
-        let padding = if body.width() < 620.0 { 16.0 } else { 36.0 };
-        let content = body.shrink2(vec2(
-            padding,
-            if body.height() < 420.0 { 14.0 } else { 30.0 },
-        ));
+        let (body, footer) = card.split_top_bottom_at_y(card.bottom() - FOOTER);
+        let content = body.shrink2(vec2(padding - 4.0, top));
         let builder = UiBuilder::new().id_salt("home").max_rect(content);
         ui.scope_builder(builder, |ui| {
-            ui.set_clip_rect(body);
+            ui.set_clip_rect(body.shrink(1.0));
             ui.visuals_mut().panel_fill = palette.sheet;
             // Le tout défile : en petite fenêtre agrandie, les récents restent accessibles.
-            ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| self.content(ui, env, palette, out));
+            let shown = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                // Une marge pour les ombres et les anneaux de focus, que le défilement rognerait.
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(4, 4))
+                    .show(ui, |ui| self.content(ui, env, palette, out));
+            });
+            let height = shown.content_size.y;
+            if (height - content_height).abs() > 0.5 {
+                ui.data_mut(|d| d.insert_temp(measured, height));
+                ui.ctx().request_discard("home content height changed");
+            }
         });
-        self.block(ui, block, env, palette, out);
+        self.footer(ui, footer, env, palette, out);
         self.dialogs(ui.ctx(), env, out);
     }
 
     fn content(&self, ui: &mut Ui, env: &HomeEnv<'_>, palette: &Palette, out: &mut Vec<Action>) {
         let tr = |key| env.lang.tr(key);
         ui.horizontal(|ui| {
-            let (mark, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-            icons::paint_mark(ui.painter(), mark, palette);
-            ui.add_space(8.0);
+            widgets::brand(ui, 48.0, false);
+            ui.add_space(6.0);
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let title = RichText::new("ArchiBald").font(FontId::new(24.0, theme::semibold()));
-                let title = ui.label(title);
-                title.widget_info(|| WidgetInfo::labeled(Role::Heading, true, "ArchiBald"));
-                ui.add(
-                    Label::new(RichText::new(tr("home.tagline")).color(palette.ink_soft)).wrap(),
-                );
+                ui.spacing_mut().item_spacing.y = 2.0;
+                widgets::title_text(ui, "ArchiBald", 27.0);
+                let tagline = RichText::new(tr("home.tagline"))
+                    .size(15.0)
+                    .color(palette.ink_soft);
+                ui.add(Label::new(tagline).wrap());
             });
         });
-        ui.add_space(18.0);
+        ui.add_space(26.0);
 
         ui.add_enabled_ui(env.opening.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                 let new = widgets::button(ui, Look::Accent, Some(Icon::Plus), tr("home.new"));
                 if new
                     .on_hover_text(keys(env.lang, "keys.new_project"))
@@ -233,7 +247,7 @@ impl Home {
             });
         });
         if let Some(opening) = &env.opening {
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.spinner();
                 let text = env.lang.tr_with("home.opening", &[("name", opening)]);
@@ -244,25 +258,28 @@ impl Home {
             ui.add_space(8.0);
             show_failure(ui, env.lang, failure, Some(location));
         }
-        ui.add_space(20.0);
+        ui.add_space(30.0);
         widgets::heading(ui, tr("home.recents"));
-        ui.add_space(2.0);
-        widgets::rule(ui);
+        ui.add_space(8.0);
         if env.settings.recents.is_empty() {
-            ui.add_space(12.0);
-            ui.add(Label::new(RichText::new(tr("home.no_recent")).color(palette.ink_soft)).wrap());
+            empty_recents(ui, tr("home.no_recent"), palette);
             return;
         }
-        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let age = motion::age(ui.ctx(), ui.scope_id().with("recents"), 0.8);
         ui.add_enabled_ui(env.opening.is_none(), |ui| {
             for (index, recent) in env.settings.recents.iter().enumerate() {
-                ui.push_id(index, |ui| recent_row(ui, env, palette, index, recent, out));
+                // Les cartes arrivent l'une après l'autre, à peine décalées.
+                let t = ((age - 0.05 * index as f32) / 0.32).clamp(0.0, 1.0);
+                ui.push_id(index, |ui| {
+                    recent_card(ui, env, palette, (index, t), recent, out);
+                });
             }
         });
     }
 
-    /// Cartouche de la feuille : réglages et version.
-    fn block(
+    /// Bas de la carte : version et réglages.
+    fn footer(
         &self,
         ui: &mut Ui,
         rect: Rect,
@@ -270,10 +287,13 @@ impl Home {
         palette: &Palette,
         out: &mut Vec<Action>,
     ) {
-        ui.painter()
-            .hline(rect.x_range(), rect.top(), Stroke::new(1.0, palette.ink));
-        let inner = rect.shrink2(vec2(12.0, 6.0));
-        let builder = UiBuilder::new().id_salt("home_block").max_rect(inner);
+        ui.painter().hline(
+            rect.x_range().shrink(1.0),
+            rect.top(),
+            Stroke::new(1.0, palette.rule),
+        );
+        let inner = rect.shrink2(vec2(18.0, 6.0));
+        let builder = UiBuilder::new().id_salt("home_footer").max_rect(inner);
         ui.scope_builder(builder, |ui| {
             let layout = egui::Layout::left_to_right(egui::Align::Center);
             ui.with_layout(layout, |ui| {
@@ -347,12 +367,11 @@ impl NewProject {
         widgets::row(
             ui,
             out,
-            96.0,
+            110.0,
             |_, ui| {
-                let edit = TextEdit::singleline(&mut text)
-                    .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(7, 5));
-                let response = ui.add(edit).labelled_by(label);
+                let edit = TextEdit::singleline(&mut text);
+                let id = ui.scope_id().with("path");
+                let response = widgets::text_input(ui, id, edit).labelled_by(label);
                 if response.changed() {
                     self.path = Some(PathBuf::from(&text));
                 }
@@ -393,19 +412,14 @@ impl Remote {
         if self.known {
             ui.label(tr("remote.known"));
         } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
-                let open = ui.radio(self.create.is_none(), tr("remote.open"));
-                if open.clicked() {
-                    self.create = None;
-                }
-                let create = ui.radio(self.create.is_some(), tr("remote.create"));
-                if create.clicked() {
-                    self.create.get_or_insert_default();
-                }
-            });
+            let mut creating = self.create.is_some();
+            let options = [(false, tr("remote.open")), (true, tr("remote.create"))];
+            let id = ui.scope_id().with("remote_purpose");
+            if widgets::segmented(ui, id, &mut creating, &options).0 {
+                self.create = creating.then(String::new);
+            }
         }
-        ui.add_space(6.0);
+        ui.add_space(12.0);
         if let Some(name) = &mut self.create {
             submit |= input(ui, tr("new.name"), name, "", false).1;
             ui.add_space(4.0);
@@ -448,7 +462,7 @@ impl Remote {
         }
         widgets::hint(ui, tr("remote.password_help"));
         ui.add_space(4.0);
-        ui.checkbox(&mut self.tls, tr("remote.tls"));
+        widgets::checkbox(ui, &mut self.tls, tr("remote.tls"));
         if !self.tls {
             widgets::alert(ui, tr("remote.no_tls"));
         }
@@ -490,13 +504,12 @@ fn input(
     hint: &str,
     password: bool,
 ) -> (egui::Response, bool) {
+    let id = ui.scope_id().with(("input", label));
     let label = widgets::field_label(ui, label);
     let edit = TextEdit::singleline(text)
         .hint_text(hint)
-        .password(password)
-        .desired_width(f32::INFINITY)
-        .margin(Margin::symmetric(7, 5));
-    let response = ui.add(edit).labelled_by(label);
+        .password(password);
+    let response = widgets::text_input(ui, id, edit).labelled_by(label);
     let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     (response, enter)
 }
@@ -516,7 +529,7 @@ fn drafting_table(ui: &Ui, rect: Rect, palette: &Palette) {
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, palette.table);
     let stroke = Stroke::new(1.0, palette.grid);
-    let step = 24.0;
+    let step = 32.0;
     let mut x = rect.left() + step;
     while x < rect.right() {
         painter.vline(x.round() + 0.5, rect.y_range(), stroke);
@@ -529,16 +542,36 @@ fn drafting_table(ui: &Ui, rect: Rect, palette: &Palette) {
     }
 }
 
-fn recent_row(
+/// Aucun projet récent : une invitation plutôt qu'une liste vide.
+fn empty_recents(ui: &mut Ui, text: &str, palette: &Palette) {
+    egui::Frame::new()
+        .fill(palette.field)
+        .stroke(Stroke::new(1.0, palette.rule))
+        .corner_radius(theme::RADIUS_CARD)
+        .inner_margin(Margin::symmetric(20, 18))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                Icon::Folder.paint(ui.painter(), rect, palette.ink_soft);
+                ui.add(Label::new(RichText::new(text).color(palette.ink_soft)).wrap());
+            });
+        });
+}
+
+/// Un projet récent : une carte qui se soulève au survol. `(index, arrival)` : rang dans la liste
+/// et avancement de son arrivée.
+fn recent_card(
     ui: &mut Ui,
     env: &HomeEnv<'_>,
     palette: &Palette,
-    index: usize,
+    (index, arrival): (usize, f32),
     recent: &Recent,
     out: &mut Vec<Action>,
 ) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-    let (main, more) = rect.split_left_right_at_x(rect.right() - widgets::CONTROL - 4.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD), Sense::hover());
+    let (main, more) = rect.split_left_right_at_x(rect.right() - widgets::CONTROL - 14.0);
     let response = ui.interact(main, ui.scope_id().with("open"), Sense::click());
     let name = archibald_export::display_name(env.lang, &recent.name);
     let place = recent.location.display();
@@ -547,62 +580,103 @@ fn recent_row(
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, enabled, format!("{name}, {place}, {when}"))
     });
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, palette.sheet_alt);
-    }
-    if response.has_focus() {
-        widgets::focus_ring(ui, main.shrink(2.0));
-    }
-    let line = Stroke::new(1.0, palette.rule);
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom() - 0.5, line);
+    let ctx = ui.ctx().clone();
+    // Le menu de la carte, retenu à l'image précédente : elle reste soulevée tant qu'il est ouvert.
+    let more_id = ui.scope_id().with("more_menu");
+    let popup: Option<egui::Id> = ui.data(|d| d.get_temp(more_id));
+    let menu_open = popup.is_some_and(|popup| Popup::is_id_open(&ctx, popup));
+    let hot = enabled && (ui.rect_contains_pointer(rect) || menu_open);
+    let hover = motion::toggle(&ctx, ui.scope_id().with("hover"), hot, QUICK);
+    let press = motion::press_scale(&ctx, response.id, response.is_pointer_button_down_on());
+    let arrive = theme::motion::ease_out(arrival);
+    let lift = -2.0 * hover + 10.0 * (1.0 - arrive);
+    let transform = egui::emath::TSTransform::from_translation(vec2(0.0, lift))
+        * motion::scaled_about(rect.center(), 1.0 - (1.0 - press) * 0.4);
 
-    let small = TextStyle::Small.resolve(ui.style());
-    let top = main.top() + 5.0;
-    let icon = match recent.location {
-        SavedLocation::Sqlite { .. } => Icon::System,
-        SavedLocation::Postgres { .. } => Icon::Database,
-    };
-    let at = Rect::from_center_size(pos2(main.left() + 12.0, main.center().y), vec2(16.0, 16.0));
-    icon.paint(ui.painter(), at, palette.ink_soft);
-    let left = main.left() + 32.0;
-    let date = ui.painter().text(
-        pos2(main.right() - 8.0, top + 2.0),
-        Align2::RIGHT_TOP,
-        when,
-        small.clone(),
-        palette.ink_soft,
-    );
-    let put = |at: Pos2, text: &str, font, width: f32, color| {
-        let text = WidgetText::from(text);
-        let galley = text.into_galley(ui, Some(TextWrapMode::Truncate), width, font);
-        ui.painter().galley(at, galley, color);
-    };
-    let button = TextStyle::Button.resolve(ui.style());
-    put(
-        pos2(left, top),
-        &name,
-        button,
-        date.left() - left - 12.0,
-        palette.ink,
-    );
-    let width = main.right() - left - 8.0;
-    let shown = elide_start(ui, &place, &small, width);
-    put(
-        pos2(left, top + 18.0),
-        &shown,
-        small,
-        width,
-        palette.ink_soft,
-    );
+    ui.scope(|ui| {
+        ui.multiply_opacity(arrive);
+        motion::painted(ui, transform, |ui| {
+            let painter = ui.painter();
+            let radius = theme::RADIUS_CARD;
+            painter.add(
+                palette
+                    .soft_shadow(0.35 + 0.9 * hover)
+                    .as_shape(rect, radius),
+            );
+            let border = palette.rule.lerp_to_gamma(palette.control, 0.6 * hover);
+            let fill = palette.sheet;
+            painter.rect(
+                rect,
+                radius,
+                fill,
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+
+            let tile =
+                Rect::from_center_size(pos2(main.left() + 32.0, main.center().y), vec2(36.0, 36.0));
+            let tint = palette.table.lerp_to_gamma(palette.halo(), hover);
+            painter.rect_filled(tile, theme::RADIUS_CONTROL, tint);
+            let icon = match recent.location {
+                SavedLocation::Sqlite { .. } => Icon::System,
+                SavedLocation::Postgres { .. } => Icon::Database,
+            };
+            let icon_color = palette.ink_soft.lerp_to_gamma(palette.ink, hover);
+            icon.paint(painter, tile.shrink(9.0), icon_color);
+
+            let small = TextStyle::Small.resolve(ui.style());
+            let left = tile.right() + 14.0;
+            let top = main.center().y - 19.0;
+            let date = painter.text(
+                pos2(main.right() - 6.0, top + 3.0),
+                Align2::RIGHT_TOP,
+                &when,
+                small.clone(),
+                palette.ink_soft,
+            );
+            let put = |at: Pos2, text: &str, font, width: f32, color| {
+                let text = WidgetText::from(text);
+                let galley = text.into_galley(ui, Some(TextWrapMode::Truncate), width, font);
+                ui.painter().galley(at, galley, color);
+            };
+            let title = FontId::new(15.0, theme::display());
+            put(
+                pos2(left, top),
+                &name,
+                title,
+                date.left() - left - 12.0,
+                palette.ink,
+            );
+            let width = main.right() - left - 8.0;
+            let shown = elide_start(ui, &place, &small, width);
+            put(
+                pos2(left, top + 22.0),
+                &shown,
+                small,
+                width,
+                palette.ink_soft,
+            );
+        });
+    });
+    if response.has_focus() {
+        widgets::focus_ring(ui, rect, theme::RADIUS_CARD);
+    }
     if response.on_hover_text(&place).clicked() {
         out.push(open_recent(&recent.location));
     }
 
-    let builder = UiBuilder::new().max_rect(more.shrink2(vec2(2.0, 8.0)));
+    let slot = Rect::from_center_size(
+        pos2(more.center().x - 4.0, more.center().y + lift),
+        vec2(widgets::CONTROL, widgets::CONTROL),
+    );
+    let builder = UiBuilder::new().id_salt("more").max_rect(slot);
     ui.scope_builder(builder, |ui| {
+        ui.multiply_opacity(arrive);
         let about = env.lang.tr_with("inspector.more_about", &[("name", &name)]);
-        widgets::more_menu(ui, &about, |ui| {
+        let button = widgets::icon_button(ui, Icon::More, &about);
+        let popup = Popup::default_response_id(&button);
+        ui.data_mut(|d| d.insert_temp(more_id, popup));
+        widgets::show_menu(&button, |ui| {
             if widgets::menu_item(ui, env.lang.tr("home.forget"), None, true) {
                 out.push(Action::ForgetRecent(index));
             }

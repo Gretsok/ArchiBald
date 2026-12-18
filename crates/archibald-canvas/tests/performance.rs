@@ -72,6 +72,16 @@ struct Bench {
 }
 
 impl Bench {
+    fn new(project: Project) -> Self {
+        let ctx = egui::Context::default();
+        archibald_canvas::theme::install(&ctx);
+        Bench {
+            ctx,
+            host: Host::new(project),
+            time: 0.0,
+        }
+    }
+
     /// Interface et tessellation, hors carte graphique.
     fn frame(&mut self, events: Vec<Event>) -> Duration {
         self.time += 1.0 / 60.0;
@@ -87,20 +97,29 @@ impl Bench {
         start.elapsed()
     }
 
-    fn measure(&mut self, name: &str, mut events: impl FnMut(&mut Host, usize) -> Vec<Event>) {
-        let mut times: Vec<Duration> = (0..120)
+    fn measure(&mut self, name: &str, events: impl FnMut(&mut Host, usize) -> Vec<Event>) {
+        self.measure_frames(name, 120, events);
+    }
+
+    fn measure_frames(
+        &mut self,
+        name: &str,
+        frames: usize,
+        mut events: impl FnMut(&mut Host, usize) -> Vec<Event>,
+    ) {
+        let mut times: Vec<Duration> = (0..frames)
             .map(|i| {
                 let events = events(&mut self.host, i);
                 self.frame(events)
             })
             .collect();
         times.sort();
-        let ms = |i: usize| times[i].as_secs_f64() * 1000.0;
+        let ms = |q: f64| times[((frames - 1) as f64 * q).round() as usize].as_secs_f64() * 1000.0;
         println!(
             "{name:<32} médiane {:6.2} ms   95 % {:6.2} ms   max {:6.2} ms",
-            ms(60),
-            ms(114),
-            ms(119)
+            ms(0.5),
+            ms(0.95),
+            ms(1.0)
         );
     }
 }
@@ -110,13 +129,15 @@ impl Bench {
 fn a_thousand_nodes() {
     let (project, nodes) = large();
     let root = project.root();
-    let ctx = egui::Context::default();
-    archibald_canvas::theme::install(&ctx);
-    let mut bench = Bench {
-        ctx,
-        host: Host::new(project),
-        time: 0.0,
-    };
+
+    // Animations permises : à l'ouverture, les mille cartes apparaissent en cascade.
+    let mut opening = Bench::new(project.clone());
+    opening.host.motion = true;
+    opening.frame(Vec::new());
+    // Une quarantaine d'images : la durée de la cascade et du ressort.
+    opening.measure_frames("ouverture animée, tout visible", 40, |_, _| Vec::new());
+
+    let mut bench = Bench::new(project);
     println!("première image : {:?}", bench.frame(Vec::new()));
     println!("deuxième image : {:?}", bench.frame(Vec::new()));
     let wiggle = |i: usize| pos2(960.0 + (i % 40) as f32 * 5.0, 540.0 + (i % 7) as f32);

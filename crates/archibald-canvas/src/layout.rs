@@ -9,24 +9,32 @@ use archibald_core::{EntityId, Passing};
 use archibald_i18n::Lang;
 use egui::emath::{Vec2, vec2};
 
-/// Épaisseur du mur d'un système.
-pub const WALL: f32 = 5.0;
-/// Hauteur à laquelle une flèche de type vise l'entête d'une classe.
-pub const CLASS_AIM: f32 = 16.0;
-/// Côté du petit signe (cadenas, signalement) dans l'angle d'un nœud.
+/// Hauteur à laquelle une flèche de type vise l'entête d'une classe : le milieu de son nom.
+pub const CLASS_AIM: f32 = 20.0;
+/// Côté du petit signe (cadenas) dans l'angle d'un système.
 pub const BADGE: f32 = 14.0;
-
-const SYSTEM_PAD: f32 = WALL + 12.0;
+/// Marges d'une carte de système, et hauteur d'une ligne de son nom.
+pub const SYSTEM_PAD: f32 = 18.0;
+pub const SYSTEM_TOP: f32 = 16.0;
+pub const SYSTEM_NAME_LINE: f32 = 22.0;
+const SYSTEM_BOTTOM: f32 = 12.0;
 const SYSTEM_WIDTH: (f32, f32) = (200.0, 280.0);
-const CLASS_PAD: f32 = 12.0;
+const CLASS_PAD: f32 = 14.0;
+const CLASS_TOP: f32 = 10.0;
 const CLASS_WIDTH: (f32, f32) = (176.0, 352.0);
 const MAX_METADATA: usize = 3;
+/// Hauteur d'une ligne de membre (attribut, méthode, paramètre) d'une classe.
+pub const MEMBER_LINE: f32 = 18.0;
+/// Corps des noms : plus grands que le texte qui les suit.
+const SYSTEM_NAME: f32 = 17.0;
+const CLASS_NAME: f32 = 15.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Face {
     Sans,
     Medium,
-    Semibold,
+    /// Noms des nœuds, dans la police des titres.
+    Title,
     Mono,
 }
 
@@ -209,8 +217,8 @@ fn layout_system(
     lang: Lang,
     m: &mut dyn Measure,
 ) -> NodeLayout {
-    let badge = if body.strict { BADGE + 6.0 } else { 0.0 };
-    let name_width = m.width(&node.name, Face::Semibold, 16.0) + 2.0 * SYSTEM_PAD + badge + 2.0;
+    let badge = if body.strict { BADGE + 8.0 } else { 0.0 };
+    let name_width = m.width(&node.name, Face::Title, SYSTEM_NAME) + 2.0 * SYSTEM_PAD + badge + 2.0;
     let comfortable = if node.description.len() > 60 {
         240.0
     } else {
@@ -218,17 +226,18 @@ fn layout_system(
     };
     let width = snap_up(name_width.clamp(comfortable, SYSTEM_WIDTH.1));
     let inner = width - 2.0 * SYSTEM_PAD;
-    let mut page = Page::new(SYSTEM_PAD, WALL + 10.0);
+    let mut page = Page::new(SYSTEM_PAD, SYSTEM_TOP);
 
-    let (name, cut) = wrap(&node.name, Face::Semibold, 16.0, inner - badge, 2, m);
-    page.paragraph(name, cut, Face::Semibold, Tone::Ink, 16.0, 21.0);
+    let (name, cut) = wrap(&node.name, Face::Title, SYSTEM_NAME, inner - badge, 2, m);
+    let line = SYSTEM_NAME_LINE;
+    page.paragraph(name, cut, Face::Title, Tone::Ink, SYSTEM_NAME, line);
     if !node.description.is_empty() {
-        page.y += 3.0;
+        page.y += 4.0;
         let (text, cut) = wrap(&node.description, Face::Sans, 13.0, inner, 3, m);
-        page.paragraph(text, cut, Face::Sans, Tone::Ink, 13.0, 17.0);
+        page.paragraph(text, cut, Face::Sans, Tone::Soft, 13.0, 19.0);
     }
     if !body.metadata.is_empty() {
-        page.y += 7.0;
+        page.y += 8.0;
         for (field, value) in body.metadata.iter().take(MAX_METADATA) {
             let (field, _) = elide(field, Face::Sans, 12.0, inner * 0.5, m);
             let field = format!("{field} ");
@@ -241,12 +250,12 @@ fn layout_system(
                     Span::new(value, Face::Medium, Tone::Ink),
                 ],
                 12.0,
-                16.0,
+                18.0,
             );
         }
         let hidden = body.metadata.len().saturating_sub(MAX_METADATA);
         if hidden > 0 {
-            page.text(format!("+{hidden}"), Face::Sans, Tone::Soft, 12.0, 16.0);
+            page.text(format!("+{hidden}"), Face::Sans, Tone::Soft, 12.0, 18.0);
         }
     }
 
@@ -279,11 +288,13 @@ fn layout_system(
             n,
         ));
     }
-    const FOOT: f32 = 15.0;
-    let height = snap_up(page.y + 9.0 + 6.0 + FOOT + 7.0 + WALL);
-    page.y = height - WALL - 7.0 - FOOT;
-    page.out.marks.push(Mark::Rule(page.y - 6.0));
-    page.out.footer = page.y - 6.0;
+    const FOOT: f32 = 16.0;
+    const ABOVE_RULE: f32 = 10.0;
+    const BELOW_RULE: f32 = 8.0;
+    let height = snap_up(page.y + ABOVE_RULE + BELOW_RULE + FOOT + SYSTEM_BOTTOM);
+    page.y = height - SYSTEM_BOTTOM - FOOT;
+    page.out.marks.push(Mark::Rule(page.y - BELOW_RULE));
+    page.out.footer = page.y - BELOW_RULE;
     let (text, _) = elide(&inside.join("  ·  "), Face::Sans, 12.0, inner, m);
     page.text(text, Face::Sans, Tone::Soft, 12.0, FOOT);
     page.out.size = vec2(width, height);
@@ -313,23 +324,23 @@ fn layout_class(
         method_rows(method, lang, limit, MONO, m, &mut methods);
     }
 
-    let mut widest = m.width(&node.name, Face::Semibold, 14.0);
+    let mut widest = m.width(&node.name, Face::Title, CLASS_NAME);
     for row in attributes.iter().chain(&methods) {
         widest = widest.max(width_of(&row.spans, MONO, m));
     }
     // Deux unités de jeu : l'avance des caractères varie un peu selon la taille dessinée.
     let width = snap_up((widest + 2.0 * CLASS_PAD + 2.0).clamp(CLASS_WIDTH.0, CLASS_WIDTH.1));
     let inner = width - 2.0 * CLASS_PAD;
-    let mut page = Page::new(CLASS_PAD, 7.0);
+    let mut page = Page::new(CLASS_PAD, CLASS_TOP);
 
-    let (name, cut) = elide(&node.name, Face::Semibold, 14.0, inner, m);
+    let (name, cut) = elide(&node.name, Face::Title, CLASS_NAME, inner, m);
     page.out.elided |= cut;
-    page.text(name, Face::Semibold, Tone::Ink, 14.0, 19.0);
+    page.text(name, Face::Title, Tone::Ink, CLASS_NAME, 20.0);
     if !node.description.is_empty() {
         let (text, cut) = wrap(&node.description, Face::Sans, 12.0, inner, 2, m);
-        page.paragraph(text, cut, Face::Sans, Tone::Soft, 12.0, 15.0);
+        page.paragraph(text, cut, Face::Sans, Tone::Soft, 12.0, 16.0);
     }
-    page.y += 6.0;
+    page.y += 8.0;
     page.out.header = page.y;
     let sections = [
         (attributes, body.attributes_exhaustive),
@@ -339,13 +350,13 @@ fn layout_class(
         if i > 0 {
             page.out.marks.push(Mark::Rule(page.y));
         }
-        page.y += 5.0;
+        page.y += 6.0;
         let empty = rows.is_empty();
         for row in rows {
             let (spans, cut) = elide_spans(row.spans, MONO, inner, m);
             page.out.elided |= cut;
             let top = page.y;
-            page.line(spans, MONO, 17.0);
+            page.line(spans, MONO, MEMBER_LINE);
             match page.out.rows.last_mut() {
                 // Les lignes d'une même méthode forment une seule bande.
                 Some((id, _, bottom)) if *id == row.row => *bottom = page.y,
@@ -358,11 +369,11 @@ fn layout_class(
         }
         if closed {
             if empty {
-                page.text(lang.tr("canvas.none"), Face::Sans, Tone::Soft, 12.0, 17.0);
+                page.text(lang.tr("canvas.none"), Face::Sans, Tone::Soft, 12.0, 18.0);
             }
             page.y += 4.0;
             page.out.marks.push(Mark::Closed(page.y));
-            page.y += 7.0;
+            page.y += 8.0;
         } else {
             page.text("…", Face::Mono, Tone::Soft, MONO, 15.0);
             page.y += 5.0;
@@ -373,7 +384,7 @@ fn layout_class(
     if body.methods_exhaustive
         && let Some(Mark::Closed(y)) = page.out.marks.last_mut()
     {
-        *y = height - 7.0;
+        *y = height - 8.0;
     }
     page.out.size = vec2(width, height);
     page.out
@@ -658,7 +669,7 @@ pub(crate) mod tests {
             vec2(snap_up(layout.size.x), snap_up(layout.size.y))
         );
         let last = layout.lines.last().expect("footer");
-        assert!(last.y + last.height + WALL < layout.size.y);
+        assert!(last.y + last.height <= layout.size.y - SYSTEM_BOTTOM + 0.01);
     }
 
     #[test]

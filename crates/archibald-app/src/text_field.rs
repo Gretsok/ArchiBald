@@ -1,6 +1,9 @@
 //! Champ de texte relié à un brouillon : une seule modification du projet par saisie.
 
-use crate::draft::{Drafts, FieldKey};
+use crate::{
+    draft::{Drafts, FieldKey},
+    widgets,
+};
 use egui::{
     Align, Id, Key, Response, TextEdit, Ui,
     text::{CCursor, CCursorRange},
@@ -92,14 +95,18 @@ impl<'a> Field<'a> {
         } else {
             TextEdit::singleline(&mut text)
         };
-        if self.strong {
-            edit = edit.font(egui::FontId::new(16.0, archibald_canvas::theme::semibold()));
-        }
+        let margin = if self.strong {
+            edit = edit.font(egui::FontId::new(18.0, archibald_canvas::theme::display()));
+            egui::Margin::symmetric(10, 6)
+        } else {
+            widgets::field_margin()
+        };
+        let frame = widgets::field_frame(ui, id, margin);
         let response = ui.add(
             edit.id(id)
                 .hint_text(self.hint)
                 .desired_width(f32::INFINITY)
-                .margin(egui::Margin::symmetric(7, 5)),
+                .frame(frame),
         );
         let response = match self.label {
             Label::Visible(label) => response.labelled_by(label),

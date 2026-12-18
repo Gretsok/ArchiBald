@@ -8,13 +8,13 @@ use crate::{
     widgets,
 };
 use archibald_core::{EntityId, MetadataField, MetadataKind, MetadataOption, SystemId};
-use egui::{ComboBox, Ui};
+use egui::Ui;
 
 impl View<'_> {
     pub(super) fn defined_fields(&mut self, ui: &mut Ui, owner: SystemId) {
         widgets::section(ui, self.tr("inspector.defined_fields"));
         widgets::hint(ui, self.tr("inspector.defined_fields_help"));
-        ui.add_space(2.0);
+        ui.add_space(6.0);
         let fields = self.project.fields_defined_by(owner);
         let ids: Vec<_> = fields
             .iter()
@@ -67,15 +67,16 @@ impl View<'_> {
                 widgets::more_menu(ui, &more, |ui| view.list_menu(ui, ids, index));
             },
         );
-        if open {
-            self.indented(ui, |view, ui| view.field_details(ui, field, target));
-        } else {
+        if !open {
             widgets::small_row(ui, |ui| {
-                ui.add_space(38.0);
+                ui.add_space(34.0);
                 widgets::hint(ui, &self.field_summary(field));
             });
-            ui.add_space(4.0);
+            ui.add_space(6.0);
         }
+        self.unfold(ui, target, open, |view, ui| {
+            view.field_details(ui, field, target)
+        });
     }
 
     fn field_summary(&self, field: &MetadataField) -> String {
@@ -104,12 +105,14 @@ impl View<'_> {
             (true, self.tr("inspector.choice")),
         ];
         let mut wants_list = is_list;
-        let combo = ComboBox::from_id_salt("kind")
+        let combo = widgets::combo("kind")
             .selected_text(kinds[usize::from(is_list)].1)
             .width(ui.available_width())
             .show_ui(ui, |ui| {
                 for (value, text) in kinds {
-                    ui.selectable_value(&mut wants_list, value, text);
+                    if widgets::menu_choice(ui, text, wants_list == value) {
+                        wants_list = value;
+                    }
                 }
             });
         combo.response.labelled_by(label);
@@ -147,8 +150,8 @@ impl View<'_> {
     }
 
     fn options(&mut self, ui: &mut Ui, options: &[MetadataOption], target: EntityId) {
-        ui.add_space(4.0);
-        ui.label(widgets::small(ui, self.tr("inspector.options")));
+        ui.add_space(8.0);
+        widgets::field_label(ui, self.tr("inspector.options"));
         for option in options {
             ui.push_id(option.id, |ui| {
                 let remove = self

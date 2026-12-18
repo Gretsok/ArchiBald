@@ -76,9 +76,9 @@ vérifient que toutes les langues ont les mêmes clés.
 
 ## Licences
 
-Le code est sous licence MIT (voir [LICENSE](LICENSE)). Les polices IBM Plex, dans
-`crates/archibald-canvas/assets/fonts/`, sont sous licence SIL Open Font License 1.1 (voir
-`crates/archibald-canvas/assets/fonts/OFL.txt`).
+Le code est sous licence MIT (voir [LICENSE](LICENSE)). Les polices Inter, Plus Jakarta Sans et
+IBM Plex Mono, dans `crates/archibald-canvas/assets/fonts/`, sont sous licence SIL Open Font
+License 1.1 (voir les fichiers `OFL-*.txt` du même dossier).
 
 ## Projet de démonstration
 

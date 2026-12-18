@@ -4,6 +4,7 @@ use crate::{
     action::Action,
     ai_link, dialog,
     files::{Files, SystemFiles},
+    motion,
     screens::{
         editor::{Editor, Env},
         home::{Home, HomeEnv},
@@ -129,6 +130,7 @@ impl ArchiBald {
     fn apply_settings(&self, ctx: &Context) {
         ctx.set_theme(self.settings.theme.preference());
         ctx.set_zoom_factor(f32::from(self.settings.ui_scale) / 100.0);
+        motion::set_enabled(ctx, self.settings.motion.is_on());
     }
 
     /// Un réglage perdu n'empêche pas de travailler : l'échec n'est pas signalé.
@@ -231,6 +233,7 @@ impl ArchiBald {
             Action::SetTheme(theme) => self.settings.theme = theme,
             Action::SetLang(lang) => self.settings.lang = lang,
             Action::SetUiScale(scale) => self.settings.ui_scale = scale,
+            Action::SetMotion(motion) => self.settings.motion = motion,
             Action::CloseProject => self.leave(ctx, Destination::Home),
             Action::AskNewProject => self.home.ask_new_project(),
             Action::AskRemote(location) => self.home.ask_remote(match location {

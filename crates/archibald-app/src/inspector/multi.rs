@@ -13,20 +13,24 @@ use std::collections::BTreeSet;
 impl View<'_> {
     pub(super) fn several(&mut self, ui: &mut Ui, nodes: &BTreeSet<NodeId>) {
         let all: Vec<_> = nodes.iter().copied().collect();
-        self.header(ui, self.tr("inspector.selection"), |view, ui| {
-            view.node_menu(ui, &all);
-        });
+        self.header(
+            ui,
+            self.tr("inspector.selection"),
+            Icon::Inspector,
+            |view, ui| {
+                view.node_menu(ui, &all);
+            },
+        );
         let count = all.len().to_string();
         let title = self.lang.tr_with("inspector.selected", &[("n", &count)]);
-        widgets::heading(ui, &title);
-        ui.add_space(6.0);
+        widgets::title_text(ui, &title, 18.0);
+        ui.add_space(10.0);
         let move_to = self.tr("inspector.move_to");
         if widgets::button(ui, Look::Outline, Some(Icon::ArrowRight), move_to).clicked() {
             self.out
                 .push(Action::Pick(PickerPurpose::Move { nodes: all.clone() }));
         }
-        ui.add_space(8.0);
-        widgets::rule(ui);
+        ui.add_space(14.0);
         for node in all {
             let (icon, name) = match node {
                 NodeId::System(id) => (Icon::System, self.system_name(id)),
@@ -36,7 +40,7 @@ impl View<'_> {
                 }
             };
             ui.push_id(node, |ui| {
-                if widgets::button(ui, Look::Quiet, Some(icon), &name).clicked() {
+                if widgets::tile_button(ui, icon, &name, None).clicked() {
                     self.out.push(Action::Reveal(EntityId::from(node)));
                 }
             });

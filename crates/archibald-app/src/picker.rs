@@ -4,19 +4,21 @@
 use crate::{
     action::PickerPurpose,
     dialog::{self, JustOpened},
+    icons::Icon,
+    motion,
     search::{self, Entry},
     widgets,
 };
-use archibald_canvas::theme::Palette;
+use archibald_canvas::theme::{self, Palette, motion::QUICK};
 use archibald_core::{EntityId, Project};
 use archibald_i18n::Lang;
 use egui::{
-    Align2, Context, Key, Modifiers, Role, ScrollArea, Sense, TextEdit, TextStyle, TextWrapMode,
-    Ui, WidgetInfo, WidgetText, vec2,
+    Align2, Context, Key, Modifiers, Rect, Role, ScrollArea, Sense, TextEdit, TextStyle,
+    TextWrapMode, Ui, WidgetInfo, WidgetText, vec2,
 };
 
 const MAX_RESULTS: usize = 60;
-const ROW: f32 = 40.0;
+const ROW: f32 = 50.0;
 
 pub struct Picker {
     pub purpose: PickerPurpose,
@@ -88,16 +90,32 @@ impl Picker {
                 i.consume_key(Modifiers::NONE, Key::Enter),
             )
         });
+        let id = ui.scope_id().with("query");
+        // Place à gauche pour la loupe, peinte par-dessus le cadre.
+        let margin = egui::Margin {
+            left: 38,
+            right: 12,
+            top: 9,
+            bottom: 9,
+        };
         let edit = TextEdit::singleline(&mut self.query)
+            .id(id)
             .hint_text(hint)
             .desired_width(f32::INFINITY)
-            .margin(egui::Margin::symmetric(8, 7))
+            .font(egui::FontId::new(15.0, egui::FontFamily::Proportional))
+            .frame(widgets::field_frame(ui, id, margin))
             .event_filter(egui::EventFilter {
                 vertical_arrows: true,
                 horizontal_arrows: true,
                 ..Default::default()
             });
         let field = ui.add(edit).accessible_name(title);
+        let palette = Palette::of(ui.ctx());
+        let lens = Rect::from_center_size(
+            egui::pos2(field.rect.left() + 20.0, field.rect.center().y),
+            vec2(16.0, 16.0),
+        );
+        Icon::Search.paint(ui.painter(), lens, palette.ink_soft);
         if just_opened {
             field.request_focus();
         }
@@ -105,7 +123,7 @@ impl Picker {
             self.highlighted = 0;
             self.found = search::filter(&self.entries, &self.query, MAX_RESULTS);
         }
-        ui.add_space(4.0);
+        ui.add_space(10.0);
 
         let found: Vec<_> = self.found.iter().map(|i| &self.entries[*i]).collect();
         if found.is_empty() {
@@ -133,7 +151,7 @@ impl Picker {
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for (index, entry) in found.iter().enumerate() {
                     let highlighted = index == self.highlighted;
                     let response = entry_row(ui, lang, entry, highlighted);
@@ -157,7 +175,8 @@ fn kind_rank(kind: &str) -> u8 {
     }
 }
 
-/// Nom et genre sur la première ligne, emplacement sur la seconde.
+/// Nom et genre sur la première ligne, emplacement sur la seconde, après une tuile qui dit
+/// d'un coup d'œil de quoi il s'agit.
 fn entry_row(ui: &mut Ui, lang: Lang, entry: &Entry, highlighted: bool) -> egui::Response {
     let palette = Palette::of(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
@@ -169,21 +188,45 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &Entry, highlighted: bool) -> egui:
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    if highlighted || response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, palette.sheet_alt);
+    let ctx = ui.ctx().clone();
+    let hover = motion::toggle(&ctx, response.id.with("hover"), response.hovered(), QUICK);
+    let lit = motion::toggle(&ctx, response.id.with("lit"), highlighted, QUICK);
+    let strength = hover.max(lit);
+    if strength > 0.0 {
+        let fill = palette.sheet_alt.gamma_multiply(strength);
+        ui.painter().rect_filled(rect, theme::RADIUS_CONTROL, fill);
     }
-    if highlighted {
-        // Repère jaune en marge : la ligne choisie se voit sans dépendre du seul fond.
-        let mark = egui::Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
-        ui.painter().rect_filled(mark, 0.0, palette.accent);
+    if lit > 0.0 {
+        // Repère d'accent en marge : la ligne choisie se voit sans dépendre du seul fond.
+        let mark = Rect::from_min_size(
+            egui::pos2(rect.left() + 3.0, rect.center().y - 10.0 * lit),
+            vec2(3.0, 20.0 * lit),
+        );
+        ui.painter().rect_filled(mark, 2, palette.accent);
     }
     if response.has_focus() {
-        widgets::focus_ring(ui, rect.shrink(1.0));
+        widgets::focus_ring_inside(ui, rect, theme::RADIUS_CONTROL);
     }
-    let inner = rect.shrink2(vec2(12.0, 4.0));
+    let tile = Rect::from_min_size(
+        egui::pos2(rect.left() + 12.0, rect.center().y - 15.0),
+        vec2(30.0, 30.0),
+    );
+    let tint = palette.table.lerp_to_gamma(palette.halo(), lit);
+    ui.painter().rect_filled(tile, 9, tint);
+    let icon = match entry.kind {
+        "common.system" => Icon::System,
+        "common.class" => Icon::Class,
+        _ => Icon::ArrowRight,
+    };
+    icon.paint(ui.painter(), tile.shrink(7.0), palette.ink);
+
+    let inner = Rect::from_min_max(
+        egui::pos2(tile.right() + 12.0, rect.top() + 7.0),
+        egui::pos2(rect.right() - 12.0, rect.bottom() - 7.0),
+    );
     let small = TextStyle::Small.resolve(ui.style());
     let kind_rect = ui.painter().text(
-        inner.right_top(),
+        inner.right_top() + vec2(0.0, 1.0),
         Align2::RIGHT_TOP,
         kind,
         small.clone(),
@@ -197,7 +240,7 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &Entry, highlighted: bool) -> egui:
     let name = line(
         &entry.name,
         name_width,
-        TextStyle::Button.resolve(ui.style()),
+        egui::FontId::new(14.0, theme::semibold()),
     );
     ui.painter().galley(inner.min, name, palette.ink);
     let place = line(&entry.place, inner.width(), small);

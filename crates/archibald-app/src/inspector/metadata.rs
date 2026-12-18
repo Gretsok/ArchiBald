@@ -9,7 +9,7 @@ use crate::{
 use archibald_core::{
     Command, EntityId, MetadataContent, MetadataField, MetadataKind, MetadataOption, SystemId,
 };
-use egui::{ComboBox, RichText, Ui};
+use egui::{RichText, Ui};
 
 impl View<'_> {
     pub(super) fn metadata_values(&mut self, ui: &mut Ui, system: SystemId) {
@@ -83,17 +83,17 @@ impl View<'_> {
     ) -> Option<Option<MetadataContent>> {
         let none = self.tr("inspector.no_value");
         let mut chosen = None;
-        let combo = ComboBox::from_id_salt(("value", field.id))
+        let combo = widgets::combo(("value", field.id))
             .selected_text(current.map_or(none, |o| &o.label))
             .width(ui.available_width())
             .truncate()
             .show_ui(ui, |ui| {
-                if ui.selectable_label(current.is_none(), none).clicked() {
+                if widgets::menu_choice(ui, none, current.is_none()) {
                     chosen = Some(None);
                 }
                 for option in options {
                     let selected = current.is_some_and(|c| c.id == option.id);
-                    if ui.selectable_label(selected, &option.label).clicked() {
+                    if widgets::menu_choice(ui, &option.label, selected) {
                         chosen = Some(Some(MetadataContent::Option(option.id)));
                     }
                 }

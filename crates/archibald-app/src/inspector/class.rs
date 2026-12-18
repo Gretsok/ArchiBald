@@ -1,7 +1,7 @@
 //! Une classe : identité, attributs et méthodes.
 
 use super::View;
-use crate::{action::Action, draft::Slot, widgets};
+use crate::{action::Action, draft::Slot, icons::Icon, widgets};
 use archibald_core::{ClassId, EntityId, Method, NodeId};
 use egui::Ui;
 
@@ -11,7 +11,7 @@ impl View<'_> {
             return;
         };
         let target = EntityId::Class(id);
-        self.header(ui, self.tr("common.class"), |view, ui| {
+        self.header(ui, self.tr("common.class"), Icon::Class, |view, ui| {
             let owner = EntityId::System(class.system);
             if widgets::menu_item(ui, view.tr("inspector.show_owner"), None, true) {
                 view.out.push(Action::Reveal(owner));

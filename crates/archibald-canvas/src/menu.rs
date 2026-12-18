@@ -219,17 +219,37 @@ impl CanvasState {
             return;
         }
         let Some(view) = self.view else { return };
-        let lang = input.lang;
         let name = input.project.system(input.graph).map_or("", |s| &s.name);
-        let area = Rect::from_center_size(view.center(), vec2(view.width().min(420.0), 160.0));
+        let area = Rect::from_center_size(view.center(), vec2(view.width().min(460.0), 230.0));
         let layout = Layout::top_down(Align::Center);
         let builder = UiBuilder::new()
             .id_salt("empty")
             .max_rect(area)
             .layout(layout);
+        let p = input.palette;
+        // Une carte posée sur la table, comme celles qui viendront la remplir.
+        let card = egui::Frame::new()
+            .fill(p.sheet)
+            .stroke(egui::Stroke::new(1.0, p.rule))
+            .corner_radius(theme::RADIUS_WINDOW)
+            .shadow(p.soft_shadow(1.0))
+            .inner_margin(egui::Margin::symmetric(28, 22));
         ui.scope_builder(builder, |ui| {
+            card.show(ui, |ui| self.empty_card(ui, input, name, events));
+        });
+    }
+
+    fn empty_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        input: &CanvasInput<'_>,
+        name: &str,
+        events: &mut Vec<CanvasEvent>,
+    ) {
+        let lang = input.lang;
+        ui.vertical_centered(|ui| {
             let title = lang.tr_with("canvas.empty_title", &[("name", name)]);
-            let font = egui::FontId::new(18.0, theme::semibold());
+            let font = egui::FontId::new(18.0, theme::display());
             ui.label(RichText::new(title).font(font).color(input.palette.ink));
             let hint = RichText::new(lang.tr("canvas.empty_hint")).color(input.palette.ink_soft);
             ui.label(hint);

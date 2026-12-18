@@ -5,23 +5,24 @@ use crate::{
     background::Background,
     dialog,
     icons::Icon,
+    motion,
     review::{self, Group},
     review_dialog::{byline, list_height, show_groups},
     session::worker::{HistoryPage, PAGE, Waker},
     widgets::{self, Look},
 };
-use archibald_canvas::theme::Palette;
+use archibald_canvas::theme::{self, Palette, motion::QUICK};
 use archibald_core::Project;
 use archibald_export::summarize;
 use archibald_i18n::Lang;
 use archibald_store::LoggedCommit;
 use egui::{
-    Align2, Context, Role, ScrollArea, Sense, Stroke, TextStyle, TextWrapMode, Ui, WidgetInfo,
-    WidgetText, vec2,
+    Align2, Context, Rect, Role, ScrollArea, Sense, Stroke, TextStyle, TextWrapMode, Ui,
+    WidgetInfo, WidgetText, vec2,
 };
 use std::sync::Arc;
 
-const ROW: f32 = 42.0;
+const ROW: f32 = 54.0;
 
 struct Entry {
     commit: LoggedCommit,
@@ -208,7 +209,7 @@ impl History {
     fn list(&mut self, ui: &mut Ui, env: Shown<'_>, height: f32, out: &mut Vec<Action>) {
         let Shown { lang, now_ms, wake } = env;
         widgets::hint(ui, lang.tr("history.help"));
-        ui.add_space(6.0);
+        ui.add_space(12.0);
         if self.entries.is_empty() {
             if self.reading {
                 widgets::busy(ui, lang.tr("review.reading"));
@@ -226,8 +227,10 @@ impl History {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let count = self.entries.len();
                 for (index, entry) in self.entries.iter().enumerate() {
-                    if commit_row(ui, lang, now_ms, entry) {
+                    let last = index + 1 == count && self.complete;
+                    if commit_row(ui, lang, now_ms, (entry, index == 0, last)) {
                         opened = Some(index);
                     }
                 }
@@ -269,11 +272,29 @@ impl History {
         ui.horizontal(|ui| {
             let back = lang.tr("history.back");
             stay = !widgets::icon_button(ui, Icon::ArrowLeft, back).clicked();
+            ui.add_space(2.0);
             widgets::heading(ui, &entry.title);
         });
         let by = entry.byline(lang, now_ms);
-        widgets::hint(ui, &format!("{by} · {}", entry.short_id()));
-        ui.add_space(4.0);
+        let id = entry.short_id();
+        // L'identifiant à droite, en police fixe, comme dans la liste.
+        widgets::row(
+            ui,
+            &mut (),
+            72.0,
+            |_, ui| {
+                ui.add_space(widgets::CONTROL + 10.0);
+                widgets::hint(ui, &by);
+            },
+            |_, ui| {
+                let palette = Palette::of(ui.ctx());
+                let text = egui::RichText::new(&id)
+                    .font(egui::FontId::monospace(11.5))
+                    .color(palette.ink_soft);
+                ui.label(text);
+            },
+        );
+        ui.add_space(6.0);
         ScrollArea::vertical()
             .id_salt("changes")
             .max_height(height)
@@ -332,7 +353,13 @@ fn describe(start: Project, fresh: bool, commits: Vec<LoggedCommit>, lang: Lang)
     }
 }
 
-fn commit_row(ui: &mut Ui, lang: Lang, now_ms: i64, entry: &Entry) -> bool {
+/// Un commit sur la frise : un point sur le fil du temps, son titre, qui et quand.
+fn commit_row(
+    ui: &mut Ui,
+    lang: Lang,
+    now_ms: i64,
+    (entry, first, last): (&Entry, bool, bool),
+) -> bool {
     let palette = Palette::of(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let by = entry.byline(lang, now_ms);
@@ -346,40 +373,63 @@ fn commit_row(ui: &mut Ui, lang: Lang, now_ms: i64, entry: &Entry) -> bool {
     if !ui.is_rect_visible(rect) {
         return response.clicked();
     }
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, palette.sheet_alt);
+    let hover = motion::toggle(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered(),
+        QUICK,
+    );
+    if hover > 0.0 {
+        let fill = palette.sheet_alt.gamma_multiply(hover);
+        ui.painter().rect_filled(rect, theme::RADIUS_CONTROL, fill);
     }
     if response.has_focus() {
-        widgets::focus_ring(ui, rect.shrink(1.0));
+        widgets::focus_ring_inside(ui, rect, theme::RADIUS_CONTROL);
     }
-    let line = Stroke::new(1.0, palette.rule);
+    // Le fil relie les commits ; il s'arrête au dernier lu.
+    let x = rect.left() + 18.0;
+    let dot = egui::pos2(x, rect.top() + 17.0);
+    let thread = Stroke::new(2.0, palette.rule);
+    let top = if first { dot.y } else { rect.top() };
+    let bottom = if last { dot.y } else { rect.bottom() };
+    if bottom > top {
+        ui.painter().vline(x, top..=bottom, thread);
+    }
     ui.painter()
-        .hline(rect.x_range(), rect.bottom() - 0.5, line);
-    let inner = rect.shrink2(vec2(8.0, 4.0));
+        .circle(dot, 5.0, palette.sheet, Stroke::new(2.0, palette.control));
+    if hover > 0.0 {
+        ui.painter().circle_filled(dot, 2.5 * hover, palette.accent);
+    }
+
+    let inner = Rect::from_min_max(
+        egui::pos2(rect.left() + 36.0, rect.top() + 8.0),
+        egui::pos2(rect.right() - 12.0, rect.bottom() - 8.0),
+    );
     let mut right = inner.right();
     if entry.commit.signature.by_ai || entry.commit.includes_ai {
         // Marque écrite, pas seulement colorée.
-        let font = TextStyle::Small.resolve(ui.style());
-        let mark = ui.painter().text(
-            inner.right_top(),
-            Align2::RIGHT_TOP,
-            lang.tr("history.ai"),
-            font,
-            palette.ink_soft,
+        let font = egui::FontId::new(11.5, theme::semibold());
+        let text = ui
+            .painter()
+            .layout_no_wrap(lang.tr("history.ai").to_owned(), font, palette.ink);
+        let pill = Rect::from_min_size(
+            egui::pos2(inner.right() - text.size().x - 14.0, inner.top()),
+            text.size() + vec2(14.0, 4.0),
         );
-        let frame = mark.expand2(vec2(4.0, 1.0));
         ui.painter()
-            .rect_stroke(frame, 2, line, egui::StrokeKind::Inside);
-        right = frame.left() - 8.0;
+            .rect_filled(pill, pill.height() / 2.0, palette.halo());
+        ui.painter()
+            .galley(pill.center() - text.size() / 2.0, text, palette.ink);
+        right = pill.left() - 10.0;
     }
     ui.painter().text(
         inner.right_bottom(),
         Align2::RIGHT_BOTTOM,
         entry.short_id(),
-        egui::FontId::monospace(11.0),
+        egui::FontId::monospace(11.5),
         palette.ink_soft,
     );
-    let font = TextStyle::Button.resolve(ui.style());
+    let font = egui::FontId::new(14.0, theme::medium());
     let title = WidgetText::from(&entry.title);
     let width = right - inner.left();
     let title = title.into_galley(ui, Some(TextWrapMode::Truncate), width, font);

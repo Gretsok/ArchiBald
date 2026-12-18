@@ -4,8 +4,12 @@ use crate::{
     action::{Action, PickerPurpose},
     dialog, widgets,
 };
+use archibald_canvas::theme::{self, Palette};
 use archibald_i18n::Lang;
-use egui::{Context, Grid, Key, KeyboardShortcut, Label, Modifiers, RichText};
+use egui::{
+    Context, FontId, Grid, Key, KeyboardShortcut, Label, Modifiers, RichText, Role, Sense, Stroke,
+    StrokeKind, Ui, WidgetInfo, vec2,
+};
 
 const CTRL: Modifiers = Modifiers::COMMAND;
 const CTRL_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
@@ -110,15 +114,20 @@ pub fn show(ctx: &Context, lang: Lang) -> bool {
             } else {
                 widgets::heading(ui, lang.tr(title));
             }
+            ui.add_space(4.0);
+            // Des lignes à la hauteur des touches, pas des boutons.
+            ui.spacing_mut().interact_size.y = 26.0;
             Grid::new(title)
                 .num_columns(2)
                 .min_col_width(170.0)
-                .min_row_height(0.0)
-                .spacing([16.0, 7.0])
+                .min_row_height(26.0)
+                .spacing([16.0, 4.0])
                 .show(ui, |ui| {
                     for (shortcut, text) in lines {
-                        let shortcut = RichText::new(keys(lang, shortcut)).monospace();
-                        ui.label(shortcut);
+                        let shortcut = keys(lang, shortcut);
+                        ui.horizontal(|ui| keycaps(ui, &shortcut))
+                            .response
+                            .widget_info(|| WidgetInfo::labeled(Role::Label, true, &shortcut));
                         ui.add(Label::new(lang.tr(text)).wrap());
                         ui.end_row();
                     }
@@ -126,6 +135,39 @@ pub fn show(ctx: &Context, lang: Lang) -> bool {
         }
     });
     !closed
+}
+
+/// Une combinaison dessinée en touches de clavier. Une description (« + et -, Ctrl+molette »)
+/// reste en toutes lettres.
+fn keycaps(ui: &mut Ui, text: &str) {
+    let palette = Palette::of(ui.ctx());
+    let parts: Vec<_> = text.split('+').collect();
+    let described = parts.iter().any(|p| p.trim().is_empty() || p.contains(','));
+    if described {
+        let text = RichText::new(text).font(FontId::new(13.0, theme::medium()));
+        ui.label(text.color(palette.ink));
+        return;
+    }
+    ui.spacing_mut().item_spacing.x = 4.0;
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            ui.label(RichText::new("+").color(palette.ink_soft).size(12.0));
+        }
+        let font = FontId::new(12.5, theme::medium());
+        let galley = ui
+            .painter()
+            .layout_no_wrap((*part).to_owned(), font, palette.ink);
+        let size = vec2((galley.size().x + 14.0).max(24.0), 24.0);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        // Le bord inférieur plus épais donne le relief d'une touche.
+        let base = rect.translate(vec2(0.0, 1.5));
+        ui.painter().rect_filled(base, 6, palette.rule);
+        let border = Stroke::new(1.0, palette.rule);
+        ui.painter()
+            .rect(rect, 6, palette.sheet, border, StrokeKind::Inside);
+        let at = rect.center() - galley.size() / 2.0;
+        ui.painter().galley(at, galley, palette.ink);
+    }
 }
 
 #[cfg(test)]

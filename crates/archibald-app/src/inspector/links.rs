@@ -21,13 +21,16 @@ impl View<'_> {
             self.tr("inspector.strict"),
             explanation,
         );
-        widgets::hint(ui, explanation);
+        ui.horizontal(|ui| {
+            ui.add_space(28.0);
+            widgets::hint(ui, explanation);
+        });
         if let Some(strict) = strict {
             let mut system = system.clone();
             system.strict_dependencies = strict;
             self.update(system);
         }
-        ui.add_space(4.0);
+        ui.add_space(10.0);
 
         let project = self.project;
         let sorted = |outgoing: bool| {
@@ -41,7 +44,7 @@ impl View<'_> {
         };
         let (outgoing, incoming) = (sorted(true), sorted(false));
         self.link_list(ui, &outgoing, true);
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         let add = self.tr("inspector.add_dependency");
         if widgets::button(ui, Look::Outline, Some(Icon::Plus), add).clicked() {
             let from = system.id;
@@ -49,7 +52,7 @@ impl View<'_> {
                 .push(Action::Pick(PickerPurpose::AddDependency { from }));
         }
         if !incoming.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(14.0);
             self.link_list(ui, &incoming, false);
         }
     }
@@ -60,9 +63,9 @@ impl View<'_> {
         } else {
             ("inspector.incoming", Icon::ArrowLeft)
         };
-        ui.label(widgets::small(ui, self.tr(title)));
+        widgets::field_label(ui, self.tr(title));
         if links.is_empty() {
-            ui.label(self.tr("inspector.no_dependency"));
+            ui.label(widgets::small(ui, self.tr("inspector.no_dependency")));
         }
         for link in links {
             let other = if outgoing { link.to } else { link.from };
@@ -77,7 +80,7 @@ impl View<'_> {
                     self,
                     widgets::CONTROL,
                     |_, ui| {
-                        widgets::button(ui, Look::Quiet, Some(icon), &name)
+                        widgets::tile_button(ui, icon, &name, None)
                             .on_hover_text(go)
                             .clicked()
                     },
@@ -92,9 +95,14 @@ impl View<'_> {
                     .lang
                     .tr_with("inspector.dependency_description", &[("name", &name)]);
                 let key = FieldKey::new(EntityId::Dependency(link.id), Slot::Description);
-                Field::new(key, &link.description, Label::Named(&label))
-                    .hint(self.tr("inspector.why"))
-                    .show(ui, &mut self.fields);
+                ui.horizontal(|ui| {
+                    // Sous le nom, alignée sur lui : la raison appartient à cette ligne.
+                    ui.add_space(37.0);
+                    Field::new(key, &link.description, Label::Named(&label))
+                        .hint(self.tr("inspector.why"))
+                        .show(ui, &mut self.fields);
+                });
+                ui.add_space(6.0);
             });
         }
     }

@@ -1,7 +1,10 @@
 //! Demandes émises par l'interface pendant une image, traitées ensuite d'un bloc : l'affichage ne
 //! modifie donc jamais l'état qu'il est en train de lire.
 
-use crate::{draft::FieldKey, settings::ThemeChoice};
+use crate::{
+    draft::FieldKey,
+    settings::{Motion, ThemeChoice},
+};
 use archibald_canvas::Selection;
 use archibald_core::{Command, EntityId, NodeId, SystemId};
 use archibald_i18n::Lang;
@@ -73,6 +76,7 @@ pub enum Action {
     SetTheme(ThemeChoice),
     SetLang(Option<Lang>),
     SetUiScale(u16),
+    SetMotion(Motion),
     CloseProject,
     AskNewProject,
     AskOpenProject,

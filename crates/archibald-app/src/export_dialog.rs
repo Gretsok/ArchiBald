@@ -3,6 +3,7 @@
 use crate::{
     action::Action,
     dialog::{self, JustOpened},
+    icons::Icon,
     session::{
         Session,
         analysis::{ExportSpec, Format},
@@ -67,22 +68,30 @@ impl ExportDialog {
             self.whole = true;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            ui.label(widgets::small(ui, lang.tr("export_dialog.scope")));
-            let whole = ui.radio_value(&mut self.whole, true, lang.tr("export_dialog.whole"));
-            if just_opened {
-                whole.request_focus();
-            }
-            if can_scope {
+            ui.spacing_mut().item_spacing = egui::vec2(24.0, 12.0);
+            ui.vertical(|ui| {
+                widgets::field_label(ui, lang.tr("export_dialog.scope"));
+                let whole = lang.tr("export_dialog.whole");
                 let name = project.system(self.open).map_or("", |s| &s.name);
-                ui.radio_value(&mut self.whole, false, display_name(lang, name));
-            }
-            ui.add_space(12.0);
-            ui.label(widgets::small(ui, lang.tr("export_dialog.format")));
-            ui.radio_value(&mut self.format, Format::Markdown, "Markdown");
-            ui.radio_value(&mut self.format, Format::Json, "JSON");
+                let name = display_name(lang, name);
+                let mut options = vec![(true, whole)];
+                if can_scope {
+                    options.push((false, name.as_str()));
+                }
+                let id = ui.scope_id().with("scope");
+                let (_, chosen) = widgets::segmented(ui, id, &mut self.whole, &options);
+                if just_opened {
+                    chosen.request_focus();
+                }
+            });
+            ui.vertical(|ui| {
+                widgets::field_label(ui, lang.tr("export_dialog.format"));
+                let options = [(Format::Markdown, "Markdown"), (Format::Json, "JSON")];
+                let id = ui.scope_id().with("format");
+                widgets::segmented(ui, id, &mut self.format, &options);
+            });
         });
-        ui.add_space(6.0);
+        ui.add_space(14.0);
 
         let scope = if self.whole {
             project.root()
@@ -117,8 +126,12 @@ impl ExportDialog {
         let text = ready.unwrap_or_default();
 
         let height = (ui.ctx().content_rect().height() - 260.0).clamp(120.0, 460.0);
+        let palette = archibald_canvas::theme::Palette::of(ui.ctx());
         egui::Frame::new()
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .fill(palette.field)
+            .stroke(egui::Stroke::new(1.0, palette.rule))
+            .corner_radius(archibald_canvas::theme::RADIUS_CARD)
+            .inner_margin(4)
             .show(ui, |ui| {
                 ScrollArea::both()
                     .id_salt("preview")
@@ -137,7 +150,7 @@ impl ExportDialog {
                         let mut text = beginning(text);
                         let edit = TextEdit::multiline(&mut text)
                             .font(TextStyle::Monospace)
-                            .frame(egui::Frame::new().inner_margin(12))
+                            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 10)))
                             .desired_width(f32::INFINITY);
                         ui.add(edit)
                             .accessible_name(lang.tr("export_dialog.preview"));
@@ -145,16 +158,17 @@ impl ExportDialog {
             });
 
         if beginning(text).len() < text.len() {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             widgets::hint(ui, lang.tr("export_dialog.partial"));
         }
         dialog::buttons(ui, |ui| {
             ui.add_enabled_ui(ready.is_some(), |ui| {
-                if widgets::button(ui, Look::Accent, None, lang.tr("app.copy")).clicked() {
+                let copy = lang.tr("app.copy");
+                if widgets::button(ui, Look::Accent, None, copy).clicked() {
                     out.push(Action::Copy(text.to_owned()));
                 }
                 let save = lang.tr("export_dialog.save");
-                if widgets::button(ui, Look::Outline, None, save).clicked() {
+                if widgets::button(ui, Look::Outline, Some(Icon::Folder), save).clicked() {
                     out.push(Action::SaveText {
                         file_name,
                         text: text.to_owned(),

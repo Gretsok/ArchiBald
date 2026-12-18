@@ -10,7 +10,7 @@ use crate::{
     time_text,
     widgets::{self, Look},
 };
-use archibald_canvas::theme::{self, Palette};
+use archibald_canvas::theme::{self, Palette, motion::QUICK};
 use archibald_core::{Conflict, EntityId, Resolution};
 use archibald_export::{ChangeAction, ChangeLine, describe_conflict};
 use archibald_i18n::Lang;
@@ -137,17 +137,17 @@ impl ReviewDialog {
         };
         if !signature.message.is_empty() {
             let text = RichText::new(&signature.message);
-            let text = text.font(FontId::new(17.0, theme::semibold()));
+            let text = text.font(FontId::new(18.0, theme::display()));
             ui.add(Label::new(text).wrap());
         }
         widgets::hint(ui, &byline(lang, signature, includes_ai, now_ms, date));
         if self.updated {
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             widgets::alert(ui, lang.tr("review.updated"));
         }
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
-        let height = list_height(ui, 290.0, 460.0);
+        let height = list_height(ui, 330.0, 460.0);
         let mut chosen = None;
         let transaction = self.subject.transaction();
         ScrollArea::vertical()
@@ -160,7 +160,7 @@ impl ReviewDialog {
                 if !conflicts.is_empty() {
                     widgets::heading(ui, lang.tr("review.conflicts"));
                     widgets::hint(ui, lang.tr("review.conflicts_help"));
-                    ui.add_space(4.0);
+                    ui.add_space(8.0);
                 }
                 for (conflict, choice) in conflicts {
                     let text = describe_conflict(review.main(), conflict, lang);
@@ -168,7 +168,7 @@ impl ReviewDialog {
                         let picked = show_conflict(ui, lang, conflict, &text, choice, revert);
                         chosen = picked.map(|r| (conflict.entity, r)).or(chosen);
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                 }
                 let mut go = |entity| out.push(Action::RevealIn(transaction, entity));
                 if review.groups.is_empty() {
@@ -199,13 +199,8 @@ impl ReviewDialog {
             n => Some(lang.tr_with("review.unsettled_many", &[("n", &n.to_string())])),
         };
         if let Some(reason) = &blocked {
-            ui.horizontal_wrapped(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                let palette = Palette::of(ui.ctx());
-                Icon::Warning.paint(ui.painter(), rect, palette.warning);
-                ui.label(reason);
-            });
+            ui.add_space(8.0);
+            widgets::caution(ui, reason);
         }
         let dropped = match review.dropped() {
             0 => None,
@@ -213,6 +208,7 @@ impl ReviewDialog {
             n => Some(lang.tr_with("review.dropped_many", &[("n", &n.to_string())])),
         };
         if let Some(text) = dropped {
+            ui.add_space(6.0);
             widgets::alert(ui, &text);
         }
         let is_transaction = self.subject.transaction().is_some();
@@ -298,21 +294,25 @@ fn show_conflict(
 ) -> Option<Resolution> {
     let palette = Palette::of(ui.ctx());
     let mut chosen = None;
-    let color = if choice.is_some() {
-        palette.rule
-    } else {
-        palette.warning
+    // À régler : teinté d'avertissement ; réglé : une carte comme les autres.
+    let (fill, border) = match choice {
+        Some(_) => (palette.sheet, palette.rule),
+        None => (
+            palette.panel.lerp_to_gamma(palette.warning, 0.05),
+            palette.panel.lerp_to_gamma(palette.warning, 0.45),
+        ),
     };
     let frame = Frame::new()
-        .fill(palette.sheet)
-        .stroke(Stroke::new(1.0, color))
-        .inner_margin(Margin::symmetric(12, 9));
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(theme::RADIUS_CARD)
+        .inner_margin(Margin::symmetric(16, 12));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let title = RichText::new(&text.title).font(FontId::new(14.0, theme::medium()));
+        let title = RichText::new(&text.title).font(FontId::new(14.5, theme::semibold()));
         ui.add(Label::new(title).wrap());
         widgets::hint(ui, &text.reason);
-        ui.add_space(4.0);
+        ui.add_space(10.0);
         let (other, take) = if revert {
             ("review.reverted", "review.take_revert")
         } else {
@@ -331,7 +331,7 @@ fn show_conflict(
             for (ui, (side, value, action, resolution)) in columns.iter_mut().zip(sides) {
                 // Les colonnes justifient leur texte, ce qui l'étire ; pas `vertical`.
                 ui.vertical(|ui| {
-                    ui.label(widgets::small(ui, lang.tr(side)));
+                    widgets::field_label(ui, lang.tr(side));
                     ui.add(Label::new(value).wrap());
                     if has_contents(conflict) {
                         let consequence = match resolution {
@@ -344,8 +344,9 @@ fn show_conflict(
                         return;
                     }
                     let name = format!("{}, {}", lang.tr(action), text.title);
-                    let radio = egui::RadioButton::new(choice == Some(resolution), lang.tr(action));
-                    let radio = ui.add(radio).accessible_name(name);
+                    ui.add_space(6.0);
+                    let selected = choice == Some(resolution);
+                    let radio = widgets::radio(ui, selected, lang.tr(action)).accessible_name(name);
                     if radio.clicked() {
                         chosen = Some(resolution);
                     }
@@ -363,9 +364,9 @@ pub fn show_groups(ui: &mut Ui, lang: Lang, groups: &[Group], go: &mut dyn FnMut
         if left == 0 {
             break;
         }
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         widgets::heading(ui, &group.title);
-        widgets::rule(ui);
+        ui.add_space(2.0);
         for line in group.lines.iter().take(left) {
             show_line(ui, lang, line, go);
         }
@@ -386,29 +387,71 @@ fn show_line(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(Enti
         ChangeAction::Modified => ("~", "review.modified", palette.modified),
         ChangeAction::Removed => ("−", "review.removed", palette.removed),
     };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let sign = RichText::new(sign).monospace().strong().color(color);
-        ui.label(sign).on_hover_text(lang.tr(word));
-        let name = format!("{}, {}", line.title, lang.tr(word));
-        let removed = line.action == ChangeAction::Removed;
-        let title = RichText::new(&line.title);
-        let title = if removed {
+    let name = format!("{}, {}", line.title, lang.tr(word));
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    if ui.is_rect_visible(rect) {
+        let hover = crate::motion::toggle(
+            ui.ctx(),
+            response.id.with("hover"),
+            response.hovered(),
+            QUICK,
+        );
+        if hover > 0.0 {
+            let fill = palette.sheet_alt.gamma_multiply(hover);
+            ui.painter().rect_filled(rect, 8, fill);
+        }
+        if response.has_focus() {
+            widgets::focus_ring_inside(ui, rect, 8);
+        }
+        // Pastille du signe, teintée de la couleur du changement.
+        let badge = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0, rect.center().y),
+            egui::vec2(20.0, 20.0),
+        );
+        let tint = palette.panel.lerp_to_gamma(color, 0.16);
+        ui.painter().rect_filled(badge, 6, tint);
+        ui.painter().text(
+            badge.center(),
+            egui::Align2::CENTER_CENTER,
+            sign,
+            FontId::new(14.0, theme::semibold()),
+            color,
+        );
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let word_rect = ui.painter().text(
+            egui::pos2(rect.right() - 8.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            lang.tr(word),
+            small,
+            palette.ink_soft,
+        );
+        let title = RichText::new(&line.title).color(palette.ink);
+        let title = if line.action == ChangeAction::Removed {
             title.strikethrough()
         } else {
             title
         };
-        let button = egui::Button::new(title)
-            .truncate()
-            .frame_when_inactive(false);
-        let response = ui.add(button).accessible_name(name);
-        if response.clicked() {
-            go(line.entity);
-        }
-    });
+        let room = (word_rect.left() - badge.right() - 22.0).max(20.0);
+        let galley = egui::WidgetText::from(title).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            room,
+            egui::TextStyle::Body.resolve(ui.style()),
+        );
+        let at = egui::pos2(
+            badge.right() + 10.0,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(at, galley, palette.ink);
+    }
+    if response.clicked() {
+        go(line.entity);
+    }
     for detail in &line.details {
         widgets::small_row(ui, |ui| {
-            ui.add_space(26.0);
+            ui.add_space(34.0);
             let none = lang.tr("review.none");
             let before = detail.before.as_deref().unwrap_or(none);
             let after = detail.after.as_deref().unwrap_or(none);

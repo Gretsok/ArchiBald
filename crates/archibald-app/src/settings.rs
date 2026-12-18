@@ -43,6 +43,30 @@ impl ThemeChoice {
     }
 }
 
+/// Animations de l'interface et du graphe. Réduites : tout se pose directement à sa place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    #[default]
+    Full,
+    Reduced,
+}
+
+impl Motion {
+    pub const ALL: [Self; 2] = [Self::Full, Self::Reduced];
+
+    pub fn is_on(self) -> bool {
+        self == Self::Full
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Full => "app.motion_full",
+            Self::Reduced => "app.motion_reduced",
+        }
+    }
+}
+
 /// Emplacement d'un projet récent. Le mot de passe d'une base distante n'y figure jamais : le type
 /// ne peut pas le contenir.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +151,7 @@ pub struct Settings {
     pub lang: Option<Lang>,
     /// Taille de l'interface, en pour cent.
     pub ui_scale: u16,
+    pub motion: Motion,
     /// Taille intérieure de la fenêtre, en points.
     pub window: Option<[f32; 2]>,
     pub inspector_width: f32,
@@ -139,6 +164,7 @@ impl Default for Settings {
             theme: ThemeChoice::default(),
             lang: None,
             ui_scale: 100,
+            motion: Motion::default(),
             window: None,
             inspector_width: 344.0,
             recents: Vec::new(),
@@ -244,6 +270,7 @@ mod tests {
             theme: ThemeChoice::Dark,
             lang: Some(Lang::En),
             ui_scale: 150,
+            motion: Motion::Reduced,
             window: Some([1200.0, 800.0]),
             ..Settings::default()
         };

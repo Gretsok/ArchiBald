@@ -272,6 +272,8 @@ pub struct Host {
     /// Montre un champ de texte au-dessus et un bouton en dessous du graphe.
     pub neighbours: bool,
     pub typed: String,
+    /// Animations décoratives : fausses par défaut, pour des captures stables.
+    pub motion: bool,
 }
 
 impl Host {
@@ -286,6 +288,7 @@ impl Host {
             events: Vec::new(),
             neighbours: false,
             typed: String::new(),
+            motion: false,
         }
     }
 
@@ -305,6 +308,7 @@ impl Host {
             lang: self.lang,
             flagged: &self.flagged,
             marks: &self.marks,
+            motion: self.motion,
         };
         let events = self.canvas.show(ui, &input);
         for event in &events {
@@ -339,10 +343,15 @@ fn execute(project: &mut Project, command: &Command) {
 pub type TestApp = Harness<'static, Host>;
 
 pub fn harness(host: Host, size: (f32, f32), theme: Theme) -> TestApp {
+    harness_at(host, size, theme, 1.0)
+}
+
+/// Comme [`harness`], à une densité d'écran donnée : 2 pour regarder les détails de près.
+pub fn harness_at(host: Host, size: (f32, f32), theme: Theme, pixels_per_point: f32) -> TestApp {
     Harness::builder()
         .with_size(egui::vec2(size.0, size.1))
         .with_theme(theme)
-        .with_pixels_per_point(1.0)
+        .with_pixels_per_point(pixels_per_point)
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(theme::install)
         .build_ui_state(|ui, host: &mut Host| host.ui(ui), host)

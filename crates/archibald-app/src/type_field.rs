@@ -7,6 +7,7 @@ use crate::{
     draft::FieldKey,
     text_field::{FieldState, focus_and_select, settle},
     types::ClassLabels,
+    widgets,
 };
 use archibald_canvas::theme::Palette;
 use archibald_core::{Project, SystemId, TypeRef};
@@ -76,7 +77,7 @@ impl TypeField<'_> {
             .hint_text(hint)
             .font(FontSelection::Style(TextStyle::Monospace))
             .desired_width(f32::INFINITY)
-            .margin(egui::Margin::symmetric(7, 6))
+            .frame(widgets::field_frame(ui, id, widgets::field_margin()))
             .event_filter(EventFilter {
                 horizontal_arrows: true,
                 vertical_arrows: true,
@@ -190,17 +191,17 @@ fn show_list(
         .open(list.open)
         .close_behavior(PopupCloseBehavior::IgnoreClicks)
         .width(field.rect.width().max(220.0))
+        .gap(4.0)
+        .frame(widgets::menu_frame(&field.ctx))
         .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             ScrollArea::vertical()
                 .max_height(220.0)
                 .show(ui, |ui| {
                     let mut clicked = None;
                     for (index, (_, label)) in suggestions.iter().enumerate() {
                         let selected = list.highlighted == Some(index);
-                        let item = egui::Button::selectable(selected, *label)
-                            .truncate()
-                            .min_size(egui::vec2(ui.available_width(), 0.0));
-                        let item = ui.add(item);
+                        let item = widgets::list_row(ui, label, selected);
                         if selected {
                             item.scroll_to_me(None);
                         }

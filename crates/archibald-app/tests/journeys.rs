@@ -2,6 +2,7 @@
 
 mod common;
 
+use archibald_app::settings::{Motion, Settings};
 use archibald_core::{
     Command, Entity, EntityId, MetadataContent, NodeId, Passing, Project, System, TypeRef,
     Workspace,
@@ -155,7 +156,7 @@ fn metadata_is_chosen_from_the_list() {
         .get_by_role_and_label(Role::ComboBox, "Criticité")
         .click();
     app.settle();
-    app.click("Importante");
+    app.choose("Importante");
     let project = app.stored("Boutique.archibald");
     let payment = system(&project, "Paiement").id;
     let field = project
@@ -372,4 +373,43 @@ fn repeated_fields_say_which_element_they_edit() {
             .count()
     };
     assert_eq!(combo("Passage de total"), 1);
+}
+
+/// Réglages par défaut d'un utilisateur : animations activées.
+fn animated() -> Options {
+    Options {
+        settings: Settings::default(),
+        ..Options::default()
+    }
+}
+
+/// Moins de mouvement : choisi dans les réglages, gardé au prochain lancement, et les fenêtres
+/// s'ouvrent alors sans transition.
+#[test]
+fn reduced_motion_is_kept_and_windows_open_at_once() {
+    let mut app = App::home(animated());
+    app.click("Réglages");
+    app.click("Animations");
+    app.choose("Réduites");
+    assert_eq!(app.harness.state().settings().motion, Motion::Reduced);
+    let saved = Settings::load(&app.dir.path().join("settings.toml"));
+    assert_eq!(saved.motion, Motion::Reduced);
+    app.harness.key_press(Key::F1);
+    let steps = app.harness.run();
+    assert!(steps <= 3, "no transition: {steps} images");
+    assert!(app.has("Raccourcis clavier"));
+}
+
+/// Les animations accompagnent un changement puis s'arrêtent : au repos, plus aucune image.
+#[test]
+fn animations_end_and_nothing_runs_at_rest() {
+    let mut app = App::home(animated());
+    assert_eq!(app.harness.state().settings().motion, Motion::Full);
+    app.harness.key_press(Key::F1);
+    let steps = app.harness.run();
+    assert!(
+        steps > 5,
+        "the window opens with a transition: {steps} images"
+    );
+    assert_eq!(app.harness.run(), 1, "nothing left running");
 }

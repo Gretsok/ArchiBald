@@ -204,46 +204,84 @@ impl Icon {
     }
 }
 
-/// Marque d'ArchiBald : une pièce vue en plan, murs épais, porte ouverte, et le repère jaune.
-/// Coordonnées sur 16 ; chaque rectangle est `[gauche, haut, droite, bas]`.
-const MARK_WALLS: [[f32; 4]; 5] = [
-    [1.0, 1.0, 15.0, 3.5],
-    [1.0, 1.0, 3.5, 15.0],
-    [1.0, 12.5, 15.0, 15.0],
-    [12.5, 1.0, 15.0, 5.5],
-    [12.5, 10.5, 15.0, 15.0],
-];
-const MARK_ACCENT: [f32; 4] = [5.5, 6.5, 9.5, 10.5];
+/// Marque d'ArchiBald : un carré d'encre aux coins arrondis, un chevron clair qui monte comme un
+/// toit, et le point vermillon posé dessous. Coordonnées sur une grille de 28.
+const MARK_RADIUS: f32 = 8.0;
+const MARK_CHEVRON: [(f32, f32); 3] = [(8.0, 19.0), (14.0, 8.0), (20.0, 19.0)];
+const MARK_STROKE: f32 = 2.4;
+const MARK_DOT: ((f32, f32), f32) = ((14.0, 19.0), 2.5);
 
 pub fn paint_mark(painter: &Painter, rect: Rect, palette: &Palette) {
-    let unit = rect.width() / 16.0;
-    let part = |[l, t, r, b]: [f32; 4]| {
-        Rect::from_min_max(rect.min + vec2(l, t) * unit, rect.min + vec2(r, b) * unit)
-    };
-    for wall in MARK_WALLS {
-        painter.rect_filled(part(wall), 0.0, palette.ink);
+    let unit = rect.width() / 28.0;
+    let at = |(x, y): (f32, f32)| rect.min + vec2(x, y) * unit;
+    painter.rect_filled(rect, MARK_RADIUS * unit, palette.ink);
+    let width = MARK_STROKE * unit;
+    let points: Vec<Pos2> = MARK_CHEVRON.iter().map(|p| at(*p)).collect();
+    painter.add(Shape::line(
+        points.clone(),
+        Stroke::new(width, palette.panel),
+    ));
+    // Bouts et sommet arrondis : un trait d'egui finit à angle droit.
+    for point in points {
+        painter.circle_filled(point, width / 2.0, palette.panel);
     }
-    painter.rect_filled(part(MARK_ACCENT), 0.0, palette.accent);
+    let (center, radius) = MARK_DOT;
+    painter.circle_filled(at(center), radius * unit, palette.accent);
 }
 
-/// La même marque en pixels, sur fond de papier, pour la fenêtre et la barre des tâches.
+/// La même marque en pixels, pour la fenêtre et la barre des tâches ; les coins restent
+/// transparents.
 pub fn window_icon() -> IconData {
     const SIDE: u32 = 64;
+    const SAMPLES: u32 = 4;
     let palette = &Palette::LIGHT;
-    let inside = |p: Pos2, [l, t, r, b]: [f32; 4]| p.x >= l && p.x < r && p.y >= t && p.y < b;
+    let scale = 28.0 / SIDE as f32;
+    let color_at = |p: Pos2| -> Option<Color32> {
+        if !in_rounded_square(p, 28.0, MARK_RADIUS) {
+            return None;
+        }
+        let (center, radius) = MARK_DOT;
+        if p.distance(pos2(center.0, center.1)) <= radius {
+            return Some(palette.accent);
+        }
+        let on_chevron = MARK_CHEVRON.windows(2).any(|pair| {
+            let (a, b) = (pos2(pair[0].0, pair[0].1), pos2(pair[1].0, pair[1].1));
+            distance_to_segment(p, a, b) <= MARK_STROKE / 2.0
+        });
+        Some(if on_chevron {
+            palette.panel
+        } else {
+            palette.ink
+        })
+    };
     let mut rgba = Vec::with_capacity((SIDE * SIDE * 4) as usize);
     for y in 0..SIDE {
         for x in 0..SIDE {
-            let scale = 16.0 / SIDE as f32;
-            let p = pos2((x as f32 + 0.5) * scale, (y as f32 + 0.5) * scale);
-            let color = if MARK_WALLS.iter().any(|wall| inside(p, *wall)) {
-                palette.ink
-            } else if inside(p, MARK_ACCENT) {
-                palette.accent
-            } else {
-                palette.sheet
-            };
-            rgba.extend(color.to_array());
+            // Plusieurs points par pixel : des bords lissés plutôt qu'en escalier.
+            let mut sum = [0.0_f32; 4];
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let offset =
+                        |v: u32, s: u32| (v as f32 + (s as f32 + 0.5) / SAMPLES as f32) * scale;
+                    if let Some(color) = color_at(pos2(offset(x, sx), offset(y, sy))) {
+                        for (total, channel) in sum.iter_mut().zip(color.to_array()) {
+                            *total += f32::from(channel);
+                        }
+                    }
+                }
+            }
+            let count = (SAMPLES * SAMPLES) as f32;
+            let alpha = sum[3] / count;
+            for channel in &sum[..3] {
+                // Couleur moyenne des seuls points couverts, l'opacité dit la couverture.
+                let value = if alpha > 0.0 {
+                    channel / sum[3] * 255.0
+                } else {
+                    0.0
+                };
+                rgba.push(value.round().clamp(0.0, 255.0) as u8);
+            }
+            rgba.push(alpha.round().clamp(0.0, 255.0) as u8);
         }
     }
     IconData {
@@ -253,14 +291,37 @@ pub fn window_icon() -> IconData {
     }
 }
 
+fn in_rounded_square(p: Pos2, side: f32, radius: f32) -> bool {
+    let inside = |v: f32| (0.0..=side).contains(&v);
+    if !inside(p.x) || !inside(p.y) {
+        return false;
+    }
+    let nearest = |v: f32| v.clamp(radius, side - radius);
+    p.distance(pos2(nearest(p.x), nearest(p.y))) <= radius
+}
+
+fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_window_icon_is_complete_and_opaque() {
+    fn the_window_icon_is_a_rounded_square() {
         let icon = window_icon();
         assert_eq!(icon.rgba.len(), 64 * 64 * 4);
-        assert!(icon.rgba.chunks(4).all(|pixel| pixel[3] == 255));
+        let alpha = |x: usize, y: usize| icon.rgba[(y * 64 + x) * 4 + 3];
+        assert_eq!(alpha(0, 0), 0, "transparent corner");
+        assert_eq!(alpha(63, 63), 0, "transparent corner");
+        assert_eq!(alpha(32, 4), 255, "opaque edge");
+        let pixel = |x: usize, y: usize| &icon.rgba[(y * 64 + x) * 4..][..3];
+        let ink = Palette::LIGHT.ink.to_array();
+        assert_eq!(pixel(10, 32), &ink[..3]);
+        let accent = Palette::LIGHT.accent.to_array();
+        assert_eq!(pixel(32, 43), &accent[..3], "the dot");
     }
 }

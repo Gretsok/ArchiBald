@@ -13,18 +13,24 @@ mod system;
 use crate::{
     action::{Action, PickerPurpose},
     draft::{FieldKey, Slot},
+    icons::Icon,
+    motion,
     text_field::{Field, FieldState, Label},
     types::ClassLabels,
     widgets,
 };
+use archibald_canvas::theme::motion::ease_out;
 use archibald_canvas::{Selection, theme::Palette};
 use archibald_core::{
     ClassId, Command, DependencyId, Entity, EntityId, NodeId, Passing, Project, SystemId,
 };
 use archibald_export::display_name;
 use archibald_i18n::Lang;
-use egui::{ComboBox, Margin, ScrollArea, Ui};
+use egui::{Margin, ScrollArea, Ui, collapsing_header::CollapsingState, emath::TSTransform, vec2};
 use std::collections::{BTreeSet, HashSet};
+
+/// Fondu d'un élément à l'autre.
+const SWITCH: f32 = 0.18;
 
 pub struct View<'a> {
     pub project: &'a Project,
@@ -68,26 +74,34 @@ impl Subject {
 
 impl<'a> View<'a> {
     pub fn show(&mut self, ui: &mut Ui, subject: &Subject) {
+        let key = format!("{subject:?}");
+        // Passer d'un élément à l'autre : le nouveau monte un peu en fondu. Rien n'attend la fin.
+        let arrival = motion::appear(ui.ctx(), ui.scope_id().with(("subject", &key)), SWITCH);
+        let eased = ease_out(arrival);
         ScrollArea::vertical()
             // Chaque élément garde sa propre position de défilement.
-            .id_salt(format!("{subject:?}"))
+            .id_salt(key)
             .auto_shrink(false)
             .show(ui, |ui| {
-                egui::Frame::new()
-                    .inner_margin(Margin {
-                        left: 14,
-                        right: 16,
-                        top: 8,
-                        bottom: 24,
-                    })
-                    .show(ui, |ui| match subject {
-                        Subject::Open(id) => self.system(ui, *id, true),
-                        Subject::System(id) => self.system(ui, *id, false),
-                        Subject::Class(id) => self.class(ui, *id),
-                        Subject::Dependency(id) => self.dependency(ui, *id),
-                        Subject::Several(nodes) => self.several(ui, nodes),
-                        Subject::Removed(selection) => self.removed(ui, selection),
-                    });
+                ui.multiply_opacity(eased);
+                let rise = TSTransform::from_translation(vec2(0.0, 6.0 * (1.0 - eased)));
+                motion::painted(ui, rise, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin {
+                            left: 20,
+                            right: 20,
+                            top: 16,
+                            bottom: 28,
+                        })
+                        .show(ui, |ui| match subject {
+                            Subject::Open(id) => self.system(ui, *id, true),
+                            Subject::System(id) => self.system(ui, *id, false),
+                            Subject::Class(id) => self.class(ui, *id),
+                            Subject::Dependency(id) => self.dependency(ui, *id),
+                            Subject::Several(nodes) => self.several(ui, nodes),
+                            Subject::Removed(selection) => self.removed(ui, selection),
+                        });
+                });
             });
     }
 
@@ -111,18 +125,28 @@ impl<'a> View<'a> {
         self.execute(Command::Update(entity.into()));
     }
 
-    /// Genre de l'élément et menu de ses actions secondaires.
-    fn header(&mut self, ui: &mut Ui, kind: &str, menu: impl FnOnce(&mut Self, &mut Ui)) {
+    /// Genre de l'élément, sous son icône, et menu de ses actions secondaires.
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        kind: &str,
+        icon: Icon,
+        menu: impl FnOnce(&mut Self, &mut Ui),
+    ) {
         let more = self.tr("inspector.more");
+        let palette = self.palette;
         widgets::row(
             ui,
             self,
             widgets::CONTROL,
-            |_, ui| ui.label(widgets::small(ui, kind)),
+            |_, ui| {
+                widgets::eyebrow(ui, icon, kind, palette);
+            },
             |view, ui| {
                 widgets::more_menu(ui, more, |ui| menu(view, ui));
             },
         );
+        ui.add_space(6.0);
     }
 
     /// Le nom de l'élément affiché, en grand.
@@ -146,7 +170,7 @@ impl<'a> View<'a> {
         label: &'static str,
         hint: &'static str,
     ) {
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         let label = widgets::field_label(ui, self.tr(label));
         Field::new(
             FieldKey::new(target, Slot::Description),
@@ -187,7 +211,7 @@ impl<'a> View<'a> {
 
     fn check(&self, ui: &mut Ui, value: bool, text: &str, explanation: &str) -> Option<bool> {
         let mut value = value;
-        let response = ui.checkbox(&mut value, text).on_hover_text(explanation);
+        let response = widgets::checkbox(ui, &mut value, text).on_hover_text(explanation);
         response.changed().then_some(value)
     }
 
@@ -205,13 +229,15 @@ impl<'a> View<'a> {
             Passing::Reference => self.tr("common.reference"),
         };
         let mut chosen = passing;
-        let combo = ComboBox::from_id_salt(("passing", id))
+        let combo = widgets::combo(("passing", id))
             .selected_text(text(passing))
             .width(width)
             .truncate()
             .show_ui(ui, |ui| {
                 for p in [Passing::Unspecified, Passing::Copy, Passing::Reference] {
-                    ui.selectable_value(&mut chosen, p, text(p));
+                    if widgets::menu_choice(ui, text(p), chosen == p) {
+                        chosen = p;
+                    }
                 }
             });
         combo.response.accessible_name(name);
@@ -250,13 +276,13 @@ impl<'a> View<'a> {
     /// Chevron qui déplie un élément de liste. Renvoie vrai si l'élément est déplié.
     fn disclosure(&mut self, ui: &mut Ui, id: EntityId, name: &str) -> bool {
         let open = self.expanded.contains(&id);
-        let (icon, key) = if open {
-            (crate::icons::Icon::ChevronDown, "inspector.collapse")
+        let key = if open {
+            "inspector.collapse"
         } else {
-            (crate::icons::Icon::ChevronRight, "inspector.expand")
+            "inspector.expand"
         };
         let name = self.lang.tr_with(key, &[("name", name)]);
-        let response = widgets::icon_button(ui, icon, &name);
+        let response = widgets::disclosure(ui, open, &name);
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_expanded(open));
         if response.clicked() && !self.expanded.remove(&id) {
@@ -265,20 +291,33 @@ impl<'a> View<'a> {
         open
     }
 
-    /// Contenu déplié, en retrait le long d'un filet.
+    /// Contenu déplié, en retrait le long d'un filet ; il s'ouvre et se referme en glissant.
+    fn unfold(
+        &mut self,
+        ui: &mut Ui,
+        id: EntityId,
+        open: bool,
+        content: impl FnOnce(&mut Self, &mut Ui),
+    ) {
+        let key = ui.scope_id().with(("unfold", id));
+        let mut state = CollapsingState::load_with_default_open(ui.ctx(), key, open);
+        state.set_open(open);
+        state.show_body_unindented(ui, |ui| self.indented(ui, content));
+    }
+
     fn indented(&mut self, ui: &mut Ui, content: impl FnOnce(&mut Self, &mut Ui)) {
-        let left = ui.cursor().left() + 13.0;
+        let left = ui.cursor().left() + 15.0;
         let frame = egui::Frame::new().inner_margin(Margin {
-            left: 24,
+            left: 28,
             right: 0,
-            top: 0,
-            bottom: 6,
+            top: 2,
+            bottom: 8,
         });
         let shown = frame.show(ui, |ui| content(self, ui));
         let range = shown.response.rect.y_range();
-        let stroke = egui::Stroke::new(1.0, self.palette.rule);
+        let stroke = egui::Stroke::new(1.5, self.palette.rule);
         ui.painter()
-            .vline(left, range.min..=range.max - 6.0, stroke);
+            .vline(left, range.min + 2.0..=range.max - 8.0, stroke);
     }
 }
 

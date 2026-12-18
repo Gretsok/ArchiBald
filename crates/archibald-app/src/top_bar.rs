@@ -1,20 +1,30 @@
 //! Barre du haut : où l'on est, et les actions principales. Le reste est dans le menu « ⋯ ».
 
+use crate::motion;
 use crate::{
     action::{Action, PickerPurpose},
-    icons::{self, Icon},
+    icons::Icon,
     session::Session,
-    settings::{Settings, ThemeChoice, UI_SCALES, system_lang},
+    settings::{Motion, Settings, ThemeChoice, UI_SCALES, system_lang},
     shortcuts::keys,
     widgets::{self, Look},
 };
-use archibald_canvas::theme::Palette;
+use archibald_canvas::theme::{self, Palette, motion::QUICK};
 use archibald_core::{EntityId, SystemId};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
-use egui::{Align, Layout, Rect, Sense, Stroke, Ui, UiBuilder, vec2};
+use egui::{
+    Align, FontId, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, WidgetText, pos2,
+    vec2,
+};
 
-pub const HEIGHT: f32 = 44.0;
+pub const HEIGHT: f32 = 56.0;
+/// Hauteur de la pastille du fil d'Ariane.
+const TRACK: f32 = 36.0;
+/// Écart entre la pastille et ses segments.
+const INSET: f32 = 3.0;
+const SEPARATOR: f32 = 16.0;
+const MORE: f32 = 30.0;
 
 pub struct TopBar<'a> {
     pub session: &'a Session,
@@ -32,23 +42,32 @@ impl TopBar<'_> {
         ui.painter()
             .hline(rect.x_range(), rect.bottom() - 0.5, line);
 
-        let inner = rect.shrink2(vec2(12.0, 0.0));
+        let inner = rect
+            .with_min_x(rect.left() + 16.0)
+            .with_max_x(rect.right() - 12.0);
         // Les libellés disparaissent avant que le fil d'Ariane ne devienne illisible.
-        let compact = rect.width() < 860.0;
+        let compact = rect.width() < 980.0;
         // Largeur des actions mesurée à l'image précédente : elle dépend de la langue.
         let id = ui.scope_id().with(("actions_width", compact));
         let width: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(300.0);
         let (crumbs, actions) = inner.split_left_right_at_x(inner.right() - width);
-        let crumbs = crumbs.with_max_x(crumbs.right() - 12.0);
+        let crumbs = crumbs.with_max_x(crumbs.right() - 16.0);
         // Place sans limite à droite, pour mesurer les libellés entiers.
         let actions = actions.with_max_x(actions.left() + 2000.0);
         let layout = Layout::left_to_right(Align::Center);
         ui.scope_builder(UiBuilder::new().max_rect(crumbs).layout(layout), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            self.breadcrumb(ui, palette, crumbs, out);
+            // Rien ne déborde sur les actions, même dans une fenêtre très étroite.
+            ui.set_clip_rect(crumbs.expand2(vec2(0.0, 8.0)).intersect(ui.clip_rect()));
+            if crumbs.width() > 180.0 {
+                let wordmark = crumbs.width() > 520.0;
+                widgets::brand(ui, 28.0, wordmark).on_hover_text("ArchiBald");
+                ui.add_space(14.0);
+            }
+            let room = ui.available_rect_before_wrap();
+            self.breadcrumb(ui, palette, room, out);
         });
         ui.scope_builder(UiBuilder::new().max_rect(actions).layout(layout), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 8.0;
             self.actions(ui, palette, compact, out);
             let used = ui.min_rect().right() - actions.left();
             if (used - width).abs() > 0.5 {
@@ -58,12 +77,9 @@ impl TopBar<'_> {
         });
     }
 
+    /// Le chemin du système ouvert, en pastille : chaque ancêtre est un segment, celui qu'on
+    /// regarde est une carte blanche posée dessus.
     fn breadcrumb(&self, ui: &mut Ui, palette: &Palette, room: Rect, out: &mut Vec<Action>) {
-        let (mark, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-        icons::paint_mark(ui.painter(), mark, palette);
-        response.on_hover_text("ArchiBald");
-        ui.add_space(6.0);
-
         let project = self.session.project();
         let mut path: Vec<_> = project
             .ancestors_or_self(self.graph)
@@ -71,73 +87,93 @@ impl TopBar<'_> {
             .collect();
         path.reverse();
 
-        // Garder le premier et les derniers ; ce qui manque de place passe dans un menu.
-        let width = |text: &str| {
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let galley = ui
-                .painter()
-                .layout_no_wrap(text.to_owned(), font, palette.ink);
-            galley.size().x.min(200.0) + 40.0
-        };
-        let widths: Vec<_> = path.iter().map(|(_, name)| width(name)).collect();
-        let mut left = room.width() - 40.0 - widths[0];
-        let mut first_shown = path.len();
-        for (index, width) in widths.iter().enumerate().skip(1).rev() {
-            let reserve = if index > 1 { 40.0 } else { 0.0 };
-            if *width + reserve > left && index + 1 < path.len() {
-                break;
-            }
-            left -= width;
-            first_shown = index;
-        }
+        let font = FontId::new(13.5, theme::medium());
+        let current_font = FontId::new(13.5, theme::semibold());
+        let last = path.len() - 1;
+        let galleys: Vec<_> = path
+            .iter()
+            .enumerate()
+            .map(|(index, (_, name))| {
+                let font = if index == last {
+                    current_font.clone()
+                } else {
+                    font.clone()
+                };
+                ui.painter().layout_no_wrap(name.clone(), font, palette.ink)
+            })
+            .collect();
+        let segment = |index: usize| galleys[index].size().x.min(200.0) + 22.0;
 
+        // Garder le premier et les derniers ; ce qui manque de place passe dans un menu.
+        let room_width = room.width() - 2.0 * INSET;
+        let width_from = |first_shown: usize| {
+            let hidden = if first_shown > 1 {
+                SEPARATOR + MORE
+            } else {
+                0.0
+            };
+            let shown: f32 = (first_shown.max(1)..path.len())
+                .map(|i| SEPARATOR + segment(i))
+                .sum();
+            segment(0) + hidden + shown
+        };
+        let first_shown = (1..=path.len())
+            .find(|first| *first == path.len() || width_from(*first) <= room_width)
+            .unwrap_or(path.len());
+        // Même le dernier ne tient pas : il est coupé plutôt que caché.
+        let overflow = (width_from(first_shown) - room_width).max(0.0);
+
+        let track_width = (width_from(first_shown) - overflow + 2.0 * INSET).min(room.width());
+        let (track, _) = ui.allocate_exact_size(vec2(track_width, TRACK), Sense::hover());
+        ui.painter()
+            .rect_filled(track, theme::RADIUS_CONTROL, palette.table);
+        let mut x = track.left() + INSET;
+        let height = TRACK - 2.0 * INSET;
         for (index, (id, name)) in path.iter().enumerate() {
             let hidden = index > 0 && index < first_shown;
             if hidden && index > 1 {
                 continue;
             }
             if index > 0 {
-                let (rect, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
-                Icon::ChevronRight.paint(
-                    ui.painter(),
-                    rect.shrink2(vec2(0.0, 2.0)),
-                    palette.ink_soft,
+                let chevron = Rect::from_center_size(
+                    pos2(x + SEPARATOR / 2.0, track.center().y),
+                    vec2(10.0, 10.0),
                 );
+                Icon::ChevronRight.paint(ui.painter(), chevron, palette.ink_soft);
+                x += SEPARATOR;
             }
             if hidden {
+                let rect = Rect::from_min_size(pos2(x, track.top() + INSET), vec2(MORE, height));
+                x += MORE;
                 let more = self.lang.tr("bar.hidden_path");
-                widgets::more_menu(ui, more, |ui| {
-                    for (id, name) in &path[1..first_shown] {
-                        if widgets::menu_item(ui, name, None, true) {
-                            out.push(Action::OpenGraph(*id));
+                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                    ui.spacing_mut().interact_size.y = height;
+                    widgets::more_menu(ui, more, |ui| {
+                        for (id, name) in &path[1..first_shown] {
+                            if widgets::menu_item(ui, name, None, true) {
+                                out.push(Action::OpenGraph(*id));
+                            }
                         }
-                    }
+                    });
                 });
                 continue;
             }
-            let current = index + 1 == path.len();
-            ui.push_id(index, |ui| {
-                ui.set_max_width(ui.available_width().min(220.0));
-                let response = widgets::button(ui, Look::Quiet, None, name);
-                if current {
-                    // Où l'on est : souligné d'un trait, comme un onglet de classeur.
-                    let rect = response.rect.shrink2(vec2(12.0, 2.0));
-                    ui.painter().hline(
-                        rect.x_range(),
-                        rect.bottom(),
-                        Stroke::new(1.5, palette.ink),
-                    );
-                    ui.ctx()
-                        .accesskit_node_builder(response.id, |node| node.set_selected(true));
-                }
-                if response.clicked() {
-                    out.push(if current {
-                        Action::Reveal(EntityId::System(project.root()))
-                    } else {
-                        Action::OpenGraph(*id)
-                    });
-                }
-            });
+            let current = index == last;
+            let width = if current {
+                (segment(index) - overflow).max(48.0_f32.min(room_width))
+            } else {
+                segment(index)
+            };
+            let rect = Rect::from_min_size(pos2(x, track.top() + INSET), vec2(width, height));
+            x += width;
+            let response = crumb(ui, rect, name, &galleys[index], current, palette);
+            if response.clicked() {
+                out.push(if current {
+                    Action::Reveal(EntityId::System(project.root()))
+                } else {
+                    Action::OpenGraph(*id)
+                });
+            }
         }
     }
 
@@ -211,7 +247,7 @@ impl TopBar<'_> {
         };
         main(
             ui,
-            Look::Quiet,
+            Look::Ink,
             Icon::Export,
             "bar.export",
             "keys.export",
@@ -258,13 +294,75 @@ impl TopBar<'_> {
     }
 }
 
+/// Un segment du fil d'Ariane.
+fn crumb(
+    ui: &mut Ui,
+    rect: Rect,
+    name: &str,
+    galley: &std::sync::Arc<egui::Galley>,
+    current: bool,
+    palette: &Palette,
+) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with(("crumb", name)), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    let radius = theme::RADIUS_CONTROL - 2;
+    let hover = motion::toggle(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered(),
+        QUICK,
+    );
+    if current {
+        // Où l'on est : une carte posée sur la pastille.
+        ui.painter()
+            .add(palette.soft_shadow(0.3).as_shape(rect, radius));
+        ui.painter().rect_filled(rect, radius, palette.sheet);
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_selected(true));
+    } else if hover > 0.0 {
+        let fill = palette.sheet.gamma_multiply(0.6 * hover);
+        ui.painter().rect_filled(rect, radius, fill);
+    }
+    if response.has_focus() {
+        widgets::focus_ring_inside(ui, rect, radius);
+    }
+    let color = if current {
+        palette.ink
+    } else {
+        palette.ink_soft.lerp_to_gamma(palette.ink, hover)
+    };
+    let text = rect.shrink2(vec2(11.0, 0.0));
+    let shown = if galley.size().x > text.width() {
+        // Trop long : coupé, le nom entier en infobulle.
+        let font = galley
+            .job
+            .sections
+            .first()
+            .map(|s| s.format.font_id.clone());
+        let font = font.unwrap_or_default();
+        let wrapped = WidgetText::from(name).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            text.width(),
+            font,
+        );
+        response.clone().on_hover_text(name);
+        wrapped
+    } else {
+        galley.clone()
+    };
+    let at = pos2(text.left(), rect.center().y - shown.size().y / 2.0);
+    ui.painter().galley(at, shown, color);
+    response
+}
+
 fn separator(ui: &mut Ui, palette: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(vec2(5.0, 20.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(9.0, 22.0), Sense::hover());
     let stroke = Stroke::new(1.0, palette.rule);
     ui.painter().vline(rect.center().x, rect.y_range(), stroke);
 }
 
-/// Thème, langue et taille de l'interface.
+/// Thème, langue, taille de l'interface et animations.
 pub fn preferences_menu(ui: &mut Ui, lang: Lang, settings: &Settings, out: &mut Vec<Action>) {
     ui.menu_button(lang.tr("app.theme"), |ui| {
         for theme in ThemeChoice::ALL {
@@ -291,6 +389,14 @@ pub fn preferences_menu(ui: &mut Ui, lang: Lang, settings: &Settings, out: &mut 
             let text = lang.tr_with("block.percent", &[("n", &scale.to_string())]);
             if widgets::menu_choice(ui, &text, settings.ui_scale == scale) {
                 out.push(Action::SetUiScale(scale));
+            }
+        }
+    });
+    ui.menu_button(lang.tr("app.motion"), |ui| {
+        for motion in Motion::ALL {
+            let selected = settings.motion == motion;
+            if widgets::menu_choice(ui, lang.tr(motion.label_key()), selected) {
+                out.push(Action::SetMotion(motion));
             }
         }
     });

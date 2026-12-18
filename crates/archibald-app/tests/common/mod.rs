@@ -11,7 +11,7 @@ use archibald_app::{
         backend::{Backend, Connector, Failure, FailureKind, Opened, Reviewed, Stores},
         worker::Timing,
     },
-    settings::{Settings, ThemeChoice},
+    settings::{Motion, Settings, ThemeChoice},
 };
 use archibald_core::{ChangeSet, Project};
 use archibald_i18n::Lang;
@@ -27,15 +27,25 @@ use egui_kittest::{
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Horloge des tests : part de sa première lecture et n'avance que d'une milliseconde par
+/// lecture. Les dates relatives (« à l'instant », « il y a 12 min ») ne dépendent ainsi pas de la
+/// vitesse de la machine : sur une CI chargée, un test peut durer des minutes. Deux lectures
+/// restent ordonnées, et ce que la base date avec la vraie horloge, plus tard, compte comme
+/// présent.
 pub fn now_ms() -> i64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    i64::try_from(now.as_millis()).unwrap()
+    static START: OnceLock<i64> = OnceLock::new();
+    static TICKS: AtomicI64 = AtomicI64::new(0);
+    let start = *START.get_or_init(|| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        i64::try_from(now.as_millis()).unwrap()
+    });
+    start + TICKS.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Dialogues de fichiers simulés : renvoient le chemin préparé par le test.
@@ -156,7 +166,13 @@ impl Default for Options {
             theme: ThemeChoice::Light,
             size: [1280.0, 800.0],
             ui_scale: 100,
-            settings: Settings::default(),
+            // Les captures montrent chaque chose à sa place. Animations activées, le graphe fait
+            // couler sans fin le trajet des changements d'une transaction : l'interface ne serait
+            // jamais au repos.
+            settings: Settings {
+                motion: Motion::Reduced,
+                ..Settings::default()
+            },
         }
     }
 }
@@ -179,6 +195,8 @@ impl App {
     }
 
     fn start(options: Options, project: Option<Project>) -> Self {
+        // L'horloge part avant que la base ne date quoi que ce soit.
+        now_ms();
         let dir = tempfile::tempdir().unwrap();
         let settings_path = dir.path().join("settings.toml");
         let settings = Settings {
@@ -413,7 +431,12 @@ impl App {
         for rect in hidden {
             self.harness.mask(*rect);
         }
-        self.harness.snapshot(name);
+        // Tolère le lissage d'un glyphe qui varie avec l'ordre de remplissage de l'atlas de
+        // police (quelques pixels à peine plus clairs), pas un texte ni un trait déplacé.
+        let options = egui_kittest::SnapshotOptions::new()
+            .threshold(1.5)
+            .max_failed_pixels(16);
+        self.harness.snapshot_options(name, &options);
         shots.extend(self.harness.take_snapshot_results());
     }
 }

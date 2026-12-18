@@ -4,7 +4,7 @@ mod common;
 
 use archibald_canvas::ChangeMark;
 use archibald_core::{EntityId, NodeId, Project, SystemId};
-use common::{Host, Shop, harness, shop, snapshot_options};
+use common::{Host, Shop, harness, harness_at, shop, snapshot_options};
 use egui::{Key, Theme, pos2};
 use egui_kittest::kittest::Queryable;
 use std::collections::HashMap;
@@ -283,4 +283,26 @@ fn long_texts_take_two_lines() {
     canvas.set_zoom(root, 1.5);
     h.run();
     h.snapshot_options("two_lines_zoomed", &snapshot_options());
+}
+
+/// De près, sur un écran dense : cartes, ombres, pastilles et pointes de flèche.
+fn close_up(theme: Theme, name: &str, node: impl Fn(&common::ShopIds) -> NodeId) {
+    let (mut host, ids) = shop_host();
+    host.canvas.reveal(ids.root, node(&ids));
+    host.canvas.set_zoom(ids.root, 1.0);
+    let mut h = harness_at(host, (620.0, 400.0), theme, 2.0);
+    h.run();
+    h.snapshot_options(name, &snapshot_options());
+}
+
+#[test]
+fn close_up_light() {
+    close_up(Theme::Light, "close_up_light", |ids| {
+        NodeId::System(ids.orders)
+    });
+}
+
+#[test]
+fn close_up_dark() {
+    close_up(Theme::Dark, "close_up_dark", |ids| NodeId::Class(ids.order));
 }

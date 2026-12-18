@@ -27,7 +27,7 @@ pub fn family(face: Face) -> FontFamily {
     match face {
         Face::Sans => FontFamily::Proportional,
         Face::Medium => theme::medium(),
-        Face::Semibold => theme::semibold(),
+        Face::Title => theme::display(),
         Face::Mono => FontFamily::Monospace,
     }
 }
@@ -72,7 +72,7 @@ impl NodeText {
         let Some((lines, size)) = fit_name(name, size, room, m) else {
             return;
         };
-        let font = FontId::new(size, theme::semibold());
+        let font = FontId::new(size, theme::display());
         let mut job = LayoutJob::simple(lines.join("\n"), font, color, f32::INFINITY);
         job.halign = Align::Center;
         self.galleys.push(m.ctx.fonts_mut(|f| f.layout_job(job)));
@@ -93,7 +93,7 @@ fn fit_name(
         // Le jambage peut mordre d'un pixel sur la marge.
         let rows = (((room.y + 2.0) / (size * 1.3)).floor() as usize).min(3);
         if rows > 0 && room.x >= size * 2.2 {
-            let (lines, cut) = wrap(name, Face::Semibold, size, room.x - 0.5, rows, m);
+            let (lines, cut) = wrap(name, Face::Title, size, room.x - 0.5, rows, m);
             let whole = !cut && !is_torn(name, &lines);
             if whole {
                 return Some((lines, size));
@@ -106,7 +106,7 @@ fn fit_name(
     // Un mot abrégé se lit mieux qu'un mot déchiré sur deux lignes.
     let rows = (((room.y + 2.0) / (size * 1.3)).floor() as usize).clamp(1, 3);
     let found = (1..=rows).rev().find_map(|rows| {
-        let (lines, _) = wrap(name, Face::Semibold, size, room.x - 0.5, rows, m);
+        let (lines, _) = wrap(name, Face::Title, size, room.x - 0.5, rows, m);
         let clean = rows == 1 || !is_torn(name, &lines);
         clean.then_some(lines)
     });

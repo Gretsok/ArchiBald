@@ -1,23 +1,31 @@
-//! Contrôles communs à tous les écrans.
+//! Contrôles communs à tous les écrans, dans l'identité « Atelier clair » : coins arrondis, ombres
+//! douces, un seul accent vif pour l'action principale, et de petits mouvements au survol et à
+//! l'appui. Chaque écran les emploie plutôt que de dessiner ses propres variantes.
 
-use crate::icons::Icon;
-use archibald_canvas::theme::{self, Palette};
+use crate::{icons::Icon, motion};
+use archibald_canvas::theme::{self, Palette, RADIUS_CARD, RADIUS_CONTROL, motion::QUICK};
 use egui::{
-    Align, Button, FontId, Id, Label, Layout, Popup, PopupCloseBehavior, Response, RichText, Role,
-    Sense, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText, vec2,
+    Align, Color32, CornerRadius, FontId, Frame, Galley, Id, Label, Layout, Margin, Popup,
+    PopupCloseBehavior, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind,
+    TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText, emath::TSTransform, pos2, vec2,
 };
+use std::sync::Arc;
 
-/// Côté des boutons réduits à une icône, et hauteur de tous les contrôles.
-pub const CONTROL: f32 = 28.0;
+/// Hauteur des contrôles, et côté des boutons réduits à une icône.
+pub const CONTROL: f32 = 32.0;
+/// Hauteur d'une entrée de menu.
+const MENU_ROW: f32 = 30.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Look {
-    /// Action principale de l'écran : une seule à la fois.
+    /// Action principale de l'écran, en vermillon : une seule à la fois.
     Accent,
-    /// Action courante, au contour fin.
+    /// Action courante, posée sur un fond blanc au contour fin.
     Outline,
-    /// Sans contour au repos.
+    /// Sans fond au repos.
     Quiet,
+    /// Action forte mais pas principale (« Exporter pour l'IA ») : encre pleine.
+    Ink,
 }
 
 /// Bouton de texte, avec ou sans icône.
@@ -33,9 +41,25 @@ pub fn button_with(
     text: &str,
     compact: bool,
 ) -> Response {
+    shaped_button(ui, look, icon, text, compact, RADIUS_CONTROL)
+}
+
+/// Bouton principal aux coins entièrement ronds, pour une pilule (message, pastille).
+pub fn pill_button(ui: &mut Ui, text: &str) -> Response {
+    shaped_button(ui, Look::Accent, None, text, false, (CONTROL / 2.0) as u8)
+}
+
+fn shaped_button(
+    ui: &mut Ui,
+    look: Look,
+    icon: Option<Icon>,
+    text: &str,
+    compact: bool,
+    radius: u8,
+) -> Response {
     let compact = compact && icon.is_some();
-    let padding = if icon.is_some() { 9.0 } else { 12.0 };
-    let gap = 7.0;
+    let padding = if icon.is_some() { 12.0 } else { 15.0 };
+    let gap = 8.0;
     let icon_width = if icon.is_some() { 16.0 } else { 0.0 };
     let font = TextStyle::Button.resolve(ui.style());
     let galley = (!compact).then(|| {
@@ -48,48 +72,47 @@ pub fn button_with(
         Some(galley) => {
             let gap = if icon.is_some() { gap } else { 0.0 };
             let width = galley.size().x + icon_width + gap + 2.0 * padding;
-            vec2(width, (galley.size().y + 8.0).max(CONTROL))
+            vec2(width, (galley.size().y + 10.0).max(CONTROL))
         }
     };
     let (rect, response) = ui.allocate_exact_size(size.ceil(), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
     if ui.is_rect_visible(rect) {
-        let palette = Palette::of(ui.ctx());
-        let hot = response.hovered() && enabled;
-        let (fill, border, ink) = match look {
-            Look::Accent if hot => (palette.accent_hover, palette.ink, palette.on_accent),
-            Look::Accent => (palette.accent, palette.accent, palette.on_accent),
-            Look::Outline if hot => (palette.sheet_alt, palette.ink, palette.ink),
-            Look::Outline => (palette.sheet, palette.control, palette.ink),
-            Look::Quiet if hot => (palette.sheet_alt, palette.sheet_alt, palette.ink),
-            Look::Quiet => (palette.panel, egui::Color32::TRANSPARENT, palette.ink),
-        };
-        let painter = ui.painter();
-        let fill = if look == Look::Quiet && !hot {
-            egui::Color32::TRANSPARENT
-        } else {
-            fill
-        };
-        painter.rect(rect, 2, fill, Stroke::new(1.0, border), StrokeKind::Inside);
+        let ctx = ui.ctx().clone();
+        let palette = Palette::of(&ctx);
+        let hover = motion::toggle(
+            &ctx,
+            response.id.with("hover"),
+            enabled && response.hovered(),
+            QUICK,
+        );
+        let scale = motion::press_scale(&ctx, response.id, response.is_pointer_button_down_on());
+        // Les boutons pleins se soulèvent d'un point au survol, comme une carte qu'on effleure.
+        let lift = if look == Look::Quiet { 0.0 } else { -hover };
+        let transform = TSTransform::from_translation(vec2(0.0, lift))
+            * motion::scaled_about(rect.center(), scale);
         if response.has_focus() {
-            focus_ring(ui, rect);
+            focus_ring(ui, rect, radius);
         }
-        let mut x = rect.left() + padding;
-        if let Some(icon) = icon {
-            let center = if compact {
-                rect.center()
-            } else {
-                egui::pos2(x + 8.0, rect.center().y)
-            };
-            let area = egui::Rect::from_center_size(center, vec2(16.0, 16.0));
-            icon.paint(painter, area, ink);
-            x += icon_width + gap;
-        }
-        if let Some(galley) = &galley {
-            let y = rect.center().y - galley.size().y / 2.0;
-            painter.galley(egui::pos2(x, y), galley.clone(), ink);
-        }
+        motion::painted(ui, transform, |ui| {
+            let ink = paint_surface(ui, rect, look, hover, compact, palette, radius);
+            let mut x = rect.left() + padding;
+            if let Some(icon) = icon {
+                let center = if compact {
+                    rect.center()
+                } else {
+                    pos2(x + 8.0, rect.center().y)
+                };
+                let area = Rect::from_center_size(center, vec2(16.0, 16.0));
+                icon.paint(ui.painter(), area, ink);
+                x += icon_width + gap;
+            }
+            if let Some(galley) = &galley {
+                let y = rect.center().y - galley.size().y / 2.0;
+                ui.painter().galley(pos2(x, y), galley.clone(), ink);
+            }
+        });
     }
     let elided = galley.as_ref().is_some_and(|g| g.elided);
     if compact || elided {
@@ -99,12 +122,87 @@ pub fn button_with(
     }
 }
 
-/// Anneau de focus clavier, identique pour tous les contrôles dessinés ici.
-pub fn focus_ring(ui: &Ui, rect: egui::Rect) {
+/// Fond d'un bouton selon son genre ; renvoie la couleur de ce qui est posé dessus.
+fn paint_surface(
+    ui: &Ui,
+    rect: Rect,
+    look: Look,
+    hover: f32,
+    compact: bool,
+    palette: &Palette,
+    radius: u8,
+) -> Color32 {
+    let painter = ui.painter();
+    let radius = CornerRadius::same(radius);
+    match look {
+        Look::Accent => {
+            // Ombre de la couleur du bouton : il semble éclairer la barre.
+            let glow = if palette.dark { 0.22 } else { 0.3 };
+            let shadow = Shadow {
+                offset: [0, (4.0 + 2.0 * hover).round() as i8],
+                blur: (12.0 + 6.0 * hover).round() as u8,
+                spread: 0,
+                color: palette.accent.gamma_multiply(glow * (0.8 + 0.2 * hover)),
+            };
+            painter.add(shadow.as_shape(rect, radius));
+            let fill = palette.accent.lerp_to_gamma(palette.accent_hover, hover);
+            painter.rect_filled(rect, radius, fill);
+            palette.on_accent
+        }
+        Look::Ink => {
+            painter.add(
+                palette
+                    .soft_shadow(0.5 + 0.5 * hover)
+                    .as_shape(rect, radius),
+            );
+            let fill = palette.ink.lerp_to_gamma(palette.ink_soft, 0.2 * hover);
+            painter.rect_filled(rect, radius, fill);
+            palette.panel
+        }
+        Look::Outline => {
+            if hover > 0.0 {
+                painter.add(palette.soft_shadow(0.45 * hover).as_shape(rect, radius));
+            }
+            let fill = palette.sheet.lerp_to_gamma(palette.sheet_alt, hover);
+            let border = palette.rule.lerp_to_gamma(palette.control, hover);
+            painter.rect(
+                rect,
+                radius,
+                fill,
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+            palette.ink
+        }
+        Look::Quiet => {
+            if hover > 0.0 {
+                painter.rect_filled(rect, radius, palette.sheet_alt.gamma_multiply(hover));
+            }
+            // Une icône seule reste discrète jusqu'au survol.
+            if compact {
+                palette.ink_soft.lerp_to_gamma(palette.ink, hover)
+            } else {
+                palette.ink
+            }
+        }
+    }
+}
+
+/// Anneau de focus clavier, identique pour tous les contrôles : un trait bleu détaché du bord.
+pub fn focus_ring(ui: &Ui, rect: Rect, radius: u8) {
+    let palette = Palette::of(ui.ctx());
+    let ring = Stroke::new(2.0, palette.pencil);
+    let corner = radius.saturating_add(3);
+    ui.painter()
+        .rect_stroke(rect.expand(3.0), corner, ring, StrokeKind::Inside);
+}
+
+/// Anneau de focus tracé à l'intérieur, pour une ligne qui touche le bord de sa liste.
+pub fn focus_ring_inside(ui: &Ui, rect: Rect, radius: u8) {
     let palette = Palette::of(ui.ctx());
     let ring = Stroke::new(2.0, palette.pencil);
     ui.painter()
-        .rect_stroke(rect.expand(1.0), 2, ring, StrokeKind::Inside);
+        .rect_stroke(rect, radius, ring, StrokeKind::Inside);
 }
 
 /// Bouton réduit à une icône. `name` est lu par les lecteurs d'écran et affiché en infobulle.
@@ -123,39 +221,191 @@ pub fn menu_below(ui: &mut Ui, icon: Icon, name: &str, content: impl FnOnce(&mut
     response
 }
 
+/// Menu attaché à `response` : il sort du bouton en grandissant un peu, puis se pose.
 pub fn show_menu(response: &Response, content: impl FnOnce(&mut Ui)) {
+    let origin = response.rect.center();
+    let id = Popup::default_response_id(response);
     Popup::menu(response)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .gap(6.0)
+        .frame(Frame::NONE)
         .show(|ui| {
-            // Sinon un menu ouvert dans une colonne étroite coupe ses libellés.
-            ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
-            ui.set_min_width(190.0);
-            content(ui);
+            let t = motion::appear(ui.ctx(), id, motion::OPEN);
+            let eased = theme::motion::ease_out(t);
+            let transform = motion::scaled_about(origin, 0.94 + 0.06 * eased);
+            motion::painted(ui, transform, |ui| {
+                menu_frame(ui.ctx()).show(ui, |ui| {
+                    // Sinon un menu ouvert dans une colonne étroite coupe ses libellés.
+                    ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.set_min_width(200.0);
+                    content(ui);
+                });
+            });
         });
+}
+
+/// Cadre des menus et des listes flottantes.
+pub fn menu_frame(ctx: &egui::Context) -> Frame {
+    let palette = Palette::of(ctx);
+    Frame::new()
+        .fill(palette.panel)
+        .stroke(Stroke::new(1.0, palette.rule))
+        .corner_radius(RADIUS_CARD)
+        .shadow(palette.soft_shadow(1.4))
+        .inner_margin(Margin::same(6))
+}
+
+/// Fond d'une ligne de menu ou de liste : arrondi, au survol ou quand elle est désignée.
+fn row_highlight(ui: &Ui, rect: Rect, strength: f32) {
+    if strength > 0.0 {
+        let palette = Palette::of(ui.ctx());
+        let fill = palette.sheet_alt.gamma_multiply(strength);
+        ui.painter().rect_filled(rect, 8, fill);
+    }
+}
+
+/// Texte d'une ligne de menu, mis en page avant d'allouer sa place.
+fn menu_text(ui: &Ui, text: &str, strong: bool) -> Arc<Galley> {
+    let family = if strong {
+        theme::medium()
+    } else {
+        egui::FontFamily::Proportional
+    };
+    WidgetText::from(text).into_galley(
+        ui,
+        Some(TextWrapMode::Extend),
+        f32::INFINITY,
+        FontId::new(14.0, family),
+    )
 }
 
 /// Entrée de menu ; ferme le menu quand on la choisit.
 pub fn menu_item(ui: &mut Ui, text: &str, shortcut: Option<&str>, enabled: bool) -> bool {
-    let mut item = Button::new(text);
-    if let Some(shortcut) = shortcut {
-        item = item.shortcut_text(shortcut);
-    }
-    let clicked = ui.add_enabled(enabled, item).clicked();
+    let palette = Palette::of(ui.ctx());
+    let galley = menu_text(ui, text, false);
+    let keys = shortcut.map(|keys| {
+        let font = FontId::new(12.0, egui::FontFamily::Proportional);
+        ui.painter()
+            .layout_no_wrap(keys.to_owned(), font, palette.ink_soft)
+    });
+    let keys_width = keys.as_ref().map_or(0.0, |k| k.size().x + 24.0);
+    let width = galley.size().x + keys_width + 24.0;
+    let response = ui
+        .add_enabled_ui(enabled, |ui| {
+            // Dans un menu, la ligne s'étend à toute sa largeur.
+            let response = ui.allocate_response(vec2(width, MENU_ROW), Sense::click());
+            let rect = response.rect;
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+            let hover = motion::toggle(
+                ui.ctx(),
+                response.id.with("hover"),
+                response.hovered(),
+                QUICK,
+            );
+            row_highlight(ui, rect, hover.max(f32::from(response.has_focus())));
+            if response.has_focus() {
+                focus_ring_inside(ui, rect, 8);
+            }
+            let y = rect.center().y - galley.size().y / 2.0;
+            ui.painter()
+                .galley(pos2(rect.left() + 10.0, y), galley, palette.ink);
+            if let Some(keys) = keys {
+                let at = pos2(
+                    rect.right() - 10.0 - keys.size().x,
+                    rect.center().y - keys.size().y / 2.0,
+                );
+                ui.painter().galley(at, keys, palette.ink_soft);
+            }
+            response
+        })
+        .inner;
+    let clicked = enabled && response.clicked();
     if clicked {
         ui.close();
     }
     clicked
 }
 
-/// Entrée à cocher parmi plusieurs.
+/// Ligne d'une liste de suggestions : toute la largeur, coupée si trop longue. `designated` : celle
+/// que le clavier désigne, marquée d'un trait d'accent en plus du fond.
+pub fn list_row(ui: &mut Ui, text: &str, designated: bool) -> Response {
+    let palette = Palette::of(ui.ctx());
+    let width = ui.available_width();
+    let galley = WidgetText::from(text).into_galley(
+        ui,
+        Some(TextWrapMode::Truncate),
+        width - 24.0,
+        FontId::new(14.0, egui::FontFamily::Proportional),
+    );
+    let (rect, response) = ui.allocate_exact_size(vec2(width, MENU_ROW), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, true, designated, text));
+    let hover = motion::toggle(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered(),
+        QUICK,
+    );
+    row_highlight(ui, rect, hover.max(f32::from(designated)));
+    if designated {
+        let mark = Rect::from_min_size(
+            pos2(rect.left() + 3.0, rect.center().y - 7.0),
+            vec2(3.0, 14.0),
+        );
+        ui.painter().rect_filled(mark, 2, palette.accent);
+    }
+    let y = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(pos2(rect.left() + 12.0, y), galley.clone(), palette.ink);
+    if galley.elided {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
+}
+
+/// Liste déroulante aux couleurs des champs, avec un chevron plutôt que le triangle d'egui.
+pub fn combo(id_salt: impl egui::AsIdSalt) -> egui::ComboBox<'static> {
+    egui::ComboBox::from_id_salt(id_salt).icon(|ui, rect, _, open| {
+        let palette = Palette::of(ui.ctx());
+        let icon = if open {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        };
+        let rect = Rect::from_center_size(rect.center(), vec2(12.0, 12.0));
+        icon.paint(ui.painter(), rect, palette.ink_soft);
+    })
+}
+
+/// Entrée à choisir parmi plusieurs ; la choisie porte une coche.
 pub fn menu_choice(ui: &mut Ui, text: &str, selected: bool) -> bool {
-    // Les menus effacent le contour des contrôles, sans lequel le rond est invisible.
-    let ring = Stroke::new(1.0, Palette::of(ui.ctx()).ink_soft);
-    let radio = |ui: &mut Ui| {
-        ui.visuals_mut().widgets.inactive.bg_stroke = ring;
-        ui.radio(selected, text).clicked()
-    };
-    let clicked = ui.scope(radio).inner;
+    let palette = Palette::of(ui.ctx());
+    let galley = menu_text(ui, text, selected);
+    let width = galley.size().x + 44.0;
+    let response = ui.allocate_response(vec2(width, MENU_ROW), Sense::click());
+    let rect = response.rect;
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, text));
+    let hover = motion::toggle(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered(),
+        QUICK,
+    );
+    row_highlight(ui, rect, hover.max(f32::from(response.has_focus())));
+    if response.has_focus() {
+        focus_ring_inside(ui, rect, 8);
+    }
+    if selected {
+        let mark =
+            Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(14.0, 14.0));
+        Icon::Check.paint(ui.painter(), mark, palette.ink);
+    }
+    let y = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(pos2(rect.left() + 34.0, y), galley, palette.ink);
+    let clicked = response.clicked();
     if clicked {
         ui.close();
     }
@@ -164,7 +414,11 @@ pub fn menu_choice(ui: &mut Ui, text: &str, selected: bool) -> bool {
 
 /// Petite étiquette au-dessus d'un champ. L'identifiant renvoyé sert à `labelled_by`.
 pub fn field_label(ui: &mut Ui, text: &str) -> Id {
-    ui.add(Label::new(small(ui, text)).truncate()).id
+    let palette = Palette::of(ui.ctx());
+    let text = RichText::new(text)
+        .font(FontId::new(12.0, theme::medium()))
+        .color(palette.ink_soft);
+    ui.add(Label::new(text).truncate()).id
 }
 
 pub fn small(ui: &Ui, text: impl Into<String>) -> RichText {
@@ -182,25 +436,23 @@ pub fn small_row<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-/// Titre de section, posé sur un filet qui traverse tout le panneau.
+/// Titre de section : de l'air au-dessus plutôt qu'un filet.
 pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(12.0);
-    rule(ui);
-    ui.add_space(6.0);
+    ui.add_space(18.0);
     heading(ui, title);
+    ui.add_space(2.0);
 }
 
 pub fn heading(ui: &mut Ui, title: &str) {
-    let text = RichText::new(title).font(FontId::new(14.0, theme::semibold()));
-    let response = ui.add(Label::new(text).truncate());
-    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
+    title_text(ui, title, 14.5);
 }
 
-/// Filet horizontal pleine largeur.
-pub fn rule(ui: &mut Ui) {
-    let stroke = Stroke::new(1.0, Palette::of(ui.ctx()).rule);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+/// Titre en demi-gras, de la taille voulue.
+pub fn title_text(ui: &mut Ui, title: &str, size: f32) -> Response {
+    let text = RichText::new(title).font(FontId::new(size, theme::display()));
+    let response = ui.add(Label::new(text).truncate());
+    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
+    response
 }
 
 /// Texte explicatif, en petit et sur plusieurs lignes.
@@ -211,7 +463,7 @@ pub fn hint(ui: &mut Ui, text: &str) {
 /// Calcul en cours, dit par un texte que lit le lecteur d'écran. Sans animation : elle
 /// redessinerait l'interface à chaque image pour un calcul qui dure à peine.
 pub fn busy(ui: &mut Ui, text: &str) {
-    ui.label(egui::RichText::new(text).weak());
+    ui.label(small(ui, text));
 }
 
 /// Ligne dont la droite est réservée à de petits boutons : `right` est dessiné à droite après
@@ -241,15 +493,411 @@ pub fn row<S: ?Sized, R>(
     .inner
 }
 
-/// Message qui demande attention, avec son icône : jamais la couleur seule.
-pub fn alert(ui: &mut Ui, text: &str) {
+/// Encadré teinté : une icône et un texte, jamais la couleur seule.
+/// Surface à peine teintée de `tone`, pour ce qui demande l'attention sans crier.
+pub fn tinted(palette: &Palette, tone: Color32) -> Frame {
+    Frame::new()
+        .fill(palette.panel.lerp_to_gamma(tone, 0.07))
+        .stroke(Stroke::new(1.0, palette.panel.lerp_to_gamma(tone, 0.3)))
+        .corner_radius(RADIUS_CONTROL)
+        .inner_margin(Margin::symmetric(12, 9))
+}
+
+fn callout(ui: &mut Ui, icon: Icon, tone: Color32, text: &str, live: bool) {
     let palette = Palette::of(ui.ctx());
-    ui.horizontal_top(|ui| {
-        let (rect, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
-        Icon::Warning.paint(ui.painter(), rect, palette.error);
-        let response = ui.add(Label::new(RichText::new(text).color(palette.error)).wrap());
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_live(egui::accesskit::Live::Assertive);
+    tinted(palette, tone).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+            icon.paint(ui.painter(), rect, tone);
+            let response = ui.add(Label::new(RichText::new(text).color(palette.ink)).wrap());
+            if live {
+                ui.ctx().accesskit_node_builder(response.id, |node| {
+                    node.set_live(egui::accesskit::Live::Assertive);
+                });
+            }
         });
     });
+}
+
+/// Message qui demande attention : une erreur ou un risque.
+pub fn alert(ui: &mut Ui, text: &str) {
+    let tone = Palette::of(ui.ctx()).error;
+    callout(ui, Icon::Warning, tone, text, true);
+}
+
+/// Ce qui empêche d'avancer, sans être une erreur.
+pub fn caution(ui: &mut Ui, text: &str) {
+    let tone = Palette::of(ui.ctx()).warning;
+    callout(ui, Icon::Warning, tone, text, false);
+}
+
+/// Cadre d'un champ de saisie : fond un ton sous le panneau, contour lisible, et au focus un
+/// contour bleu entouré d'un halo qui s'allume en douceur. Même place dans tous les états : le
+/// texte ne bouge pas quand le contour s'épaissit.
+pub fn field_frame(ui: &Ui, id: Id, margin: Margin) -> Frame {
+    let palette = Palette::of(ui.ctx());
+    let focused = ui.memory(|m| m.has_focus(id));
+    let hovered = ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let glow = motion::toggle(ui.ctx(), id.with("glow"), focused, QUICK);
+    let (fill, stroke) = if focused {
+        (palette.sheet, Stroke::new(2.0, palette.pencil))
+    } else if hovered {
+        (palette.field, Stroke::new(1.0, palette.ink_soft))
+    } else {
+        (palette.field, Stroke::new(1.0, palette.control))
+    };
+    let halo = Shadow {
+        offset: [0, 0],
+        blur: 0,
+        spread: (4.0 * glow).round() as u8,
+        color: palette.pencil.gamma_multiply(0.2 * glow),
+    };
+    Frame::new()
+        .fill(fill)
+        .corner_radius(RADIUS_CONTROL)
+        .inner_margin(margin)
+        .shadow(halo)
+        .apply_stroke_and_expansion_without_layout_shift(stroke, 0.0)
+}
+
+/// Marges des champs d'une ligne.
+pub fn field_margin() -> Margin {
+    Margin::symmetric(10, 7)
+}
+
+/// Champ de saisie d'une fenêtre, sur une ligne, au cadre commun.
+pub fn text_input(ui: &mut Ui, id: Id, edit: egui::TextEdit<'_>) -> Response {
+    let frame = field_frame(ui, id, field_margin());
+    ui.add(edit.id(id).frame(frame).desired_width(f32::INFINITY))
+}
+
+/// Case à cocher : un carré arrondi qui se remplit d'accent, et une coche qui se trace.
+pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: &str) -> Response {
+    let palette = Palette::of(ui.ctx());
+    let side = 18.0;
+    let gap = 10.0;
+    let font = TextStyle::Body.resolve(ui.style());
+    let room = (ui.available_width() - side - gap).max(40.0);
+    let galley = WidgetText::from(text).into_galley(ui, Some(TextWrapMode::Wrap), room, font);
+    let height = galley.size().y.max(side).max(24.0);
+    let size = vec2(side + gap + galley.size().x, height);
+    let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
+    if response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    let value = *checked;
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, value, text));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let ctx = ui.ctx().clone();
+    let on = motion::toggle(&ctx, response.id.with("check"), value, QUICK);
+    let hover = enabled && response.hovered();
+    let first_line = galley.rows.first().map_or(side, |row| row.height());
+    let square = Rect::from_min_size(
+        pos2(rect.left(), rect.top() + (first_line - side).max(0.0) / 2.0),
+        vec2(side, side),
+    );
+    let painter = ui.painter();
+    let border = if hover {
+        palette.ink_soft
+    } else {
+        palette.control
+    };
+    let fill = palette.field.lerp_to_gamma(palette.accent, on);
+    let border = border.lerp_to_gamma(palette.accent, on);
+    painter.rect(
+        square,
+        6,
+        fill,
+        Stroke::new(1.5, border),
+        StrokeKind::Inside,
+    );
+    if on > 0.0 {
+        // La coche se trace de gauche à droite.
+        let unit = side / 16.0;
+        let at = |x: f32, y: f32| square.min + vec2(x, y) * unit;
+        let points = [at(4.0, 8.4), at(6.9, 11.2), at(12.2, 5.2)];
+        let first = points[0].distance(points[1]);
+        let total = first + points[1].distance(points[2]);
+        let drawn = total * on;
+        let mut line = vec![points[0]];
+        if drawn <= first {
+            line.push(points[0] + (points[1] - points[0]) * (drawn / first));
+        } else {
+            line.push(points[1]);
+            let rest = (drawn - first) / (total - first);
+            line.push(points[1] + (points[2] - points[1]) * rest);
+        }
+        painter.line(line, Stroke::new(2.0, palette.on_accent));
+    }
+    if response.has_focus() {
+        focus_ring(ui, square, 6);
+    }
+    let at = pos2(square.right() + gap, rect.top());
+    ui.painter().galley(at, galley, palette.ink);
+    response
+}
+
+/// Rond à choisir parmi plusieurs.
+pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    let palette = Palette::of(ui.ctx());
+    let side = 18.0;
+    let gap = 10.0;
+    let font = TextStyle::Body.resolve(ui.style());
+    let room = (ui.available_width() - side - gap).max(40.0);
+    let galley = WidgetText::from(text).into_galley(ui, Some(TextWrapMode::Wrap), room, font);
+    let height = galley.size().y.max(side).max(24.0);
+    let size = vec2(side + gap + galley.size().x, height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, text));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let on = motion::toggle(ui.ctx(), response.id.with("on"), selected, QUICK);
+    let first_line = galley.rows.first().map_or(side, |row| row.height());
+    let center = pos2(
+        rect.left() + side / 2.0,
+        rect.top() + first_line.max(side) / 2.0,
+    );
+    let painter = ui.painter();
+    let hover = enabled && response.hovered();
+    let border = if hover {
+        palette.ink_soft
+    } else {
+        palette.control
+    };
+    let border = border.lerp_to_gamma(palette.accent, on);
+    let fill = palette.field.lerp_to_gamma(palette.accent, on);
+    painter.circle(center, side / 2.0 - 0.75, fill, Stroke::new(1.5, border));
+    if on > 0.0 {
+        painter.circle_filled(center, 3.5 * theme::motion::spring(on), palette.on_accent);
+    }
+    if response.has_focus() {
+        let ring = Rect::from_center_size(center, vec2(side, side));
+        focus_ring(ui, ring, 9);
+    }
+    let at = pos2(center.x + side / 2.0 + gap, rect.top());
+    ui.painter().galley(at, galley, palette.ink);
+    response
+}
+
+/// Choix exclusif en pastille segmentée : le segment choisi est une carte blanche qui glisse
+/// d'un choix à l'autre. Chaque segment est un bouton radio pour les lecteurs d'écran.
+pub fn segmented<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id: Id,
+    value: &mut T,
+    options: &[(T, &str)],
+) -> (bool, Response) {
+    let palette = Palette::of(ui.ctx());
+    let font = FontId::new(13.5, theme::medium());
+    // Un nom très long est coupé : les autres options restent visibles.
+    let galleys: Vec<_> = options
+        .iter()
+        .map(|(_, text)| {
+            WidgetText::from(*text).into_galley(
+                ui,
+                Some(TextWrapMode::Truncate),
+                220.0,
+                font.clone(),
+            )
+        })
+        .collect();
+    let pad = 3.0;
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 24.0).collect();
+    let height = CONTROL;
+    let total = widths.iter().sum::<f32>() + 2.0 * pad;
+    let (track, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
+    ui.painter()
+        .rect_filled(track, RADIUS_CONTROL, palette.table);
+
+    let mut x = track.left() + pad;
+    let mut rects = Vec::with_capacity(options.len());
+    for width in &widths {
+        rects.push(Rect::from_min_size(
+            pos2(x, track.top() + pad),
+            vec2(*width, height - 2.0 * pad),
+        ));
+        x += width;
+    }
+    let chosen = options.iter().position(|(v, _)| v == value).unwrap_or(0);
+    // Le fond du choix glisse jusqu'à sa nouvelle place.
+    let duration = if motion::enabled(ui.ctx()) {
+        QUICK * 1.6
+    } else {
+        0.0
+    };
+    let left = ui
+        .ctx()
+        .animate_value_with_time(id.with("slide"), rects[chosen].left(), duration);
+    let slide = Rect::from_min_size(pos2(left, rects[chosen].top()), rects[chosen].size());
+    let card = CornerRadius::same(RADIUS_CONTROL - 2);
+    ui.painter()
+        .add(palette.soft_shadow(0.3).as_shape(slide, card));
+    ui.painter().rect_filled(slide, card, palette.sheet);
+
+    let mut changed = false;
+    let enabled = ui.is_enabled();
+    let mut shown = None;
+    for (index, ((option, text), galley)) in options.iter().zip(galleys).enumerate() {
+        let rect = rects[index];
+        let response = ui.interact(rect, id.with(index), Sense::click());
+        let selected = index == chosen;
+        if selected {
+            shown = Some(response.clone());
+        }
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, *text));
+        if response.clicked() && !selected {
+            *value = *option;
+            changed = true;
+        }
+        let color = if selected || response.hovered() {
+            palette.ink
+        } else {
+            palette.ink_soft
+        };
+        if response.has_focus() {
+            focus_ring_inside(ui, rect, RADIUS_CONTROL - 2);
+        }
+        let at = rect.center() - galley.size() / 2.0;
+        ui.painter().galley(at, galley, color);
+    }
+    // Sans option, la piste seule répond.
+    let response = shown.unwrap_or_else(|| ui.interact(track, id, Sense::hover()));
+    (changed, response)
+}
+
+/// Logo et nom de l'application. `side` : côté du logo.
+pub fn brand(ui: &mut Ui, side: f32, wordmark: bool) -> Response {
+    let palette = Palette::of(ui.ctx());
+    let font = FontId::new((side * 0.58).round(), theme::semibold());
+    let word = wordmark.then(|| {
+        ui.painter()
+            .layout_no_wrap("ArchiBald".to_owned(), font, palette.ink)
+    });
+    let gap = (side * 0.34).round();
+    let width = side + word.as_ref().map_or(0.0, |w| gap + w.size().x);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, side), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "ArchiBald"));
+    let mark = Rect::from_min_size(rect.min, vec2(side, side));
+    crate::icons::paint_mark(ui.painter(), mark, palette);
+    if let Some(word) = word {
+        let at = pos2(mark.right() + gap, rect.center().y - word.size().y / 2.0);
+        ui.painter().galley(at, word, palette.ink);
+    }
+    response
+}
+
+/// Genre d'un élément, au-dessus de son nom : une petite tuile teintée d'accent et un mot.
+pub fn eyebrow(ui: &mut Ui, icon: Icon, text: &str, palette: &Palette) {
+    ui.spacing_mut().item_spacing.x = 8.0;
+    let (tile, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+    ui.painter().rect_filled(tile, 7, palette.halo());
+    icon.paint(ui.painter(), tile.shrink(5.0), palette.ink);
+    let text = RichText::new(text)
+        .font(FontId::new(12.5, theme::semibold()))
+        .color(palette.ink_soft);
+    ui.add(Label::new(text).truncate());
+}
+
+/// Chevron qui pivote d'un quart de tour quand la ligne se déplie.
+pub fn disclosure(ui: &mut Ui, open: bool, name: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(CONTROL - 6.0, CONTROL), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    let ctx = ui.ctx().clone();
+    let palette = Palette::of(&ctx);
+    let hover = motion::toggle(&ctx, response.id.with("hover"), response.hovered(), QUICK);
+    let turn = motion::toggle(&ctx, response.id.with("turn"), open, QUICK * 1.4);
+    if hover > 0.0 {
+        ui.painter()
+            .rect_filled(rect, 8, palette.sheet_alt.gamma_multiply(hover));
+    }
+    if response.has_focus() {
+        focus_ring_inside(ui, rect, 8);
+    }
+    let center = rect.center();
+    let angle = turn * std::f32::consts::FRAC_PI_2;
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let points = [(-2.0, -4.5), (2.5, 0.0), (-2.0, 4.5)].map(|(x, y)| center + rot * vec2(x, y));
+    let color = palette.ink_soft.lerp_to_gamma(palette.ink, hover);
+    ui.painter().line(points.to_vec(), Stroke::new(1.6, color));
+    response.on_hover_text(name)
+}
+
+/// Lien vers un autre élément : une tuile d'icône teintée, puis son nom. Prend toute la largeur.
+pub fn tile_button(ui: &mut Ui, icon: Icon, text: &str, detail: Option<&str>) -> Response {
+    let palette = Palette::of(ui.ctx());
+    let height = if detail.is_some() { 44.0 } else { 36.0 };
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let ctx = ui.ctx().clone();
+    let hover = motion::toggle(
+        &ctx,
+        response.id.with("hover"),
+        enabled && response.hovered(),
+        QUICK,
+    );
+    let scale = motion::press_scale(&ctx, response.id, response.is_pointer_button_down_on());
+    let shrink = 1.0 - (1.0 - scale) * 0.5;
+    if response.has_focus() {
+        focus_ring_inside(ui, rect, RADIUS_CONTROL);
+    }
+    let mut elided = false;
+    motion::painted(ui, motion::scaled_about(rect.center(), shrink), |ui| {
+        if hover > 0.0 {
+            ui.painter().rect_filled(
+                rect,
+                RADIUS_CONTROL,
+                palette.sheet_alt.gamma_multiply(hover),
+            );
+        }
+        let tile = Rect::from_min_size(
+            pos2(rect.left() + 5.0, rect.center().y - 13.0),
+            vec2(26.0, 26.0),
+        );
+        ui.painter().rect_filled(tile, 8, palette.halo());
+        icon.paint(ui.painter(), tile.shrink(6.0), palette.ink);
+        let left = tile.right() + 10.0;
+        let room = (rect.right() - left - 8.0).max(16.0);
+        let name = WidgetText::from(text).into_galley(
+            ui,
+            Some(TextWrapMode::Truncate),
+            room,
+            FontId::new(14.0, theme::semibold()),
+        );
+        elided = name.elided;
+        let lines = match detail {
+            Some(detail) => {
+                let detail = WidgetText::from(detail).into_galley(
+                    ui,
+                    Some(TextWrapMode::Truncate),
+                    room,
+                    TextStyle::Small.resolve(ui.style()),
+                );
+                let top = rect.center().y - (name.size().y + detail.size().y) / 2.0;
+                let below = pos2(left, top + name.size().y);
+                ui.painter().galley(below, detail, palette.ink_soft);
+                top
+            }
+            None => rect.center().y - name.size().y / 2.0,
+        };
+        ui.painter().galley(pos2(left, lines), name, palette.ink);
+    });
+    if elided {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
 }

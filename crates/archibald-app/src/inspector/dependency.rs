@@ -14,11 +14,16 @@ impl View<'_> {
         let Some(link) = self.project.dependency(id) else {
             return;
         };
-        self.header(ui, self.tr("common.dependency"), |view, ui| {
-            view.dependency_menu(ui, link, false);
-        });
+        self.header(
+            ui,
+            self.tr("common.dependency"),
+            Icon::ArrowRight,
+            |view, ui| {
+                view.dependency_menu(ui, link, false);
+            },
+        );
         self.end(ui, "inspector.from", link.from, Icon::System);
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         self.end(ui, "inspector.to", link.to, Icon::ArrowRight);
         self.description_field(
             ui,
@@ -27,7 +32,7 @@ impl View<'_> {
             "common.description",
             "inspector.why",
         );
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         let reverse = self.tr("inspector.reverse");
         if widgets::button(ui, Look::Outline, Some(Icon::Swap), reverse).clicked() {
             self.execute(reversed(link));
@@ -40,10 +45,10 @@ impl View<'_> {
     }
 
     fn end(&mut self, ui: &mut Ui, label: &'static str, system: SystemId, icon: Icon) {
-        ui.label(widgets::small(ui, self.tr(label)));
+        widgets::field_label(ui, self.tr(label));
         let name = self.system_name(system);
         let path = archibald_export::path_label(self.project, system, self.lang);
-        let response = widgets::button(ui, Look::Quiet, Some(icon), &name).on_hover_text(path);
+        let response = widgets::tile_button(ui, icon, &name, None).on_hover_text(path);
         if response.clicked() {
             self.out.push(Action::Reveal(EntityId::System(system)));
         }

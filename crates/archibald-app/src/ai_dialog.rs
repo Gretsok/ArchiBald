@@ -7,6 +7,7 @@ use crate::{
     dialog,
     widgets::{self, Look},
 };
+use archibald_canvas::theme::Palette;
 use archibald_i18n::Lang;
 use archibald_store::Location;
 use egui::{Context, TextEdit, TextStyle, Ui};
@@ -32,9 +33,9 @@ impl AiDialog {
         let close = lang.tr("app.close");
         let ((), closed) = dialog::show(ctx, "ai", title, close, 620.0, |ui, opened| {
             ui.label(lang.tr("ai.intro"));
-            ui.add_space(4.0);
-            widgets::alert(ui, lang.tr("ai.trust"));
-            ui.add_space(4.0);
+            ui.add_space(10.0);
+            widgets::caution(ui, lang.tr("ai.trust"));
+            ui.add_space(12.0);
             let Some(server) = server else {
                 widgets::alert(ui, lang.tr("ai.no_server"));
                 return;
@@ -44,16 +45,16 @@ impl AiDialog {
                 widgets::alert(ui, &lang.tr_with("ai.missing_server", &[("path", &path)]));
                 ui.add_space(4.0);
             }
-            let read_only = ui
-                .checkbox(&mut self.read_only, lang.tr("ai.read_only"))
+            let read_only = widgets::checkbox(ui, &mut self.read_only, lang.tr("ai.read_only"))
                 .on_hover_text(lang.tr("ai.read_only_help"));
             if opened.0 {
                 read_only.request_focus();
             }
             // Sans droit d'écrire, il n'y a rien à appliquer.
             self.allow_apply &= !self.read_only;
-            let apply = egui::Checkbox::new(&mut self.allow_apply, lang.tr("ai.allow_apply"));
-            ui.add_enabled(!self.read_only, apply);
+            ui.add_enabled_ui(!self.read_only, |ui| {
+                widgets::checkbox(ui, &mut self.allow_apply, lang.tr("ai.allow_apply"));
+            });
             if self.allow_apply {
                 widgets::hint(ui, lang.tr("ai.allow_apply_help"));
             } else if !self.read_only {
@@ -90,17 +91,41 @@ impl AiDialog {
     }
 }
 
+/// Texte à copier tel quel : son titre, le bouton qui le copie, puis le texte en police fixe.
 fn block(ui: &mut Ui, lang: Lang, title: &str, tool: &str, text: &str, out: &mut Vec<Action>) {
-    ui.add_space(10.0);
-    let label = widgets::field_label(ui, title);
+    ui.add_space(16.0);
+    let palette = Palette::of(ui.ctx());
+    let copy = lang.tr_with("ai.copy_for", &[("name", tool)]);
+    let font = TextStyle::Button.resolve(ui.style());
+    let width = ui
+        .painter()
+        .layout_no_wrap(copy.clone(), font, palette.ink)
+        .size()
+        .x
+        + 28.0;
+    let label = widgets::row(
+        ui,
+        out,
+        width,
+        |_, ui| widgets::field_label(ui, title),
+        |out, ui| {
+            if widgets::button(ui, Look::Outline, None, &copy).clicked() {
+                out.push(Action::Copy(text.to_owned()));
+            }
+        },
+    );
+    ui.add_space(4.0);
     let mut shown = text;
     let edit = TextEdit::multiline(&mut shown)
         .font(TextStyle::Monospace)
         .desired_rows(1)
-        .desired_width(f32::INFINITY);
+        .desired_width(f32::INFINITY)
+        .frame(
+            egui::Frame::new()
+                .fill(palette.field)
+                .stroke(egui::Stroke::new(1.0, palette.rule))
+                .corner_radius(archibald_canvas::theme::RADIUS_CONTROL)
+                .inner_margin(egui::Margin::symmetric(12, 10)),
+        );
     ui.add(edit).labelled_by(label);
-    let copy = lang.tr_with("ai.copy_for", &[("name", tool)]);
-    if widgets::button(ui, Look::Outline, None, &copy).clicked() {
-        out.push(Action::Copy(text.to_owned()));
-    }
 }

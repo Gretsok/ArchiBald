@@ -4,7 +4,7 @@
 use crate::{
     ChangeMark,
     content::{Content, EdgeKind},
-    layout::NodeLayout,
+    layout::{MEMBER_LINE, NodeLayout},
 };
 use archibald_core::{DependencyId, EntityId, NodeId, Project, SystemId};
 use std::collections::HashMap;
@@ -153,7 +153,7 @@ impl Marks {
 
     /// Bandes à marquer dans une classe modifiée : (haut, bas, changement).
     pub fn bands(&self, id: NodeId, layout: &NodeLayout) -> Vec<(f32, f32, ChangeMark)> {
-        const LINE: f32 = 17.0;
+        const LINE: f32 = MEMBER_LINE;
         let mut bands = Vec::new();
         if self.members.is_empty() || self.is_whole(id) {
             return bands;

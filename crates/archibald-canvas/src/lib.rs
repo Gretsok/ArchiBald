@@ -6,6 +6,7 @@
 //! `interaction`, `menu`, `tips` et `accessibility` parlent à egui.
 
 mod accessibility;
+mod anim;
 mod camera;
 mod content;
 mod create;
@@ -90,6 +91,10 @@ pub struct CanvasState {
     cameras: HashMap<SystemId, Camera>,
     /// Graphes à cadrer dès que la taille de leur contenu est connue.
     to_fit: HashSet<SystemId>,
+    /// Cadrage automatique encore intact : la vue pour laquelle il a été calculé et la caméra
+    /// obtenue. Tant que personne n'a bougé la caméra, un changement de place (bandeau, panneau,
+    /// fenêtre) recadre, pour que la première vue ne dépende pas de l'ordre d'arrivée des images.
+    framed: HashMap<SystemId, (Rect, Camera)>,
     pending: Option<Pending>,
     view: Option<Rect>,
     scene: Option<Scene>,
@@ -116,6 +121,7 @@ pub struct CanvasState {
     step: Option<(NodeId, NodeId, egui::Vec2)>,
     menu: Option<menu::OpenMenu>,
     tip: Option<tips::Tip>,
+    anim: anim::Animations,
 }
 
 /// Sélection demandée avant que le projet ne contienne l'élément : l'application exécute la
@@ -139,6 +145,9 @@ pub struct CanvasInput<'a> {
     /// Différences à montrer, pour relire une transaction. Vide : affichage normal. Un élément
     /// retiré n'apparaît que si `project` le contient encore.
     pub marks: &'a HashMap<EntityId, ChangeMark>,
+    /// Animations décoratives (apparitions, ressorts, pointillés qui avancent). Faux : tout se
+    /// pose directement à sa place, pour qui préfère moins de mouvement.
+    pub motion: bool,
 }
 
 /// Sort d'un élément dans la transaction relue.
@@ -243,9 +252,16 @@ impl CanvasState {
 
     fn settle_camera(&mut self, view: Rect, scene: &Scene) {
         let graph = scene.graph;
-        let fit = self.to_fit.remove(&graph) || !self.cameras.contains_key(&graph);
+        let untouched_but_resized = self.framed.get(&graph).is_some_and(|(seen, camera)| {
+            *seen != view && self.cameras.get(&graph) == Some(camera)
+        });
+        let fit = self.to_fit.remove(&graph)
+            || !self.cameras.contains_key(&graph)
+            || untouched_but_resized;
         if fit {
-            self.cameras.insert(graph, framing(view, scene));
+            let camera = framing(view, scene);
+            self.cameras.insert(graph, camera);
+            self.framed.insert(graph, (view, camera));
         }
     }
 
@@ -327,7 +343,7 @@ impl CanvasState {
     }
 
     fn paint(
-        &self,
+        &mut self,
         ui: &egui::Ui,
         view: Rect,
         input: &CanvasInput<'_>,
@@ -344,11 +360,25 @@ impl CanvasState {
         pencil.painter.rect_filled(view, 0, input.palette.table);
         pencil.grid();
         let light = self.highlight(ui, scene, &pencil);
+        let frame = anim::Frame {
+            now: ui.input(|i| i.time),
+            motion: input.motion,
+            graph: scene.graph,
+            generation: scene.generation,
+            gesture: !self.gesture.is_none(),
+            selected: &self.selection.nodes,
+            hovered: light.hovered.map(|i| scene.content.nodes[i].id),
+        };
+        let nodes = (scene.content.nodes.iter()).zip(&scene.rects);
+        self.anim.update(&frame, nodes.map(|(n, r)| (n.id, r.min)));
         let mut measure = FontMeasure {
             ctx: ui.ctx(),
             advances,
         };
-        pencil.scene(scene, &light, &mut measure);
+        let flowing = pencil.scene(scene, &light, &self.anim, &mut measure);
+        if flowing || self.anim.busy() {
+            ui.ctx().request_repaint();
+        }
         self.paint_gesture(ui, &pencil, scene, input);
     }
 

@@ -16,6 +16,7 @@ pub mod files;
 mod history;
 pub mod icons;
 mod inspector;
+mod motion;
 mod notices;
 mod picker;
 pub mod rank;

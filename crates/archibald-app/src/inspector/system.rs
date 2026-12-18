@@ -1,7 +1,7 @@
 //! Un système : identité, métadonnées, dépendances, champs définis pour ses descendants.
 
 use super::View;
-use crate::{action::Action, widgets};
+use crate::{action::Action, icons::Icon, widgets};
 use archibald_core::{EntityId, NodeId, SystemId};
 use egui::Ui;
 
@@ -16,7 +16,7 @@ impl View<'_> {
             (false, true) => "inspector.open_system",
             (false, false) => "common.system",
         };
-        self.header(ui, self.tr(kind), |view, ui| {
+        self.header(ui, self.tr(kind), Icon::System, |view, ui| {
             if !open && widgets::menu_item(ui, view.tr("inspector.open"), None, true) {
                 view.out.push(Action::OpenGraph(id));
             }
