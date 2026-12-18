@@ -1,7 +1,7 @@
 //! Recherche dans le projet : systèmes, classes et membres.
 
 use crate::rank::{fold, rank_folded};
-use archibald_core::{Command, Dependency, EntityId, NodeId, Project, SystemId};
+use archibald_core::{Dependency, EntityId, NodeId, Project, SystemId};
 use archibald_export::{display_name, path_label};
 use archibald_i18n::Lang;
 
@@ -132,23 +132,6 @@ pub fn move_targets(project: &Project, nodes: &[NodeId], lang: Lang) -> Vec<Entr
         .collect()
 }
 
-/// Déplace les nœuds en une étape d'annulation.
-pub fn move_command(project: &Project, nodes: &[NodeId], to: SystemId) -> Command {
-    let updates = nodes.iter().filter_map(|node| match node {
-        NodeId::System(id) => {
-            let mut system = project.system(*id)?.clone();
-            system.parent = Some(to);
-            Some(Command::Update(system.into()))
-        }
-        NodeId::Class(id) => {
-            let mut class = project.class(*id)?.clone();
-            class.system = to;
-            Some(Command::Update(class.into()))
-        }
-    });
-    Command::Batch(updates.collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,7 +203,8 @@ mod tests {
         let from_class = move_targets(&p, &[class], Lang::Fr);
         assert_eq!(names(&from_class), ["Alpha", "Gamma", "P"]);
         let mut workspace = archibald_core::Workspace::new(p);
-        let command = move_command(workspace.project(), &[class, NodeId::System(a)], c);
+        let nodes = [class, NodeId::System(a)];
+        let command = archibald_canvas::move_into(workspace.project(), &nodes, c);
         workspace.execute(command).unwrap();
         assert_eq!(workspace.project().classes_of(c).count(), 1);
         assert!(workspace.undo().is_some());

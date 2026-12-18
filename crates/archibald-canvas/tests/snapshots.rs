@@ -5,7 +5,7 @@ mod common;
 use archibald_canvas::ChangeMark;
 use archibald_core::{EntityId, NodeId, Project, SystemId};
 use common::{Host, Shop, harness, harness_at, shop, snapshot_options};
-use egui::{Key, Theme, pos2};
+use egui::{Event, Key, Theme, pos2};
 use egui_kittest::kittest::Queryable;
 use std::collections::HashMap;
 
@@ -178,6 +178,36 @@ fn context_menu_of_a_system() {
 }
 
 /// Trente systèmes et près de quatre-vingt-dix dépendances.
+#[test]
+fn cut_nodes_wait_faded() {
+    let (mut host, ids) = shop_host();
+    host.canvas.selection.nodes = [NodeId::System(ids.stock), NodeId::System(ids.delivery)].into();
+    host.canvas.request_focus();
+    let mut h = harness(host, (1280.0, 960.0), Theme::Light);
+    h.run();
+    h.event(Event::Cut);
+    h.run();
+    h.snapshot_options("cut", &snapshot_options());
+}
+
+#[test]
+fn dropping_into_a_system_shows_the_target() {
+    let (host, _) = shop_host();
+    let mut h = harness(host, (1280.0, 960.0), Theme::Dark);
+    h.run();
+    let at = |h: &common::TestApp, name: &str| h.get_by_label_contains(name).rect().center();
+    let (from, to) = (at(&h, "Classe Statut"), at(&h, "Système Livraison"));
+    h.hover_at(from);
+    h.run();
+    h.drag_at(from);
+    h.run();
+    for step in 1..=4 {
+        h.hover_at(from + (to - from) * (step as f32 / 4.0));
+        h.run();
+    }
+    h.snapshot_options("drop_into", &snapshot_options());
+}
+
 fn linked() -> Project {
     let mut s = Shop::empty("Trente");
     let root = s.root;

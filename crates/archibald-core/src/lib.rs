@@ -7,6 +7,7 @@
 mod change;
 mod command;
 mod diagnostics;
+mod fragment;
 mod id;
 mod index;
 mod merge;
@@ -18,6 +19,7 @@ mod workspace;
 pub use change::{Change, ChangeSet};
 pub use command::{Command, CommandError};
 pub use diagnostics::{Diagnostic, DiagnosticKind, Severity, diagnose};
+pub use fragment::{Fragment, Pasted, relocate};
 pub use id::*;
 pub use merge::{Conflict, ConflictKind, Field, Resolution, Resolutions, merge};
 pub use model::*;

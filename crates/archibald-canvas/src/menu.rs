@@ -38,6 +38,18 @@ enum Choice {
     NewClass(Pos2),
     Fit,
     Delete,
+    Copy,
+    Cut,
+    Paste(Pos2),
+}
+
+/// Raccourci affiché : la touche Commande remplace Ctrl sur Mac.
+pub(crate) fn with_command_key(text: impl Into<String>) -> String {
+    let text = text.into();
+    match cfg!(target_os = "macos") {
+        true => text.replace("Ctrl", "Cmd"),
+        false => text,
+    }
 }
 
 impl CanvasState {
@@ -109,12 +121,13 @@ impl CanvasState {
         self.wants_focus = true;
         ui.ctx().request_repaint();
         if let Some(choice) = choice {
-            self.apply(choice, input, scene, events);
+            self.apply(ui.ctx(), choice, input, scene, events);
         }
     }
 
     fn apply(
         &mut self,
+        ctx: &egui::Context,
         choice: Choice,
         input: &CanvasInput<'_>,
         scene: &Scene,
@@ -138,6 +151,11 @@ impl CanvasState {
                 self.delete(&mut found);
                 found
             }
+            Choice::Copy | Choice::Cut => {
+                self.copy_nodes(ctx, input.project, matches!(choice, Choice::Cut));
+                Vec::new()
+            }
+            Choice::Paste(at) => self.paste_from_menu(input, at),
         };
         if found.iter().any(|e| matches!(e, CanvasEvent::Rename(_))) {
             self.wants_focus = false;
@@ -161,6 +179,13 @@ impl CanvasState {
             Target::Background(at) => {
                 menu.entry("canvas.menu_new_system", "S", || Choice::NewSystem(at));
                 menu.entry("canvas.menu_new_class", "C", || Choice::NewClass(at));
+                let paste = with_command_key(input.lang.tr("canvas.key_paste"));
+                menu.ui.add_enabled_ui(self.can_paste(), |ui| {
+                    let text = input.lang.tr("canvas.menu_paste");
+                    if ui.add(Button::new(text).shortcut_text(paste)).clicked() {
+                        menu.choice = Some(Choice::Paste(at));
+                    }
+                });
                 menu.ui.separator();
                 if !scene.rects.is_empty() {
                     menu.entry("canvas.menu_fit", "F", || Choice::Fit);
@@ -179,6 +204,11 @@ impl CanvasState {
                     }
                     menu.ui.separator();
                 }
+                let copy = with_command_key(input.lang.tr("canvas.key_copy"));
+                menu.entry("canvas.menu_copy", &copy, || Choice::Copy);
+                let cut = with_command_key(input.lang.tr("canvas.key_cut"));
+                menu.entry("canvas.menu_cut", &cut, || Choice::Cut);
+                menu.ui.separator();
                 let text = if several {
                     let n = self.selection.nodes.len().to_string();
                     input.lang.tr_with("canvas.menu_delete_many", &[("n", &n)])

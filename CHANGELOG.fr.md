@@ -12,8 +12,20 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
   métadonnées : des champs qu'il renseigne pour lui seul, sans les transmettre aux systèmes qu'il
   contient. Elles figurent dans l'inspecteur, sur la carte du système et dans les exports, et les
   IA peuvent aussi en créer.
+- **Copier-coller d'un système à l'autre.** Sélectionnez des éléments du graphe, faites Ctrl+C (ou
+  « Copier » dans leur menu), ouvrez un autre système et faites Ctrl+V (ou « Coller ici » sur le
+  fond). Un système copié emporte tout ce qu'il contient : systèmes, classes, dépendances et
+  métadonnées. Le collage marche aussi d'un projet à l'autre.
+- **Couper pour déplacer.** Ctrl+X (ou « Couper ») estompe les éléments jusqu'au collage : ils
+  partent alors là où vous collez, avec leurs liens. Échap annule.
+- **Glisser des éléments dans un système.** Déposez-les sur un système du graphe, ou sur un système
+  du chemin en haut de la fenêtre, pour les y ranger.
 
 ### Changements
+
+- **« Déplacer vers… » pose les éléments à côté de ce que contient déjà la destination**, et non
+  plus à la place qu'ils avaient dans leur ancien système : ils ne recouvrent plus d'autres
+  éléments.
 
 - **Des noms plus clairs pour les métadonnées dans l'inspecteur.** Un système affiche désormais
   « Métadonnées héritées » (avec le système d'où vient chacune), « Métadonnées propres » et

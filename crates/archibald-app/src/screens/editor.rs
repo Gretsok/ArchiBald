@@ -14,7 +14,6 @@ use crate::{
     picker::{Outcome, Picker},
     review::Subject as ReviewSubject,
     review_dialog::ReviewDialog,
-    search,
     session::{
         Event, Session,
         analysis::Findings,
@@ -777,9 +776,9 @@ impl Editor {
                     description: String::new(),
                 })))
             }
-            (PickerPurpose::Move { nodes }, EntityId::System(to)) => {
-                Action::Execute(search::move_command(self.session.project(), &nodes, to))
-            }
+            (PickerPurpose::Move { nodes }, EntityId::System(to)) => Action::Execute(
+                archibald_canvas::move_into(self.session.project(), &nodes, to),
+            ),
             _ => Action::Reveal(target),
         }
     }

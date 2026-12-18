@@ -9,7 +9,7 @@ use archibald_core::{
 };
 use archibald_store::{Location, Store};
 use common::{App, Options};
-use egui::{Key, Modifiers, accesskit::Role};
+use egui::{Event, Key, Modifiers, OutputCommand, accesskit::Role, pos2};
 use egui_kittest::kittest::Queryable;
 use std::sync::atomic::Ordering;
 
@@ -412,4 +412,64 @@ fn animations_end_and_nothing_runs_at_rest() {
         "the window opens with a transition: {steps} images"
     );
     assert_eq!(app.harness.run(), 1, "nothing left running");
+}
+
+/// Copier un système, le coller dans un autre ; puis faire remonter un nœud en le lâchant sur le
+/// chemin, en haut. Tout arrive sur le disque.
+#[test]
+fn nodes_are_copied_elsewhere_and_dragged_up_the_path() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Stock");
+    app.harness.event(Event::Copy);
+    app.harness.step();
+    let commands = &app.harness.output().platform_output.commands;
+    let copied = commands.iter().find_map(|c| match c {
+        OutputCommand::CopyText(text) => Some(text.clone()),
+        _ => None,
+    });
+    let copied = copied.expect("texte copié");
+    app.settle();
+
+    app.go_to("Commandes");
+    app.key(Key::Enter);
+    let orders = system(app.project(), "Commandes").id;
+    assert_eq!(app.harness.state().editor().unwrap().graph, orders);
+    app.harness.event(Event::Paste(copied));
+    app.settle();
+    let stored = app.stored("Boutique.archibald");
+    let stock = system(&stored, "Stock");
+    let copy = stored.child_systems(orders).find(|s| s.name == "Stock");
+    let copy = copy.expect("copie de Stock dans Commandes").clone();
+    assert_ne!(copy.id, stock.id);
+    assert_eq!(copy.description, stock.description);
+
+    // La copie, encore choisie, remonte à la racine : son nom y est libre.
+    let card = app.harness.get_by(|n| {
+        let label = n.label().unwrap_or_default();
+        label == "Système Stock" || label.starts_with("Système Stock,")
+    });
+    let from = card.rect().center();
+    let crumb = app
+        .harness
+        .get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Boutique en ligne"));
+    let to = crumb.rect().center();
+    app.harness.hover_at(from);
+    app.harness.run();
+    app.harness.drag_at(from);
+    app.harness.run();
+    for step in 1..=6 {
+        let at = from + (to - from) * (step as f32 / 6.0);
+        app.harness.hover_at(pos2(at.x, at.y));
+        app.harness.run();
+    }
+    app.harness.drop_at(to);
+    app.settle();
+    let stored = app.stored("Boutique.archibald");
+    let moved = stored.system(copy.id).expect("toujours là");
+    assert_eq!(moved.parent, Some(stored.root()));
+    assert_eq!(
+        app.harness.state().editor().unwrap().graph,
+        orders,
+        "on reste où l'on est"
+    );
 }

@@ -80,3 +80,4 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 | Notes de version | Deux journaux (anglais, français) tenus à chaque pull request | Choix de l'utilisateur : README et notes dans les deux langues |
 | Identité visuelle | « Atelier clair » : cartes blanches, ombres douces, accent vermillon, focus bleu, ressorts courts | Choisie par l'utilisateur parmi trois maquettes |
 | Conflits entre postes | Dernier écrit gagne, par champ | Pas d'édition simultanée du même champ attendue |
+| Couper (Ctrl+X) | Les éléments attendent, estompés, et se déplacent au collage avec leurs liens ; un second collage copie | Choix de l'utilisateur ; Échap annule |
