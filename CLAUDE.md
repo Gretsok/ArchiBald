@@ -1,7 +1,7 @@
 # ArchiBald
 
 Application de bureau (Rust, egui) pour dessiner l'architecture d'un projet sous forme de graphes et
-en tirer des specs pour une IA. Besoin d'origine : `InitialPrompt.txt`. Suivi : `tasks.md`.
+en tirer des specs pour une IA. Suivi : `tasks.md`.
 
 ## Crates
 
@@ -70,7 +70,9 @@ Dépôt : `github.com/Gretsok/ArchiBald`. Détails dans `CONTRIBUTING.md`.
   (anglais) **et** `CHANGELOG.fr.md` (français), sous `[Unreleased]` / `[Non publié]`. Sinon,
   l'étiquette `sans note de version` sur la pull request.
 - Publier : `cargo xtask bump` sur une branche `release/vX.Y.Z`, puis `develop` → `main` par commit
-  de fusion ; le workflow « Publication » fait le reste. Skill : `archibald-publier-version`.
+  de fusion ; le workflow « Publication » fait le reste.
+- Skills : `archibald-flux-de-travail` pour toute modification (branche, note, pull request),
+  `archibald-publier-version` pour une version.
 
 ## Vérifier
 
