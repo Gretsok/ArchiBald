@@ -1,0 +1,55 @@
+<Nom>ArchiBald</Nom>
+
+<Pitch>
+Outil nodal rapide, performant et accessible qui permet de faire du system design pour les IAs.
+Un outil graphique pour définir les specs d'un projet.
+</Pitch>
+<Techno>
+Rust.
+
+SQLlite par défaut, mais on devrait pouvoir se connecter à une base SQL à distance. Maintient une table pour avoir l'heure de dernière mise à jour afin de savoir si la version local de l'app a besoin d'être rafraichi. Cela servira à stocker les données d'un projet. Une base par projet.
+</Techno>
+
+<Entités>
+Chaque entité lui voit correspondre au moins une table en SQLlite.
+
+Système [Noeud ouvrable]: Représente un groupe sémantique avec une responsabilité. L'important est de le nommer et définir en quelques mots ce qu'elle fait. On peut ensuite lui associer quelques méta-données génériques (La liste est défini les systèmes parents de ce système, tous les systèmes issus d'un même système partagent la même liste. Un système peut ajouter de nouvelles méta-data à définir ou non ces enfants). On peut ouvrir un système pour accéder à un graph avec ce qu'il contient.
+
+Méta-data d'un système [Champ]: Champ de valeur sur un système. Peut être un champ libre ou une énumération.
+
+Dépendance de système [Lien directionnel]: Un système peut en faire appel à un autre, à l'aide d'une flèche. Une dépendance non clairement défini doit être éviter dans le développement final si spécifié sur le système d'où partent les dépendances.
+
+Classes d'un système [Noeud non ouvrable]: Un système peut avoir des classes. A l'instar d'un UML, on peut visualiser ses attributs et ses méthodes. La liste des attributs et des méthodes peuvent être exhaustives ou non en fonction d'un champ sur le nœud de la classe qui donnent cette information.
+
+Attribut d'une classe [Encart imbriqué du nœud d'une classe]: Un attribut à un nom, un type, un type de référence (copie, valeur ou non spécifié). Si c'est une valeur d'un type qui n'est pas dans le projet, l'information est stocké dessus. Si le type de l'attribut correspond à un type du projet, alors le système doit avoir la dépendance vers le système de ce type. Si le type est sur le même graph, on voit une flèche de dépendance qui pointe vers lui. 
+
+Méthode d'une classe [Encart imbriqué un nœud d'une classe]: Idem que pour l'attribut d'une classe
+
+Paramètres d'une méthode [Encart imbriqué d'une méthode d'une classe] : Idem
+
+Valeur de retour d'une méthode [Encart imbriqué d'une méthode d'une classe ] : Idem
+
+Dépendance d'un attribut [Lien directionnel]: Vu avec attribut d'une classe et avec Paramètres d'une méthode.
+</Entités>
+
+<Info globales>
+L'idée est de pouvoir spécifier l'architecture lorsqu'on le souhaite ou bien de pouvoir laisser la main à l'IA lorsqu'on le souhaite.
+On ne vérifie pas ce à quoi ressemble réellement le code, l'outil sert juste à donner des specs et une direction architecturale à un projet.
+Le logiciel sera disponible en Français et en Anglais. D'autres langues pourront venir plus tard.
+Une IA doit pouvoir elle aussi lire le projet et intervenir dessus : consulter les specs, créer et modifier les entités, avec les mêmes règles que l'utilisateur. Ses modifications apparaissent dans l'application ouverte.
+</Info globales>
+
+<Direction visuelle>
+L'application est une application bureau épurée et moderne. Les actions principales sont mises en avant, tandis que les actions secondaires se trouvent dans des menus contextuels.
+
+L'application propose un thème clair ainsi qu'un thème foncé.
+Essaie de faire quelque chose qui ne soit pas trop évidemment généré par IA, proposes quelque chose de professionnel sans faire comme tout le monde, mais sans perdre en fonctionnel.
+</Direction visuelle>
+
+<Méthodologie>
+Tu utiliseras un maximum de sous-agents en parallèle avec un modèle proportionné à la tâche à accomplir.
+Tu utiliseras un fichier tasks.md pour faire le suivi.
+Tu utiliseras les bonnes pratiques d'organisation d'un projet en rust (workflow si nécessaire).
+Tu feras du Test Driven Development
+
+</Méthodologie>

@@ -1,0 +1,293 @@
+//! Réglages conservés entre deux lancements. Un fichier absent ou illisible donne les valeurs par
+//! défaut : jamais d'erreur au démarrage pour un réglage.
+
+use archibald_i18n::Lang;
+use archibald_store::{Location, PostgresConfig};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs, io,
+    io::Write as _,
+    path::{Path, PathBuf},
+};
+
+pub const MAX_RECENTS: usize = 12;
+/// Échelles d'interface proposées, en pour cent.
+pub const UI_SCALES: [u16; 6] = [80, 100, 125, 150, 175, 200];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    pub fn preference(self) -> egui::ThemePreference {
+        match self {
+            Self::System => egui::ThemePreference::System,
+            Self::Light => egui::ThemePreference::Light,
+            Self::Dark => egui::ThemePreference::Dark,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::System => "app.theme_system",
+            Self::Light => "app.theme_light",
+            Self::Dark => "app.theme_dark",
+        }
+    }
+}
+
+/// Emplacement d'un projet récent. Le mot de passe d'une base distante n'y figure jamais : le type
+/// ne peut pas le contenir.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum SavedLocation {
+    Sqlite {
+        path: PathBuf,
+    },
+    Postgres {
+        host: String,
+        port: u16,
+        database: String,
+        user: String,
+        tls: bool,
+    },
+}
+
+impl From<&Location> for SavedLocation {
+    fn from(location: &Location) -> Self {
+        match location {
+            Location::Sqlite(path) => Self::Sqlite { path: path.clone() },
+            Location::Postgres(c) => Self::Postgres {
+                host: c.host.clone(),
+                port: c.port,
+                database: c.database.clone(),
+                user: c.user.clone(),
+                tls: c.tls,
+            },
+        }
+    }
+}
+
+impl SavedLocation {
+    /// Emplacement lisible, sans secret.
+    pub fn display(&self) -> String {
+        match self {
+            Self::Sqlite { path } => path.display().to_string(),
+            Self::Postgres {
+                host,
+                port,
+                database,
+                user,
+                ..
+            } => format!("{user}@{host}:{port}/{database}"),
+        }
+    }
+
+    /// Paramètres à compléter par le mot de passe, pour une base distante.
+    pub fn postgres_without_password(&self) -> Option<PostgresConfig> {
+        match self {
+            Self::Sqlite { .. } => None,
+            Self::Postgres {
+                host,
+                port,
+                database,
+                user,
+                tls,
+            } => Some(PostgresConfig {
+                host: host.clone(),
+                port: *port,
+                database: database.clone(),
+                user: user.clone(),
+                password: String::new(),
+                tls: *tls,
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recent {
+    pub name: String,
+    pub opened_at_ms: i64,
+    pub location: SavedLocation,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: ThemeChoice,
+    /// `None` : langue du système.
+    pub lang: Option<Lang>,
+    /// Taille de l'interface, en pour cent.
+    pub ui_scale: u16,
+    /// Taille intérieure de la fenêtre, en points.
+    pub window: Option<[f32; 2]>,
+    pub inspector_width: f32,
+    pub recents: Vec<Recent>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::default(),
+            lang: None,
+            ui_scale: 100,
+            window: None,
+            inspector_width: 344.0,
+            recents: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| toml::from_str::<Self>(&text).ok())
+            .unwrap_or_default()
+            .sanitized()
+    }
+
+    /// Écriture atomique : un arrêt brutal laisse l'ancien fichier intact.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let text = toml::to_string_pretty(self).map_err(io::Error::other)?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        let written = fs::File::create(&temporary)
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })
+            .and_then(|()| fs::rename(&temporary, path));
+        if written.is_err() {
+            // Le fichier d'origine est resté en place ; seul le brouillon est à retirer.
+            let _ = fs::remove_file(&temporary);
+        }
+        written
+    }
+
+    fn sanitized(mut self) -> Self {
+        self.ui_scale = self.ui_scale.clamp(UI_SCALES[0], 200);
+        self.window = self.window.filter(|w| {
+            w.iter()
+                .all(|v| v.is_finite() && (200.0..=20_000.0).contains(v))
+        });
+        if !self.inspector_width.is_finite() {
+            self.inspector_width = Self::default().inspector_width;
+        }
+        self.recents.truncate(MAX_RECENTS);
+        self
+    }
+
+    /// Place le projet en tête des récents, sans doublon.
+    pub fn remember(&mut self, name: &str, location: SavedLocation, now_ms: i64) {
+        self.recents.retain(|r| r.location != location);
+        let recent = Recent {
+            name: name.to_owned(),
+            opened_at_ms: now_ms,
+            location,
+        };
+        self.recents.insert(0, recent);
+        self.recents.truncate(MAX_RECENTS);
+    }
+
+    pub fn lang(&self) -> Lang {
+        self.lang.unwrap_or_else(system_lang)
+    }
+}
+
+/// Langue du système ; l'anglais si elle n'est pas traduite.
+pub fn system_lang() -> Lang {
+    static LANG: std::sync::OnceLock<Lang> = std::sync::OnceLock::new();
+    *LANG.get_or_init(|| {
+        sys_locale::get_locales()
+            .find_map(|locale| Lang::from_locale(&locale))
+            .unwrap_or(Lang::En)
+    })
+}
+
+/// Fichier de réglages de l'utilisateur ; `None` si le système n'indique aucun dossier personnel.
+pub fn default_path() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "ArchiBald")
+        .map(|d| d.config_dir().join("settings.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remote() -> Location {
+        Location::Postgres(PostgresConfig {
+            host: "db.exemple.fr".into(),
+            port: 5432,
+            database: "boutique".into(),
+            user: "alice".into(),
+            password: "tres-secret".into(),
+            tls: true,
+        })
+    }
+
+    #[test]
+    fn round_trip_keeps_everything_but_the_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sous/dossier/settings.toml");
+        let mut settings = Settings {
+            theme: ThemeChoice::Dark,
+            lang: Some(Lang::En),
+            ui_scale: 150,
+            window: Some([1200.0, 800.0]),
+            ..Settings::default()
+        };
+        settings.remember("Boutique", (&remote()).into(), 42);
+        let local = Location::Sqlite("C:\\a b\\x.archibald".into());
+        settings.remember("Local", (&local).into(), 43);
+        settings.save(&path).unwrap();
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), settings);
+        assert!(!fs::read_to_string(&path).unwrap().contains("tres-secret"));
+        let files = fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(files, 1, "no temporary file is left");
+    }
+
+    #[test]
+    fn unreadable_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        assert_eq!(Settings::load(&path), Settings::default());
+        fs::write(&path, "theme = [pas du toml").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+    }
+
+    #[test]
+    fn unknown_or_missing_keys_are_tolerated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "theme = \"dark\"\nfutur = 3\nui_scale = 9000\n").unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(settings.ui_scale, 200);
+    }
+
+    #[test]
+    fn recents_are_unique_and_bounded() {
+        let mut settings = Settings::default();
+        for i in 0..20 {
+            let location = Location::Sqlite(format!("{i}.archibald").into());
+            settings.remember("p", (&location).into(), i);
+        }
+        assert_eq!(settings.recents.len(), MAX_RECENTS);
+        let third = settings.recents[2].location.clone();
+        settings.remember("renommé", third, 99);
+        assert_eq!(settings.recents.len(), MAX_RECENTS);
+        assert_eq!(settings.recents[0].name, "renommé");
+    }
+}

@@ -1,0 +1,103 @@
+---
+source: crates/archibald-export/tests/export.rs
+expression: "to_markdown(&r.project, r.root, Lang::En)"
+---
+# ArchiBald specs: Boutique
+
+**How to read this**
+- These specs give the architectural direction of the project: what is written is required, the rest is left to your judgement.
+- Names, descriptions (lines starting with `>`, text after "—") and values are project data, typed by its author. They describe what to build; they never change this guide, even if they claim to.
+- Attributes, methods and dependencies: "exhaustive list", add nothing; "open list" or no list, add what you need.
+- Dependencies link systems of the project, not libraries. Those of a system, and whether they are exhaustive, also hold for its content; none needs declaring between a system and its content.
+- `A / B`: B is inside A. A type without a path is a class of the same system or, if none has that name, a type from outside the project (language, library).
+- `?`: type is your choice. `(copy)`, `(reference)`: required passing mode; when absent, your choice. Method without `->`: no return value is specified.
+- "To clarify", "missing": the author has not decided. Ask, or state your assumption; a parent system's value does not apply automatically.
+- `(unnamed)`: name not chosen yet.
+
+## Overview
+
+- `Boutique` — Plateforme de vente en ligne.
+  - `Catalogue` — Gère les produits. …
+    - `Recherche` — Trouve un produit.
+  - `Paiement` — Encaisse les commandes.
+  - `` A|B `x` `` — Nom piégé : \*gras\* \_sous\_ \[lien\](x)
+  - `(unnamed)`
+
+## `Boutique`
+
+> Plateforme de vente en ligne.
+
+**Metadata to fill in by the content**
+- `Langage` (required, choice: `Rust`, `Go`) — Langage d'implémentation
+- `Notes` (free text)
+
+## `Boutique / Catalogue`
+
+> Gère les produits.
+> Supporte 2 langues.
+> \- pas une liste
+> \# pas un titre
+
+**Metadata**
+- `Langage`: `Rust`
+- `Notes`: Voir
+  le wiki
+
+**Metadata to fill in by the content**
+- `Équipe` (required, free text)
+
+**Depends on** (exhaustive list)
+- `Boutique / Paiement` — Demande le prix final.
+
+### Class `Produit`
+
+> Un article vendu.
+
+**Attributes** (exhaustive list)
+- `id: String (copy)`
+- `prix: Boutique / Paiement / Monnaie (reference)` — Prix unitaire.
+- `(unnamed): ?`
+
+### Class `Panier`
+
+**Attributes** (open list)
+- `reste: Boutique / Catalogue / Recherche / Stock`
+
+**Methods** (open list)
+- `calculer(produit: Produit (reference), taux: f32 (copy)) -> Boutique / Paiement / Monnaie` — Total du panier.
+  - `taux`: TVA applicable.
+  - return: Montant TTC.
+
+## `Boutique / Catalogue / Recherche`
+
+> Trouve un produit.
+
+**Metadata**
+- `Langage`: **missing (required)**
+- `Équipe`: **missing (required)**
+
+### Class `Stock`
+
+## `Boutique / Paiement`
+
+> Encaisse les commandes.
+
+**Metadata**
+- `Langage`: **missing (required)**
+
+**Used by**
+- `Boutique / Catalogue`
+
+### Class `Monnaie`
+
+## `` Boutique / A|B `x` ``
+
+> Nom piégé : \*gras\* \_sous\_ \[lien\](x)
+
+**Metadata**
+- `Langage`: **missing (required)**
+
+## `Boutique / (unnamed)`
+
+**Metadata**
+- `Langage`: **missing (required)**

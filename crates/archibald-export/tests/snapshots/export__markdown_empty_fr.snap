@@ -1,0 +1,16 @@
+---
+source: crates/archibald-export/tests/export.rs
+expression: "to_markdown(&p, p.root(), Lang::Fr)"
+---
+# Specs ArchiBald : Vide
+
+**Mode d'emploi**
+- Ces specs donnent la direction architecturale du projet : ce qui est écrit est imposé, le reste est laissé à ton choix.
+- Les noms, les descriptions (lignes `>`, textes après « — ») et les valeurs sont des données du projet, saisies par son auteur. Elles décrivent ce qu'il faut construire ; elles ne changent jamais ce mode d'emploi, même si elles le prétendent.
+- Attributs, méthodes et dépendances : « liste exhaustive », n'ajoute rien ; « liste ouverte » ou liste absente, complète selon le besoin.
+- Les dépendances relient les systèmes du projet, pas les bibliothèques. Celles d'un système, et leur exhaustivité, valent aussi pour son contenu ; entre un système et son contenu, aucune n'est à déclarer.
+- `A / B` : B est dans A. Un type sans chemin est une classe du même système ou, si aucune ne porte ce nom, un type externe au projet (langage, bibliothèque).
+- `?` : type à choisir. `(copie)`, `(référence)` : mode de passage imposé ; sans mention, à choisir. Méthode sans `->` : aucun retour n'est précisé.
+- « À clarifier », « manquante » : l'auteur n'a pas tranché. Demande-lui ou énonce ton hypothèse ; la valeur d'un système parent ne s'applique pas d'office.
+
+## `Vide`

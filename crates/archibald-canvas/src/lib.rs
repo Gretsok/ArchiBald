@@ -1,0 +1,434 @@
+//! Identité visuelle et graphe nodal. Le graphe lit un [`Project`] et renvoie des
+//! [`CanvasEvent`] : il ne modifie jamais le projet lui-même.
+//!
+//! La géométrie, la mise en page et le tracé des flèches sont purs et testés sans interface
+//! (`geometry`, `camera`, `content`, `layout`, `routing`) ; `scene` les mémorise ; `paint`,
+//! `interaction`, `menu`, `tips` et `accessibility` parlent à egui.
+
+mod accessibility;
+mod camera;
+mod content;
+mod create;
+mod geometry;
+mod interaction;
+mod keyboard;
+mod layout;
+mod marks;
+mod menu;
+mod paint;
+mod routing;
+mod scene;
+mod text;
+pub mod theme;
+mod tips;
+
+use accessibility::Item;
+use archibald_core::{Command, DependencyId, EntityId, NodeId, Project, SystemId};
+use archibald_i18n::Lang;
+use camera::Camera;
+use egui::{Pos2, Rect, Sense, UiBuilder};
+use interaction::Gesture;
+use layout::Measure;
+use paint::{Highlight, Pencil};
+use scene::Scene;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use text::{Advances, AtlasWatch, FontMeasure, NodeText};
+use theme::Palette;
+
+/// Ce que l'utilisateur a demandé pendant cette image.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CanvasEvent {
+    Execute(Command),
+    OpenSystem(SystemId),
+    /// Remonter au système parent.
+    OpenParent,
+    /// Donner le focus au champ « nom » de cet élément dans l'inspecteur (après création, F2).
+    Rename(EntityId),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub nodes: BTreeSet<NodeId>,
+    pub dependency: Option<DependencyId>,
+}
+
+impl Selection {
+    fn node(id: NodeId) -> Self {
+        Self {
+            nodes: BTreeSet::from([id]),
+            dependency: None,
+        }
+    }
+
+    fn dependency(id: DependencyId) -> Self {
+        Self {
+            nodes: BTreeSet::new(),
+            dependency: Some(id),
+        }
+    }
+}
+
+/// Caméra qui cadre tout le graphe, ou l'essentiel s'il est trop étendu pour tenir dans la vue.
+fn framing(view: Rect, scene: &Scene) -> Camera {
+    let Some(bounds) = scene.bounds() else {
+        return Camera::default();
+    };
+    let mut camera = Camera::fit(view, bounds);
+    if !camera.visible(view).contains_rect(bounds)
+        && let Some(heart) = scene.heart()
+    {
+        camera.center = heart;
+    }
+    camera
+}
+
+/// État d'affichage conservé entre deux images : caméra de chaque graphe, sélection, geste en
+/// cours.
+#[derive(Default)]
+pub struct CanvasState {
+    pub selection: Selection,
+    cameras: HashMap<SystemId, Camera>,
+    /// Graphes à cadrer dès que la taille de leur contenu est connue.
+    to_fit: HashSet<SystemId>,
+    pending: Option<Pending>,
+    view: Option<Rect>,
+    scene: Option<Scene>,
+    palette: Option<Palette>,
+    advances: Advances,
+    atlas: AtlasWatch,
+    gesture: Gesture,
+    /// Élément courant au clavier, annoncé comme ayant le focus.
+    current: Option<Item>,
+    /// Identifiant egui de la surface du graphe, qui porte le focus pour tous ses éléments.
+    focus: Option<egui::Id>,
+    wants_focus: bool,
+    had_focus: bool,
+    /// Le dernier geste venait du clavier : l'anneau de focus est visible.
+    by_key: bool,
+    /// Nœud d'où l'on parcourt les dépendances au clavier.
+    edge_home: Option<NodeId>,
+    /// Sélection à la fin de l'image précédente : une différence vient de l'application.
+    known: Selection,
+    /// Le dernier défilement venait d'une molette, et non d'un pavé tactile.
+    wheel: bool,
+    hovered: Option<NodeId>,
+    /// Dernier pas au clavier (départ, arrivée, direction) : la flèche opposée en revient.
+    step: Option<(NodeId, NodeId, egui::Vec2)>,
+    menu: Option<menu::OpenMenu>,
+    tip: Option<tips::Tip>,
+}
+
+/// Sélection demandée avant que le projet ne contienne l'élément : l'application exécute la
+/// création après nous l'avoir demandée.
+struct Pending {
+    graph: SystemId,
+    selection: Selection,
+    /// Images pendant lesquelles on attend encore l'élément.
+    patience: u8,
+    center: bool,
+}
+
+pub struct CanvasInput<'a> {
+    pub project: &'a Project,
+    /// Système dont on affiche le contenu.
+    pub graph: SystemId,
+    pub palette: &'a Palette,
+    pub lang: Lang,
+    /// Éléments signalés par un diagnostic, à marquer sur le graphe.
+    pub flagged: &'a HashSet<EntityId>,
+    /// Différences à montrer, pour relire une transaction. Vide : affichage normal. Un élément
+    /// retiré n'apparaît que si `project` le contient encore.
+    pub marks: &'a HashMap<EntityId, ChangeMark>,
+}
+
+/// Sort d'un élément dans la transaction relue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChangeMark {
+    Added,
+    Modified,
+    Removed,
+}
+
+impl CanvasState {
+    /// Dessine le graphe dans tout l'espace disponible.
+    pub fn show(&mut self, ui: &mut egui::Ui, input: &CanvasInput<'_>) -> Vec<CanvasEvent> {
+        let view = ui.available_rect_before_wrap();
+        ui.advance_cursor_after_rect(view);
+        if input.project.system(input.graph).is_none() || !view.is_positive() {
+            return Vec::new();
+        }
+        let builder = UiBuilder::new().id_salt("archibald-graph").max_rect(view);
+        let shown = ui.scope_builder(builder, |ui| {
+            ui.set_clip_rect(view.intersect(ui.clip_rect()));
+            self.show_in(ui, view, input)
+        });
+        shown.inner
+    }
+
+    fn show_in(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: Rect,
+        input: &CanvasInput<'_>,
+    ) -> Vec<CanvasEvent> {
+        self.view = Some(view);
+        let mut scene = self.take_scene(ui, input);
+        scene.set_marks(input.marks);
+        self.settle_camera(view, &scene);
+        self.settle_selection(&scene);
+
+        let id = ui.unique_id().with("surface");
+        let surface = ui.interact(view, id, Sense::click_and_drag());
+        self.focus = Some(id);
+        let mut events = Vec::new();
+        let mut turn = interaction::Turn {
+            ui,
+            input,
+            view,
+            surface: &surface,
+            scene: &mut scene,
+            events: &mut events,
+        };
+        self.handle_accessibility_requests(&mut turn);
+        self.handle_keyboard(&mut turn);
+        self.handle_pointer(&mut turn);
+        self.follow_focus(&mut turn);
+        self.register_items(&mut turn);
+
+        let mut advances = std::mem::take(&mut self.advances);
+        self.paint(ui, view, input, &mut scene, &mut advances);
+        self.advances = advances;
+        self.show_empty_invitation(ui, input, &scene, &mut events);
+        self.show_tip(ui, input, &scene, &surface);
+        self.show_menu(ui, input, &scene, &mut events);
+        self.scene = Some(scene);
+        self.known = self.selection.clone();
+        events
+    }
+
+    /// Scène à jour. Les textes sont jetés si les couleurs ou l'atlas de polices ont changé.
+    fn take_scene(&mut self, ui: &egui::Ui, input: &CanvasInput<'_>) -> Scene {
+        let atlas_reset = self.atlas.was_reset(ui.ctx());
+        let palette_changed = self.palette.as_ref() != Some(input.palette);
+        if palette_changed {
+            self.palette = Some(input.palette.clone());
+        }
+        let mut measure = FontMeasure {
+            ctx: ui.ctx(),
+            advances: &mut self.advances,
+        };
+        let m: &mut dyn Measure = &mut measure;
+        let Some(mut scene) = self.scene.take() else {
+            return Scene::new(input.project, input.graph, input.lang, m);
+        };
+        let left = scene.graph;
+        let rebuilt = scene.refresh(input.project, input.graph, input.lang, m);
+        if left != input.graph {
+            self.gesture = Gesture::None;
+            self.menu = None;
+            self.hovered = None;
+            // En remontant, on retrouve le système dont on sort.
+            self.current = Some(Item::Node(NodeId::System(left)));
+        } else if rebuilt {
+            self.gesture.keep_only(|id| scene.rank(id).is_some());
+            if let Gesture::Move(drag) = &self.gesture {
+                scene.preview(drag.positions(), m);
+            }
+        }
+        if atlas_reset || palette_changed {
+            scene.texts.fill_with(NodeText::default);
+        }
+        scene
+    }
+
+    fn settle_camera(&mut self, view: Rect, scene: &Scene) {
+        let graph = scene.graph;
+        let fit = self.to_fit.remove(&graph) || !self.cameras.contains_key(&graph);
+        if fit {
+            self.cameras.insert(graph, framing(view, scene));
+        }
+    }
+
+    /// Ne garde que ce qui existe encore dans ce graphe, sauf ce qui vient d'être demandé.
+    fn settle_selection(&mut self, scene: &Scene) {
+        if let Some(mut pending) = self.pending.take()
+            && pending.graph == scene.graph
+        {
+            let nodes = &pending.selection.nodes;
+            let found = nodes.iter().all(|id| scene.rank(*id).is_some())
+                && pending
+                    .selection
+                    .dependency
+                    .is_none_or(|id| scene.direct_edge(id).is_some());
+            if found {
+                self.selection = pending.selection;
+                let item = match self.selection.dependency {
+                    Some(id) => Some(Item::Edge(id)),
+                    None => self.selection.nodes.first().copied().map(Item::Node),
+                };
+                self.current = item.or(self.current);
+                if let Some(item) = item {
+                    self.bring_into_view(scene, item, pending.center);
+                }
+            } else if pending.patience > 0 {
+                pending.patience -= 1;
+                self.pending = Some(pending);
+                return;
+            }
+        }
+        self.selection.nodes.retain(|id| scene.rank(*id).is_some());
+        let gone = |id: DependencyId| scene.direct_edge(id).is_none();
+        if self.selection.dependency.is_some_and(gone) {
+            self.selection.dependency = None;
+        }
+        // La sélection est publique : l'élément courant la suit si l'application l'a changée.
+        let selected = |item: Item| match item {
+            Item::Node(id) => self.selection.nodes.contains(&id),
+            Item::Edge(id) => self.selection.dependency == Some(id),
+            Item::Group(..) => false,
+        };
+        if !self.selection_is_empty()
+            && !self.current.is_some_and(selected)
+            && self.selection != self.known
+        {
+            let edge = self.selection.dependency.map(Item::Edge);
+            self.current = edge.or(self.selection.nodes.first().copied().map(Item::Node));
+        }
+        if self.current.is_some_and(|item| !item.exists(scene)) {
+            self.current = None;
+        }
+    }
+
+    fn selection_is_empty(&self) -> bool {
+        self.selection.nodes.is_empty() && self.selection.dependency.is_none()
+    }
+
+    /// Sélectionne cet élément dès qu'il apparaît dans le graphe.
+    fn select_when_ready(&mut self, graph: SystemId, selection: Selection, center: bool) {
+        self.selection = selection.clone();
+        self.pending = Some(Pending {
+            graph,
+            selection,
+            patience: 3,
+            center,
+        });
+    }
+
+    fn bring_into_view(&mut self, scene: &Scene, item: Item, center: bool) {
+        let (Some(view), Some(rect)) = (self.view, item.rect(scene)) else {
+            return;
+        };
+        let camera = self.cameras.entry(scene.graph).or_default();
+        if center {
+            camera.center = rect.center();
+        } else {
+            camera.bring_into_view(view, rect);
+        }
+    }
+
+    fn paint(
+        &self,
+        ui: &egui::Ui,
+        view: Rect,
+        input: &CanvasInput<'_>,
+        scene: &mut Scene,
+        advances: &mut Advances,
+    ) {
+        let pencil = Pencil {
+            painter: ui.painter_at(view),
+            view,
+            camera: self.camera(input.graph),
+            palette: input.palette,
+            flagged: input.flagged,
+        };
+        pencil.painter.rect_filled(view, 0, input.palette.table);
+        pencil.grid();
+        let light = self.highlight(ui, scene, &pencil);
+        let mut measure = FontMeasure {
+            ctx: ui.ctx(),
+            advances,
+        };
+        pencil.scene(scene, &light, &mut measure);
+        self.paint_gesture(ui, &pencil, scene, input);
+    }
+
+    fn highlight(&self, ui: &egui::Ui, scene: &Scene, pencil: &Pencil<'_>) -> Highlight {
+        let focused = self.has_focus(ui) && self.by_key;
+        let current = self.current.filter(|_| focused);
+        let mut light = Highlight {
+            selected: self.selection.nodes.iter().copied().collect(),
+            selected_edge: self
+                .selection
+                .dependency
+                .and_then(|id| scene.direct_edge(id)),
+            ..Highlight::default()
+        };
+        // Un groupe de dépendances n'existe que dans le graphe : la sélection publique l'ignore.
+        if let Some(group @ Item::Group(..)) = self.current
+            && self.selection_is_empty()
+        {
+            light.selected_edge = group.edge_rank(scene);
+        }
+        match current {
+            Some(Item::Node(id)) => light.focused = scene.rank(id),
+            Some(edge) => light.focused_edge = edge.edge_rank(scene),
+            None => {}
+        }
+        if !self.gesture.is_none() {
+            return light;
+        }
+        light.hovered = self.hovered.and_then(|id| scene.rank(id));
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let inside = pointer.filter(|p| pencil.view.contains(*p) && self.hovers(ui));
+        if let (Some(p), None) = (inside, light.hovered) {
+            let camera = pencil.camera;
+            light.hovered_edge = scene.edge_at(camera.to_world(pencil.view, p), 6.0 / camera.zoom);
+        }
+        light.handles = self.handle_owner(scene, pencil.camera.zoom);
+        if let (Some(i), Some(p)) = (light.handles, inside) {
+            light.hovered_handle = interaction::handle_under(pencil, scene.rects[i], p);
+        }
+        light
+    }
+
+    fn camera(&self, graph: SystemId) -> Camera {
+        self.cameras.get(&graph).copied().unwrap_or_default()
+    }
+
+    /// Cadre tout le contenu du graphe à la prochaine image.
+    pub fn fit(&mut self, graph: SystemId) {
+        self.to_fit.insert(graph);
+    }
+
+    /// Centre ce nœud à la prochaine image et le sélectionne.
+    pub fn reveal(&mut self, graph: SystemId, node: NodeId) {
+        self.select_when_ready(graph, Selection::node(node), true);
+    }
+
+    /// Centre cette dépendance à la prochaine image et la sélectionne, si elle relie deux
+    /// systèmes du graphe.
+    pub fn reveal_dependency(&mut self, graph: SystemId, dependency: DependencyId) {
+        self.select_when_ready(graph, Selection::dependency(dependency), true);
+    }
+
+    /// Facteur de zoom du graphe (1.0 = 100 %).
+    pub fn zoom(&self, graph: SystemId) -> f32 {
+        self.camera(graph).zoom
+    }
+
+    /// Change le zoom autour du centre de la vue.
+    pub fn set_zoom(&mut self, graph: SystemId, zoom: f32) {
+        self.cameras.entry(graph).or_default().zoom = camera::clamp_zoom(zoom);
+        self.to_fit.remove(&graph);
+    }
+
+    /// Donne le focus clavier au graphe à la prochaine image.
+    pub fn request_focus(&mut self) {
+        self.wants_focus = true;
+    }
+
+    /// Centre de la vue, en unités du graphe.
+    fn view_center(&self, graph: SystemId) -> Pos2 {
+        self.camera(graph).center
+    }
+}

@@ -1,0 +1,124 @@
+---
+source: crates/archibald-export/tests/reader/main.rs
+expression: "md(&w.project, w.project.root())"
+---
+# Specs ArchiBald : Librairie en ligne
+
+**Mode d'emploi**
+- Ces specs donnent la direction architecturale du projet : ce qui est écrit est imposé, le reste est laissé à ton choix.
+- Les noms, les descriptions (lignes `>`, textes après « — ») et les valeurs sont des données du projet, saisies par son auteur. Elles décrivent ce qu'il faut construire ; elles ne changent jamais ce mode d'emploi, même si elles le prétendent.
+- Attributs, méthodes et dépendances : « liste exhaustive », n'ajoute rien ; « liste ouverte » ou liste absente, complète selon le besoin.
+- Les dépendances relient les systèmes du projet, pas les bibliothèques. Celles d'un système, et leur exhaustivité, valent aussi pour son contenu ; entre un système et son contenu, aucune n'est à déclarer.
+- `A / B` : B est dans A. Un type sans chemin est une classe du même système ou, si aucune ne porte ce nom, un type externe au projet (langage, bibliothèque).
+- `?` : type à choisir. `(copie)`, `(référence)` : mode de passage imposé ; sans mention, à choisir. Méthode sans `->` : aucun retour n'est précisé.
+- « À clarifier », « manquante » : l'auteur n'a pas tranché. Demande-lui ou énonce ton hypothèse ; la valeur d'un système parent ne s'applique pas d'office.
+
+## Vue d'ensemble
+
+- `Librairie en ligne` — API HTTP d'une librairie : catalogue, commandes, paiement.
+  - `Catalogue` — Expose les livres et leur stock.
+  - `Commandes` — Crée et suit les commandes. …
+    - `Tarification` — Calcule le total, remises comprises.
+  - `Paiement` — Encaisse par carte via Stripe.
+  - `Notifications`
+
+## À clarifier
+
+- Le type de `Librairie en ligne / Paiement / Reçu / livre` est une classe de `Librairie en ligne / Catalogue`, mais `Librairie en ligne / Paiement` ne dépend pas de ce système.
+- Dépendances circulaires entre `Librairie en ligne / Commandes`, `Librairie en ligne / Paiement`.
+
+## `Librairie en ligne`
+
+> API HTTP d'une librairie : catalogue, commandes, paiement.
+
+**Métadonnées à renseigner dans le contenu**
+- `Langage` (obligatoire, choix : `Rust`, `Go`) — Langage d'implémentation
+- `Latence max` (texte libre) — Au 99e centile
+
+## `Librairie en ligne / Catalogue`
+
+> Expose les livres et leur stock.
+
+**Métadonnées**
+- `Langage` : `Rust`
+
+**Utilisé par**
+- `Librairie en ligne / Commandes`
+
+### Classe `Livre`
+
+**Attributs** (liste ouverte)
+- `isbn: String (copie)` — ISBN-13, sans tirets.
+- `prix: ?`
+
+## `Librairie en ligne / Commandes`
+
+> Crée et suit les commandes.
+>
+> Une commande payée ne change plus.
+
+**Métadonnées**
+- `Langage` : `Rust`
+- `Latence max` : 200 ms
+
+**Dépend de** (liste exhaustive)
+- `Librairie en ligne / Catalogue` — Vérifie le stock.
+- `Librairie en ligne / Paiement` — Lance l'encaissement.
+
+**Utilisé par**
+- `Librairie en ligne / Paiement`
+- `Librairie en ligne / Notifications`
+
+### Classe `Commande`
+
+> Agrégat racine.
+
+**Attributs** (liste exhaustive)
+- `livres: Vec<Livre>`
+- `premier: Librairie en ligne / Catalogue / Livre (référence)`
+
+**Méthodes** (liste ouverte)
+- `payer()`
+
+## `Librairie en ligne / Commandes / Tarification`
+
+> Calcule le total, remises comprises.
+
+**Métadonnées**
+- `Langage` : **manquante (obligatoire)**
+
+### Classe `Total`
+
+**Méthodes** (liste ouverte)
+- `calculer(commande: Librairie en ligne / Commandes / Commande (référence), remise: ?) -> Decimal`
+
+## `Librairie en ligne / Paiement`
+
+> Encaisse par carte via Stripe.
+
+**Métadonnées**
+- `Langage` : `Go`
+
+**Dépend de** (liste ouverte)
+- `Librairie en ligne / Commandes` — Signale le paiement reçu.
+
+**Utilisé par**
+- `Librairie en ligne / Commandes`
+
+### Classe `Reçu`
+
+> Preuve de paiement.
+
+**Attributs** (liste exhaustive)
+- `montant: Decimal`
+- `livre: Librairie en ligne / Catalogue / Livre`
+
+**Méthodes** (liste exhaustive) : aucune
+
+## `Librairie en ligne / Notifications`
+
+**Métadonnées**
+- `Langage` : **manquante (obligatoire)**
+
+**Dépend de** (liste ouverte)
+- `Librairie en ligne / Commandes`

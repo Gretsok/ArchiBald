@@ -1,0 +1,336 @@
+//! Parcours complets, comme un utilisateur : clavier, souris et noms accessibles.
+
+mod common;
+
+use archibald_core::{
+    Command, Entity, EntityId, MetadataContent, NodeId, Passing, Project, System, TypeRef,
+    Workspace,
+};
+use archibald_store::{Location, Store};
+use common::{App, Options};
+use egui::{Key, Modifiers, accesskit::Role};
+use egui_kittest::kittest::Queryable;
+use std::sync::atomic::Ordering;
+
+const CTRL: Modifiers = Modifiers::COMMAND;
+
+fn system<'a>(project: &'a Project, name: &str) -> &'a System {
+    project.systems().find(|s| s.name == name).unwrap()
+}
+
+/// Écrit dans le fichier ouvert comme le ferait un autre programme.
+fn edit_elsewhere(app: &App, edit: impl FnOnce(&mut Workspace)) {
+    let location = Location::Sqlite(app.dir.path().join("Boutique.archibald"));
+    let (mut store, snapshot) = Store::open(&location).unwrap();
+    let mut workspace = Workspace::new(snapshot.project.clone());
+    edit(&mut workspace);
+    let mut changes = Vec::new();
+    for after in workspace.project().entities() {
+        let before = snapshot.project.get(after.id());
+        if before.as_ref() != Some(&after) {
+            changes.push(archibald_core::Change {
+                before,
+                after: Some(after),
+            });
+        }
+    }
+    for before in snapshot.project.entities() {
+        if workspace.project().get(before.id()).is_none() {
+            changes.push(archibald_core::Change {
+                before: Some(before),
+                after: None,
+            });
+        }
+    }
+    store.commit(&archibald_core::ChangeSet(changes)).unwrap();
+}
+
+#[test]
+fn create_a_project_then_a_system() {
+    let mut app = App::home(Options::default());
+    app.click("Nouveau projet");
+    app.field("Nom du projet").type_text("Atelier");
+    app.settle();
+    let path = app.dir.path().join("Atelier.archibald");
+    *app.files.0.lock().unwrap() = Some(path.clone());
+    app.click("Parcourir…");
+    app.button("Créer le projet").click();
+    app.until("project created", |a| a.harness.state().editor().is_some());
+    app.settle();
+    assert!(path.is_file());
+
+    app.shortcut(CTRL, Key::N);
+    // Le nom du nouveau système est prêt à être tapé.
+    app.harness
+        .get_by(|n| n.is_focused())
+        .type_text("Facturation");
+    app.key(Key::Enter);
+    let stored = app.stored("Atelier.archibald");
+    assert_eq!(stored.name(), "Atelier");
+    assert!(system(&stored, "Facturation").parent == Some(stored.root()));
+
+    let settings = app.harness.state().settings();
+    assert_eq!(settings.recents[0].name, "Atelier");
+}
+
+#[test]
+fn renaming_is_one_undo_step_and_escape_restores() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Paiement");
+    app.fill("Nom", "Encaissement");
+    app.key(Key::Enter);
+    assert_eq!(
+        app.stored("Boutique.archibald")
+            .systems()
+            .filter(|s| s.name == "Encaissement")
+            .count(),
+        1
+    );
+
+    app.fill("Nom", "Zut");
+    app.key(Key::Escape);
+    system(app.project(), "Encaissement");
+
+    app.click("Annuler (Ctrl+Z)");
+    system(app.project(), "Paiement");
+    app.click("Rétablir (Ctrl+Y)");
+    system(app.project(), "Encaissement");
+}
+
+#[test]
+fn text_being_typed_follows_its_element() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Paiement");
+    app.fill("Nom", "Caisse");
+    // Aller ailleurs sans valider.
+    app.go_to("Clients");
+    system(app.project(), "Caisse");
+    system(app.project(), "Clients");
+    assert_eq!(app.field("Nom").value().as_deref(), Some("Clients"));
+}
+
+#[test]
+fn attributes_are_added_from_the_keyboard() {
+    let mut app = App::shop(Options::default());
+    app.go_to("LigneCommande");
+    let add = |app: &mut App, text: &str| {
+        app.field("nom: Type").focus();
+        app.harness.run();
+        app.field("nom: Type").type_text(text);
+        app.key(Key::Enter);
+    };
+    add(&mut app, "remise: Decimal");
+    // Le champ garde le focus : on enchaîne.
+    assert!(app.field("nom: Type").is_focused());
+    add(&mut app, "fiche: Client");
+    let project = app.stored("Boutique.archibald");
+    let class = project
+        .classes()
+        .find(|c| c.name == "LigneCommande")
+        .unwrap();
+    let attributes = project.attributes_of(class.id);
+    let names: Vec<_> = attributes.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["produit", "quantite", "remise", "fiche"]);
+    assert_eq!(attributes[2].spec.ty, TypeRef::External("Decimal".into()));
+    assert!(matches!(attributes[3].spec.ty, TypeRef::Class(_)));
+    assert_eq!(attributes[3].spec.passing, Passing::Unspecified);
+}
+
+#[test]
+fn an_automatic_dependency_is_announced() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Client");
+    app.field("nom: Type").focus();
+    app.harness.run();
+    app.field("nom: Type").type_text("favori: Produit");
+    app.key(Key::Enter);
+    assert!(app.has("Dépendance ajoutée"), "Clients now uses Catalogue");
+}
+
+#[test]
+fn metadata_is_chosen_from_the_list() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Paiement");
+    app.harness
+        .get_by_role_and_label(Role::ComboBox, "Criticité")
+        .click();
+    app.settle();
+    app.click("Importante");
+    let project = app.stored("Boutique.archibald");
+    let payment = system(&project, "Paiement").id;
+    let field = project
+        .metadata_fields()
+        .find(|f| f.name == "Criticité")
+        .unwrap();
+    let value = project.metadata_value(payment, field.id).unwrap();
+    assert!(matches!(value.content, MetadataContent::Option(_)));
+}
+
+#[test]
+fn search_opens_the_right_graph() {
+    let mut app = App::shop(Options::default());
+    app.go_to("stock");
+    let editor = app.harness.state().editor().unwrap();
+    assert_eq!(editor.graph, system(app.project(), "Catalogue").id);
+    let stock = system(app.project(), "Stock").id;
+    assert!(
+        editor
+            .canvas
+            .selection
+            .nodes
+            .contains(&NodeId::System(stock))
+    );
+}
+
+#[test]
+fn export_is_saved_to_the_chosen_file() {
+    let mut app = App::shop(Options::default());
+    let path = app.dir.path().join("specs.md");
+    *app.files.0.lock().unwrap() = Some(path.clone());
+    app.shortcut(CTRL, Key::E);
+    app.click("Enregistrer…");
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains("Boutique en ligne") && text.contains("LigneCommande"));
+    app.key(Key::Escape);
+    assert!(!app.harness.state().editor().unwrap().has_dialog());
+}
+
+#[test]
+fn a_failed_write_is_shown_and_retried() {
+    let mut app = App::shop(Options::default());
+    app.broken.store(true, Ordering::SeqCst);
+    app.go_to("Paiement");
+    app.fill("Nom", "Caisse");
+    app.key(Key::Enter);
+    assert!(app.has("changement n'est pas enregistré"));
+    system(&app.stored("Boutique.archibald"), "Paiement");
+
+    // Fermer prévient au lieu de perdre le travail.
+    app.click("Plus d'actions");
+    app.click("Fermer le projet");
+    app.click("Rester et réessayer");
+    app.until("still failing", |a| a.has("pas enregistré"));
+
+    app.broken.store(false, Ordering::SeqCst);
+    app.click("Réessayer");
+    app.until("written", |a| !a.has("pas enregistré"));
+    system(&app.stored("Boutique.archibald"), "Caisse");
+}
+
+#[test]
+fn changes_made_elsewhere_appear_without_losing_the_place() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Commande");
+    let graph = app.harness.state().editor().unwrap().graph;
+    edit_elsewhere(&app, |w| {
+        let mut payment = system(w.project(), "Paiement").clone();
+        payment.name = "Caisse".into();
+        w.execute(Command::Update(payment.into())).unwrap();
+    });
+    app.until("reloaded", |a| {
+        a.project().systems().any(|s| s.name == "Caisse")
+    });
+    app.settle();
+    assert!(app.has("Projet mis à jour hors de cette fenêtre"));
+    let editor = app.harness.state().editor().unwrap();
+    assert_eq!(editor.graph, graph);
+    assert_eq!(editor.canvas.selection.nodes.len(), 1);
+
+    // Le système ouvert disparaît : on remonte.
+    edit_elsewhere(&app, |w| {
+        w.execute(Command::Delete(vec![EntityId::System(graph)]))
+            .unwrap();
+    });
+    app.until("went up", |a| {
+        let editor = a.harness.state().editor().unwrap();
+        editor.graph == a.project().root()
+    });
+}
+
+#[test]
+fn a_reload_waits_for_the_text_being_typed() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Paiement");
+    app.fill("Nom", "Caisse");
+    edit_elsewhere(&app, |w| {
+        let mut clients = system(w.project(), "Clients").clone();
+        clients.name = "Comptes".into();
+        w.execute(Command::Update(Entity::System(clients))).unwrap();
+    });
+    for _ in 0..40 {
+        app.harness.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(app.field("Nom").value().as_deref(), Some("Caisse"));
+    app.key(Key::Enter);
+    app.until("both changes are there", |a| {
+        let names: Vec<_> = a.project().systems().map(|s| s.name.as_str()).collect();
+        names.contains(&"Caisse") && names.contains(&"Comptes")
+    });
+}
+
+#[test]
+fn closing_a_dialog_gives_the_focus_back() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Paiement");
+    app.field("Nom").focus();
+    app.harness.run();
+    app.key(Key::F1);
+    assert!(!app.field("Nom").is_focused());
+    app.key(Key::Escape);
+    assert!(app.field("Nom").is_focused());
+}
+
+/// Un lecteur d'écran actionne une case sans déplacer le focus : la saisie en cours est encore là.
+#[test]
+fn a_checkbox_does_not_undo_the_text_being_typed() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Paiement");
+    app.fill("Nom", "Caisse");
+    let strict = app
+        .harness
+        .get_by_role_and_label(Role::CheckBox, "Strictes");
+    strict.click_accesskit();
+    app.settle();
+    app.key(Key::Enter);
+    let stored = app.stored("Boutique.archibald");
+    assert!(system(&stored, "Caisse").strict_dependencies);
+}
+
+/// Au clavier seul, valider un nom ou choisir un résultat ramène dans le graphe : sans cela, il
+/// faudrait retraverser toute la barre d'outils.
+#[test]
+fn the_keyboard_comes_back_to_the_graph() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Catalogue");
+    app.key(Key::ArrowRight);
+    let name = |app: &App| app.field("Nom").value();
+    assert_eq!(name(&app).as_deref(), Some("Commandes"));
+
+    app.key(Key::F2);
+    app.field("Nom").type_text("Achats");
+    app.key(Key::Enter);
+    app.key(Key::ArrowLeft);
+    assert_eq!(name(&app).as_deref(), Some("Catalogue"));
+    assert!(app.project().systems().any(|s| s.name == "Achats"));
+
+    // Les autres touches ne déplacent pas le focus : Tab continue dans l'inspecteur.
+    app.key(Key::F2);
+    app.key(Key::Tab);
+    assert!(app.field("Responsabilité").is_focused());
+}
+
+#[test]
+fn a_project_reopened_at_once_has_the_last_text_typed() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Paiement");
+    app.fill("Nom", "Caisse");
+    app.click("Plus d'actions");
+    app.button("Fermer le projet").click();
+    app.until("closed", |a| a.harness.state().editor().is_none());
+    // L'accueil n'est dessiné qu'à l'image suivante.
+    app.harness.step();
+    app.click_containing("Boutique");
+    app.until("open again", |a| a.harness.state().editor().is_some());
+    assert!(app.project().systems().any(|s| s.name == "Caisse"));
+}

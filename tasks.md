@@ -1,0 +1,55 @@
+# Suivi d'ArchiBald
+
+Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
+
+## 0 · Socle
+- [x] Workspace, profils, lints
+- [x] Modèle de données, requêtes, contrats entre crates
+- [x] i18n : mécanisme et test de parité des langues
+- [x] Thème clair / foncé, contrastes AA testés
+
+## 1 · Modules (en parallèle, un agent par ligne)
+- [x] **A** `core` : commandes, annulation, dépendances automatiques, diagnostics
+- [x] **B** `store` : SQLite, PostgreSQL, migrations, révision
+- [x] **C** `export` + `cli` : Markdown, JSON, ligne de commande
+- [x] **D** `canvas` : graphe nodal, clavier, accessibilité, performance
+- [x] **E** `app` : écrans, inspecteur, recherche, réglages, fil de persistance
+- [x] **F** CI GitHub Actions, README
+- [x] **G** `mcp` : serveur MCP pour qu'une IA lise et modifie le projet
+
+## 1 bis · Transactions façon Git
+- [x] **H** `core` : fusion à trois voies, effet net d'une suite de changements
+- [x] **I** `store` : historique signé, transactions isolées, application atomique
+- [x] **J** `mcp` : l'IA travaille dans sa propre transaction
+- [x] **K** `cli` : lister, montrer, appliquer, abandonner, historique
+- [x] **L** `app` : revue d'une transaction, conflits, historique, annulation d'un commit
+
+## 1 ter · Revue de sécurité (17 décembre)
+- [x] Commande « Connecter une IA » : plus d’exécution par le nom du fichier (`app`)
+- [x] Projets piégés : cycles, profondeur, positions infinies, schéma SQLite hostile (`core`, `store`)
+- [x] Textes du projet présentés à l’IA comme des données, part de l’IA toujours visible (`mcp`, `app`, `cli`)
+- [x] Lecture seule réelle, TLS exigé par défaut (`store`)
+- [x] Publication : actions épinglées, droits séparés, sommes SHA-256, contrôle des dépendances en CI
+
+## 2 · Intégration
+- [x] Tous les tests (508), clippy et fmt passent sur l'ensemble
+- [ ] Parcours complet vérifié à l'écran (clair, foncé, français, anglais)
+- [~] Une IA travaille sur un projet ouvert : transaction, application, annulation, conflit vérifiés avec les vrais binaires ; reste à le voir à l'écran
+- [x] Store PostgreSQL exécuté contre un vrai serveur (PostgreSQL 17) : suite complète, CLI et serveur MCP de bout en bout, messages d’erreur du serveur lisibles
+- [x] Performance mesurée : 1 000 nœuds visibles, 3 ms par image, 15 ms en glissant un nœud vu de loin (à améliorer : cache par groupe de flèches)
+- [x] Relecture critique de core, store, export, cli, mcp et corrections
+- [x] Relecture critique de canvas et corrections
+- [x] Relecture critique de app et corrections
+- [ ] Plus tard : texte des dépendances sur deux lignes quand il est coupé ; calculs d'ouverture (export, relecture, historique) hors du fil d'interface sur les très grands projets (0,2 s)
+
+## Décisions
+| Sujet | Choix | Raison |
+|---|---|---|
+| Interface | egui / eframe (wgpu) | Natif, rapide, AccessKit intégré, testable sans fenêtre |
+| Base distante | PostgreSQL | La plus courante ; la couche SQL permet d'en ajouter d'autres |
+| Métadonnées | Héritées par tous les descendants, cumulées | « La liste est définie par les systèmes parents » |
+| « Type de référence » | Copie / Référence / Non spécifié | « copie, valeur » lu comme « copie ou référence » |
+| Dépendance liée à un type | Créée automatiquement | « le système doit avoir la dépendance » |
+| Accès des IA | Serveur MCP local (stdio), mêmes commandes que l'interface | Standard compris par Claude et d'autres ; mêmes règles, même synchronisation |
+| Transactions | L'IA écrit dans la sienne, l'utilisateur relit et applique | Rien n'entre dans le projet sans accord ; `--allow-apply` pour déléguer |
+| Conflits entre postes | Dernier écrit gagne, par champ | Pas d'édition simultanée du même champ attendue |

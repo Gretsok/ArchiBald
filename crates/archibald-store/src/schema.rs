@@ -1,0 +1,309 @@
+//! Schéma et migrations versionnées. Le même DDL sert aux deux moteurs : `TEXT`, `BIGINT` et
+//! `DOUBLE PRECISION` ont la même signification (affinités) dans SQLite et PostgreSQL ; les
+//! booléens sont des `BIGINT` 0/1.
+
+use crate::StoreError;
+use crate::sql::{Conn, Dialect, Result, Value};
+use rusqlite::ErrorCode;
+
+/// Migrations dans l'ordre : l'indice + 1 est le numéro de version. Chaque script doit laisser
+/// `schema_version.version` égal à son numéro (le premier crée la table et la ligne).
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2];
+
+pub(crate) const CURRENT_VERSION: i64 = MIGRATIONS.len() as i64;
+
+/// Première version qui a un historique et des transactions.
+pub(crate) const WITH_LOG: i64 = 2;
+
+const V1: &str = "
+CREATE TABLE schema_version (
+    id BIGINT NOT NULL PRIMARY KEY CHECK (id = 1),
+    version BIGINT NOT NULL
+);
+INSERT INTO schema_version (id, version) VALUES (1, 1);
+
+CREATE TABLE sync_state (
+    id BIGINT NOT NULL PRIMARY KEY CHECK (id = 1),
+    revision BIGINT NOT NULL CHECK (revision >= 0),
+    updated_at_ms BIGINT NOT NULL
+);
+
+CREATE TABLE systems (
+    id TEXT NOT NULL PRIMARY KEY,
+    parent_id TEXT REFERENCES systems (id) ON DELETE CASCADE,
+    is_root BIGINT NOT NULL CHECK (is_root IN (0, 1)),
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    strict_dependencies BIGINT NOT NULL CHECK (strict_dependencies IN (0, 1)),
+    pos_x DOUBLE PRECISION NOT NULL,
+    pos_y DOUBLE PRECISION NOT NULL,
+    CHECK ((parent_id IS NULL) = (is_root = 1)),
+    CHECK (parent_id IS NULL OR parent_id <> id)
+);
+CREATE UNIQUE INDEX systems_single_root ON systems (is_root) WHERE is_root = 1;
+CREATE INDEX systems_parent ON systems (parent_id);
+
+CREATE TABLE metadata_fields (
+    id TEXT NOT NULL PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES systems (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('free_text', 'enumeration')),
+    required BIGINT NOT NULL CHECK (required IN (0, 1)),
+    sort_order BIGINT NOT NULL
+);
+CREATE INDEX metadata_fields_owner ON metadata_fields (owner_id);
+
+CREATE TABLE metadata_options (
+    id TEXT NOT NULL PRIMARY KEY,
+    field_id TEXT NOT NULL REFERENCES metadata_fields (id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    sort_order BIGINT NOT NULL,
+    UNIQUE (field_id, id)
+);
+
+CREATE TABLE metadata_values (
+    system_id TEXT NOT NULL REFERENCES systems (id) ON DELETE CASCADE,
+    field_id TEXT NOT NULL REFERENCES metadata_fields (id) ON DELETE CASCADE,
+    text_value TEXT,
+    option_id TEXT,
+    PRIMARY KEY (system_id, field_id),
+    CHECK ((text_value IS NOT NULL AND option_id IS NULL)
+        OR (text_value IS NULL AND option_id IS NOT NULL)),
+    FOREIGN KEY (field_id, option_id) REFERENCES metadata_options (field_id, id)
+        DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX metadata_values_field ON metadata_values (field_id);
+
+CREATE TABLE dependencies (
+    id TEXT NOT NULL PRIMARY KEY,
+    from_system_id TEXT NOT NULL REFERENCES systems (id) ON DELETE CASCADE,
+    to_system_id TEXT NOT NULL REFERENCES systems (id) ON DELETE CASCADE,
+    description TEXT NOT NULL,
+    UNIQUE (from_system_id, to_system_id),
+    CHECK (from_system_id <> to_system_id)
+);
+CREATE INDEX dependencies_to ON dependencies (to_system_id);
+
+CREATE TABLE classes (
+    id TEXT NOT NULL PRIMARY KEY,
+    system_id TEXT NOT NULL REFERENCES systems (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    attributes_exhaustive BIGINT NOT NULL CHECK (attributes_exhaustive IN (0, 1)),
+    methods_exhaustive BIGINT NOT NULL CHECK (methods_exhaustive IN (0, 1)),
+    pos_x DOUBLE PRECISION NOT NULL,
+    pos_y DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX classes_system ON classes (system_id);
+
+CREATE TABLE attributes (
+    id TEXT NOT NULL PRIMARY KEY,
+    class_id TEXT NOT NULL REFERENCES classes (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    type_external TEXT,
+    passing TEXT NOT NULL CHECK (passing IN ('unspecified', 'copy', 'reference')),
+    sort_order BIGINT NOT NULL
+);
+CREATE INDEX attributes_class ON attributes (class_id);
+
+CREATE TABLE methods (
+    id TEXT NOT NULL PRIMARY KEY,
+    class_id TEXT NOT NULL REFERENCES classes (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    sort_order BIGINT NOT NULL
+);
+CREATE INDEX methods_class ON methods (class_id);
+
+CREATE TABLE parameters (
+    id TEXT NOT NULL PRIMARY KEY,
+    method_id TEXT NOT NULL REFERENCES methods (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    type_external TEXT,
+    passing TEXT NOT NULL CHECK (passing IN ('unspecified', 'copy', 'reference')),
+    sort_order BIGINT NOT NULL
+);
+CREATE INDEX parameters_method ON parameters (method_id);
+
+CREATE TABLE return_values (
+    method_id TEXT NOT NULL PRIMARY KEY REFERENCES methods (id) ON DELETE CASCADE,
+    description TEXT NOT NULL,
+    type_external TEXT,
+    passing TEXT NOT NULL CHECK (passing IN ('unspecified', 'copy', 'reference'))
+);
+
+CREATE TABLE type_references (
+    attribute_id TEXT REFERENCES attributes (id) ON DELETE CASCADE,
+    parameter_id TEXT REFERENCES parameters (id) ON DELETE CASCADE,
+    return_method_id TEXT REFERENCES return_values (method_id) ON DELETE CASCADE,
+    target_class_id TEXT NOT NULL REFERENCES classes (id) ON DELETE CASCADE
+        DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((CASE WHEN attribute_id IS NULL THEN 0 ELSE 1 END
+          + CASE WHEN parameter_id IS NULL THEN 0 ELSE 1 END
+          + CASE WHEN return_method_id IS NULL THEN 0 ELSE 1 END) = 1)
+);
+CREATE UNIQUE INDEX type_references_attribute ON type_references (attribute_id)
+    WHERE attribute_id IS NOT NULL;
+CREATE UNIQUE INDEX type_references_parameter ON type_references (parameter_id)
+    WHERE parameter_id IS NOT NULL;
+CREATE UNIQUE INDEX type_references_return ON type_references (return_method_id)
+    WHERE return_method_id IS NOT NULL;
+CREATE INDEX type_references_target ON type_references (target_class_id);
+";
+
+/// Historique et transactions. Les instantanés de départ (JSON des entités) sont dans une table à
+/// part pour que les listes de transactions et de commits restent légères.
+const V2: &str = "
+ALTER TABLE sync_state ADD COLUMN transactions BIGINT NOT NULL DEFAULT 0;
+
+CREATE TABLE transactions (
+    id TEXT NOT NULL PRIMARY KEY,
+    author TEXT NOT NULL,
+    by_ai BIGINT NOT NULL CHECK (by_ai IN (0, 1)),
+    message TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('open', 'submitted', 'applied', 'discarded')),
+    base_revision BIGINT NOT NULL,
+    base_updated_at_ms BIGINT NOT NULL,
+    commit_count BIGINT NOT NULL CHECK (commit_count >= 0),
+    created_at_ms BIGINT NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    touched BIGINT NOT NULL
+);
+CREATE INDEX transactions_touched ON transactions (touched);
+
+CREATE TABLE transaction_snapshots (
+    transaction_id TEXT NOT NULL PRIMARY KEY REFERENCES transactions (id) ON DELETE CASCADE,
+    entities TEXT NOT NULL
+);
+
+CREATE TABLE commits (
+    id TEXT NOT NULL PRIMARY KEY,
+    transaction_id TEXT REFERENCES transactions (id) ON DELETE CASCADE,
+    revision BIGINT,
+    seq BIGINT,
+    author TEXT NOT NULL,
+    by_ai BIGINT NOT NULL CHECK (by_ai IN (0, 1)),
+    message TEXT NOT NULL,
+    created_at_ms BIGINT NOT NULL,
+    changes TEXT NOT NULL,
+    CHECK (revision IS NOT NULL OR seq IS NOT NULL),
+    CHECK (seq IS NULL OR transaction_id IS NOT NULL)
+);
+CREATE UNIQUE INDEX commits_revision ON commits (revision) WHERE revision IS NOT NULL;
+CREATE UNIQUE INDEX commits_seq ON commits (transaction_id, seq) WHERE seq IS NOT NULL;
+
+UPDATE schema_version SET version = 2;
+";
+
+/// La base contient-elle un projet ArchiBald (table `schema_version`) ?
+pub(crate) fn project_exists(conn: &mut Conn) -> Result<bool> {
+    let sql = match conn.dialect() {
+        Dialect::Sqlite => {
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_version'"
+        }
+        Dialect::Postgres => {
+            "SELECT count(*) FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_name = 'schema_version'"
+        }
+    };
+    let rows = conn.query(sql, &[])?;
+    Ok(rows.first().map(|r| r.int(0)).transpose()?.unwrap_or(0) > 0)
+}
+
+/// Contrôle un fichier SQLite avant d'en lire le contenu, et rend la version de son schéma.
+///
+/// Le schéma doit être exactement celui d'une version connue : une vue à la place d'une table, une
+/// colonne calculée ou un déclencheur pourrait mentir, boucler ou réécrire les données. Sans table
+/// `schema_version` à nous, le fichier n'est pas un projet ([`StoreError::NotAProject`]) ; avec elle
+/// mais un schéma inattendu, il est [`StoreError::Corrupt`].
+pub(crate) fn verify_sqlite(conn: &mut Conn) -> Result<i64> {
+    let found = match objects(conn) {
+        Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _)))
+            if e.code == ErrorCode::NotADatabase =>
+        {
+            return Err(StoreError::NotAProject);
+        }
+        other => other?,
+    };
+    let mut reference = Conn::sqlite_in_memory()?;
+    let mut matching = None;
+    for (script, version) in MIGRATIONS.iter().zip(1..) {
+        reference.batch(script)?;
+        let expected = objects(&mut reference)?;
+        let marker = expected.iter().find(|o| o[1] == "schema_version");
+        if marker.is_none_or(|marker| !found.contains(marker)) {
+            return Err(StoreError::NotAProject);
+        }
+        if found == expected {
+            matching = Some(version);
+        }
+    }
+    let version = check_version(conn)?;
+    if matching != Some(version) {
+        return Err(StoreError::Corrupt("unexpected database schema".into()));
+    }
+    Ok(version)
+}
+
+/// Contenu de `sqlite_master` : type, nom, table, définition (aux espaces près).
+fn objects(conn: &mut Conn) -> Result<Vec<[String; 4]>> {
+    // Statistiques que SQLite ajoute lui-même (`ANALYZE`, `PRAGMA optimize`).
+    let rows = conn.query(
+        "SELECT type, name, tbl_name, coalesce(sql, '') FROM sqlite_master \
+         WHERE NOT (type = 'table' AND name IN ('sqlite_stat1', 'sqlite_stat4'))",
+        &[],
+    )?;
+    let mut all = rows
+        .iter()
+        .map(|r| {
+            let sql = r.text(3)?;
+            let sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+            Ok([r.text(0)?, r.text(1)?, r.text(2)?, sql])
+        })
+        .collect::<Result<Vec<_>>>()?;
+    all.sort();
+    Ok(all)
+}
+
+pub(crate) fn read_version(conn: &mut Conn) -> Result<i64> {
+    let rows = conn.query(
+        "SELECT version FROM schema_version WHERE id = ?",
+        &[Value::Int(1)],
+    )?;
+    rows.first()
+        .ok_or_else(|| StoreError::Corrupt("schema_version is empty".into()))?
+        .int(0)
+}
+
+/// Refuse une base écrite par une version plus récente.
+pub(crate) fn check_version(conn: &mut Conn) -> Result<i64> {
+    let found = read_version(conn)?;
+    if found > CURRENT_VERSION {
+        return Err(StoreError::NewerSchema { found });
+    }
+    Ok(found)
+}
+
+/// Amène le schéma à la version courante. À appeler dans une transaction d'écriture ; sur une
+/// base vide (sans `schema_version`) elle applique toutes les migrations.
+pub(crate) fn migrate(conn: &mut Conn) -> Result<()> {
+    let from = if project_exists(conn)? {
+        check_version(conn)?
+    } else {
+        0
+    };
+    for (i, script) in MIGRATIONS.iter().enumerate().skip(from as usize) {
+        conn.batch(script)?;
+        let version = i as i64 + 1;
+        if read_version(conn)? != version {
+            return Err(StoreError::Corrupt(format!(
+                "migration {version} left the wrong schema version"
+            )));
+        }
+    }
+    conn.schema_changed();
+    Ok(())
+}

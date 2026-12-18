@@ -1,0 +1,527 @@
+use crate::index::Index;
+use crate::*;
+use std::collections::{BTreeMap, HashSet};
+
+/// Niveaux de systèmes imbriqués, racine comprise. Les parcours récursifs (specs, vues) peuvent donc
+/// compter sur une pile bornée.
+pub const MAX_DEPTH: usize = 64;
+
+/// Photo complète d'un projet en mémoire. Lecture libre ; écriture par [`Workspace`] ou
+/// [`Project::apply`].
+#[derive(Clone, Debug)]
+pub struct Project {
+    root: SystemId,
+    systems: BTreeMap<SystemId, System>,
+    metadata_fields: BTreeMap<MetadataFieldId, MetadataField>,
+    metadata_values: BTreeMap<(SystemId, MetadataFieldId), MetadataValue>,
+    dependencies: BTreeMap<DependencyId, Dependency>,
+    classes: BTreeMap<ClassId, Class>,
+    attributes: BTreeMap<AttributeId, Attribute>,
+    methods: BTreeMap<MethodId, Method>,
+    parameters: BTreeMap<ParameterId, Parameter>,
+    return_values: BTreeMap<MethodId, ReturnValue>,
+    index: Index,
+}
+
+/// L'index est déduit des entités : il ne compte pas dans l'égalité. La déstructuration oblige à
+/// trancher pour tout nouveau champ.
+impl PartialEq for Project {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            root,
+            systems,
+            metadata_fields,
+            metadata_values,
+            dependencies,
+            classes,
+            attributes,
+            methods,
+            parameters,
+            return_values,
+            index: _,
+        } = self;
+        *root == other.root
+            && *systems == other.systems
+            && *metadata_fields == other.metadata_fields
+            && *metadata_values == other.metadata_values
+            && *dependencies == other.dependencies
+            && *classes == other.classes
+            && *attributes == other.attributes
+            && *methods == other.methods
+            && *parameters == other.parameters
+            && *return_values == other.return_values
+    }
+}
+
+impl Project {
+    /// Projet vide : seulement le système racine, qui porte le nom du projet.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self::with_root(System::new(None, name, Position::default()))
+    }
+
+    fn with_root(root: System) -> Self {
+        Self {
+            root: root.id,
+            systems: BTreeMap::from([(root.id, root)]),
+            metadata_fields: BTreeMap::new(),
+            metadata_values: BTreeMap::new(),
+            dependencies: BTreeMap::new(),
+            classes: BTreeMap::new(),
+            attributes: BTreeMap::new(),
+            methods: BTreeMap::new(),
+            parameters: BTreeMap::new(),
+            return_values: BTreeMap::new(),
+            index: Index::default(),
+        }
+    }
+
+    /// Reconstruit un projet lu en base. `None` s'il n'y a pas exactement un système racine, ou si
+    /// le résultat n'est pas [valide](Project::is_valid).
+    pub fn from_entities(entities: impl IntoIterator<Item = Entity>) -> Option<Self> {
+        let entities: Vec<_> = entities.into_iter().collect();
+        let mut roots = entities.iter().filter_map(|e| match e {
+            Entity::System(s) if s.parent.is_none() => Some(s.clone()),
+            _ => None,
+        });
+        let root = roots.next()?;
+        if roots.next().is_some() {
+            return None;
+        }
+        let mut project = Self::with_root(root);
+        entities.into_iter().for_each(|e| project.put(e));
+        project.is_valid().then_some(project)
+    }
+
+    /// Vrai si l'on peut parcourir ce projet sans risque : tous les systèmes descendent de la racine,
+    /// à [`MAX_DEPTH`] niveaux au plus, rien ne vise une entité absente, et chaque valeur de
+    /// métadonnée convient à un champ qui s'applique. À vérifier après [`Project::apply`] quand les
+    /// changements viennent d'ailleurs que de [`Workspace`] ou de [`merge`].
+    pub fn is_valid(&self) -> bool {
+        self.hierarchy_is_valid() && self.references_are_valid() && self.metadata_is_valid()
+    }
+
+    /// Une boucle est hors d'atteinte depuis la racine : la descente se termine toujours.
+    fn hierarchy_is_valid(&self) -> bool {
+        if self.system(self.root).is_none_or(|s| s.parent.is_some()) {
+            return false;
+        }
+        let mut level = vec![self.root];
+        let mut reached = 0;
+        for _ in 0..MAX_DEPTH {
+            reached += level.len();
+            let children = |id| self.index.child_systems.of(id);
+            level = level.into_iter().flat_map(children).collect();
+        }
+        level.is_empty() && reached == self.system_count()
+    }
+
+    fn references_are_valid(&self) -> bool {
+        let system = |id| self.systems.contains_key(&id);
+        let class = |id| self.classes.contains_key(&id);
+        let method = |id| self.methods.contains_key(&id);
+        let typed = |spec: &TypeSpec| spec.class().is_none_or(class);
+        self.metadata_fields.values().all(|f| system(f.owner))
+            && (self.dependencies.values()).all(|d| system(d.from) && system(d.to))
+            && self.classes.values().all(|c| system(c.system))
+            && (self.attributes.values()).all(|a| class(a.class) && typed(&a.spec))
+            && self.methods.values().all(|m| class(m.class))
+            && (self.parameters.values()).all(|p| method(p.method) && typed(&p.spec))
+            && (self.return_values.values()).all(|r| method(r.method) && typed(&r.spec))
+    }
+
+    /// Suppose la hiérarchie valide.
+    fn metadata_is_valid(&self) -> bool {
+        let mut options = HashSet::new();
+        let unique = self.metadata_fields.values().all(|f| match &f.kind {
+            MetadataKind::Enumeration(list) => list.iter().all(|o| options.insert(o.id)),
+            MetadataKind::FreeText => true,
+        });
+        unique
+            && self.metadata_values.values().all(|v| {
+                self.metadata_field(v.field).is_some_and(|f| {
+                    f.kind.accepts(&v.content)
+                        && f.owner != v.system
+                        && self.is_ancestor_or_self(f.owner, v.system)
+                })
+            })
+    }
+
+    /// Toutes les entités, parents avant enfants (ordre insérable en base).
+    pub fn entities(&self) -> Vec<Entity> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.root];
+        while let Some(id) = stack.pop() {
+            out.extend(self.systems.get(&id).cloned().map(Entity::from));
+            stack.extend(self.child_systems(id).map(|s| s.id));
+        }
+        out.extend(self.metadata_fields.values().cloned().map(Entity::from));
+        out.extend(self.metadata_values.values().cloned().map(Entity::from));
+        out.extend(self.dependencies.values().cloned().map(Entity::from));
+        out.extend(self.classes.values().cloned().map(Entity::from));
+        out.extend(self.attributes.values().cloned().map(Entity::from));
+        out.extend(self.methods.values().cloned().map(Entity::from));
+        out.extend(self.parameters.values().cloned().map(Entity::from));
+        out.extend(self.return_values.values().cloned().map(Entity::from));
+        out
+    }
+
+    /// Applique des changements déjà validés, sans contrôle.
+    pub fn apply(&mut self, changes: &ChangeSet) {
+        changes.0.iter().for_each(|c| self.apply_change(c));
+    }
+
+    pub(crate) fn apply_change(&mut self, change: &Change) {
+        match (&change.before, &change.after) {
+            (_, Some(entity)) => self.put(entity.clone()),
+            (Some(entity), None) => drop(self.remove(entity.id())),
+            (None, None) => {}
+        }
+    }
+
+    fn put(&mut self, entity: Entity) {
+        // Retirer d'abord : l'index oublie les liens de l'ancienne version.
+        self.remove(entity.id());
+        self.index.add(&entity);
+        match entity {
+            Entity::System(e) => drop(self.systems.insert(e.id, e)),
+            Entity::MetadataField(e) => drop(self.metadata_fields.insert(e.id, e)),
+            Entity::MetadataValue(e) => drop(self.metadata_values.insert((e.system, e.field), e)),
+            Entity::Dependency(e) => drop(self.dependencies.insert(e.id, e)),
+            Entity::Class(e) => drop(self.classes.insert(e.id, e)),
+            Entity::Attribute(e) => drop(self.attributes.insert(e.id, e)),
+            Entity::Method(e) => drop(self.methods.insert(e.id, e)),
+            Entity::Parameter(e) => drop(self.parameters.insert(e.id, e)),
+            Entity::ReturnValue(e) => drop(self.return_values.insert(e.method, e)),
+        }
+    }
+
+    fn remove(&mut self, id: EntityId) -> Option<Entity> {
+        let removed = match id {
+            EntityId::System(id) => self.systems.remove(&id).map(Entity::from),
+            EntityId::MetadataField(id) => self.metadata_fields.remove(&id).map(Entity::from),
+            EntityId::MetadataValue(s, f) => self.metadata_values.remove(&(s, f)).map(Entity::from),
+            EntityId::Dependency(id) => self.dependencies.remove(&id).map(Entity::from),
+            EntityId::Class(id) => self.classes.remove(&id).map(Entity::from),
+            EntityId::Attribute(id) => self.attributes.remove(&id).map(Entity::from),
+            EntityId::Method(id) => self.methods.remove(&id).map(Entity::from),
+            EntityId::Parameter(id) => self.parameters.remove(&id).map(Entity::from),
+            EntityId::ReturnValue(id) => self.return_values.remove(&id).map(Entity::from),
+        }?;
+        self.index.remove(&removed);
+        Some(removed)
+    }
+
+    // --- Accès direct ---
+
+    pub fn root(&self) -> SystemId {
+        self.root
+    }
+
+    /// Nom du projet, porté par le système racine.
+    pub fn name(&self) -> &str {
+        self.systems.get(&self.root).map_or("", |s| &s.name)
+    }
+
+    pub fn get(&self, id: EntityId) -> Option<Entity> {
+        match id {
+            EntityId::System(id) => self.system(id).cloned().map(Entity::from),
+            EntityId::MetadataField(id) => self.metadata_field(id).cloned().map(Entity::from),
+            EntityId::MetadataValue(s, f) => self.metadata_value(s, f).cloned().map(Entity::from),
+            EntityId::Dependency(id) => self.dependency(id).cloned().map(Entity::from),
+            EntityId::Class(id) => self.class(id).cloned().map(Entity::from),
+            EntityId::Attribute(id) => self.attribute(id).cloned().map(Entity::from),
+            EntityId::Method(id) => self.method(id).cloned().map(Entity::from),
+            EntityId::Parameter(id) => self.parameter(id).cloned().map(Entity::from),
+            EntityId::ReturnValue(id) => self.return_value(id).cloned().map(Entity::from),
+        }
+    }
+
+    pub fn system(&self, id: SystemId) -> Option<&System> {
+        self.systems.get(&id)
+    }
+    pub fn class(&self, id: ClassId) -> Option<&Class> {
+        self.classes.get(&id)
+    }
+    pub fn dependency(&self, id: DependencyId) -> Option<&Dependency> {
+        self.dependencies.get(&id)
+    }
+    pub fn metadata_field(&self, id: MetadataFieldId) -> Option<&MetadataField> {
+        self.metadata_fields.get(&id)
+    }
+    pub fn metadata_value(&self, s: SystemId, f: MetadataFieldId) -> Option<&MetadataValue> {
+        self.metadata_values.get(&(s, f))
+    }
+    pub fn attribute(&self, id: AttributeId) -> Option<&Attribute> {
+        self.attributes.get(&id)
+    }
+    pub fn method(&self, id: MethodId) -> Option<&Method> {
+        self.methods.get(&id)
+    }
+    pub fn parameter(&self, id: ParameterId) -> Option<&Parameter> {
+        self.parameters.get(&id)
+    }
+    pub fn return_value(&self, id: MethodId) -> Option<&ReturnValue> {
+        self.return_values.get(&id)
+    }
+
+    pub fn systems(&self) -> impl Iterator<Item = &System> {
+        self.systems.values()
+    }
+    pub fn classes(&self) -> impl Iterator<Item = &Class> {
+        self.classes.values()
+    }
+    pub fn dependencies(&self) -> impl Iterator<Item = &Dependency> {
+        self.dependencies.values()
+    }
+    pub fn metadata_fields(&self) -> impl Iterator<Item = &MetadataField> {
+        self.metadata_fields.values()
+    }
+    pub fn metadata_values(&self) -> impl Iterator<Item = &MetadataValue> {
+        self.metadata_values.values()
+    }
+    pub fn attributes(&self) -> impl Iterator<Item = &Attribute> {
+        self.attributes.values()
+    }
+    pub fn methods(&self) -> impl Iterator<Item = &Method> {
+        self.methods.values()
+    }
+    pub fn parameters(&self) -> impl Iterator<Item = &Parameter> {
+        self.parameters.values()
+    }
+    pub fn return_values(&self) -> impl Iterator<Item = &ReturnValue> {
+        self.return_values.values()
+    }
+
+    // --- Requêtes ---
+
+    pub fn child_systems(&self, parent: SystemId) -> impl Iterator<Item = &System> {
+        let ids = self.index.child_systems.of(parent);
+        ids.filter_map(|id| self.system(id))
+    }
+
+    pub fn classes_of(&self, system: SystemId) -> impl Iterator<Item = &Class> {
+        let ids = self.index.classes.of(system);
+        ids.filter_map(|id| self.class(id))
+    }
+
+    pub fn attributes_of(&self, class: ClassId) -> Vec<&Attribute> {
+        let ids = self.index.attributes.of(class);
+        let mut v: Vec<_> = ids.filter_map(|id| self.attribute(id)).collect();
+        v.sort_by_key(|a| (a.order, a.id));
+        v
+    }
+
+    pub fn methods_of(&self, class: ClassId) -> Vec<&Method> {
+        let ids = self.index.methods.of(class);
+        let mut v: Vec<_> = ids.filter_map(|id| self.method(id)).collect();
+        v.sort_by_key(|m| (m.order, m.id));
+        v
+    }
+
+    pub fn parameters_of(&self, method: MethodId) -> Vec<&Parameter> {
+        let ids = self.index.parameters.of(method);
+        let mut v: Vec<_> = ids.filter_map(|id| self.parameter(id)).collect();
+        v.sort_by_key(|p| (p.order, p.id));
+        v
+    }
+
+    /// Du système lui-même jusqu'à la racine. Se termine même sur des changements non vérifiés qui
+    /// décriraient une boucle.
+    pub fn ancestors_or_self(&self, id: SystemId) -> impl Iterator<Item = &System> {
+        std::iter::successors(self.system(id), |s| s.parent.and_then(|p| self.system(p)))
+            .take(MAX_DEPTH)
+    }
+
+    pub fn is_ancestor_or_self(&self, ancestor: SystemId, id: SystemId) -> bool {
+        self.ancestors_or_self(id).any(|s| s.id == ancestor)
+    }
+
+    /// Champs définis par `owner` pour ses descendants.
+    pub fn fields_defined_by(&self, owner: SystemId) -> Vec<&MetadataField> {
+        let ids = self.index.fields.of(owner);
+        let mut v: Vec<_> = ids.filter_map(|id| self.metadata_field(id)).collect();
+        v.sort_by_key(|f| (f.order, f.id));
+        v
+    }
+
+    /// Champs que `system` peut renseigner : ceux de tous ses ancêtres, racine en premier.
+    pub fn fields_applicable_to(&self, system: SystemId) -> Vec<&MetadataField> {
+        let mut owners: Vec<_> = self
+            .ancestors_or_self(system)
+            .skip(1)
+            .map(|s| s.id)
+            .collect();
+        owners.reverse();
+        owners
+            .into_iter()
+            .flat_map(|o| self.fields_defined_by(o))
+            .collect()
+    }
+
+    /// Le nœud visible dans le graphe de `graph` qui représente `system` (lui-même ou son
+    /// ancêtre enfant direct de `graph`). `None` si `system` est hors de `graph` ou est `graph`.
+    pub fn visible_in(&self, graph: SystemId, system: SystemId) -> Option<SystemId> {
+        self.ancestors_or_self(system)
+            .find(|s| s.parent == Some(graph))
+            .map(|s| s.id)
+    }
+
+    /// Classe qui possède l'attribut, la méthode, le paramètre ou le retour.
+    pub fn owning_class(&self, id: EntityId) -> Option<ClassId> {
+        match id {
+            EntityId::Class(id) => Some(id),
+            EntityId::Attribute(id) => self.attribute(id).map(|a| a.class),
+            EntityId::Method(id) | EntityId::ReturnValue(id) => self.method(id).map(|m| m.class),
+            EntityId::Parameter(id) => self
+                .parameter(id)
+                .and_then(|p| self.method(p.method))
+                .map(|m| m.class),
+            _ => None,
+        }
+    }
+
+    /// Tous les endroits dont le type vise une classe du projet : (attribut, paramètre ou retour ;
+    /// classe qui le possède ; classe visée).
+    pub fn type_references(&self) -> impl Iterator<Item = (EntityId, ClassId, ClassId)> + '_ {
+        let attributes = self
+            .attributes
+            .values()
+            .filter_map(move |a| Some((EntityId::Attribute(a.id), a.class, a.spec.class()?)));
+        let parameters = self.parameters.values().filter_map(move |p| {
+            Some((
+                EntityId::Parameter(p.id),
+                self.method(p.method)?.class,
+                p.spec.class()?,
+            ))
+        });
+        let returns = self.return_values.values().filter_map(move |r| {
+            Some((
+                EntityId::ReturnValue(r.method),
+                self.method(r.method)?.class,
+                r.spec.class()?,
+            ))
+        });
+        attributes.chain(parameters).chain(returns)
+    }
+
+    /// Vrai si `from` a le droit d'utiliser un type de `to` : même système, l'un contient l'autre,
+    /// ou une dépendance relie `from` (ou un ancêtre) à `to` (ou un ancêtre).
+    pub fn dependency_satisfied(&self, from: SystemId, to: SystemId) -> bool {
+        if self.is_ancestor_or_self(from, to) || self.is_ancestor_or_self(to, from) {
+            return true;
+        }
+        let targets: HashSet<_> = self.ancestors_or_self(to).map(|s| s.id).collect();
+        self.ancestors_or_self(from)
+            .flat_map(|s| self.index.outgoing.of(s.id))
+            .any(|(to, _)| targets.contains(&to))
+    }
+
+    // --- Parcours internes, pour les commandes ---
+
+    pub(crate) fn system_count(&self) -> usize {
+        self.systems.len()
+    }
+
+    /// Une autre dépendance que `except` relie déjà ce couple orienté.
+    pub(crate) fn has_other_dependency(&self, except: &Dependency) -> bool {
+        let mut outgoing = self.index.outgoing.of(except.from);
+        outgoing.any(|(to, id)| to == except.to && id != except.id)
+    }
+
+    /// Dépendances qui partent de `system` ou y arrivent.
+    pub(crate) fn dependencies_touching(
+        &self,
+        system: SystemId,
+    ) -> impl Iterator<Item = &Dependency> {
+        let outgoing = self.index.outgoing.of(system).map(|(_, id)| id);
+        let ids = outgoing.chain(self.index.incoming.of(system));
+        ids.filter_map(|id| self.dependency(id))
+    }
+
+    pub(crate) fn values_of_system(
+        &self,
+        system: SystemId,
+    ) -> impl Iterator<Item = &MetadataValue> {
+        let ids = self.index.values_by_system.of(system);
+        ids.filter_map(move |field| self.metadata_value(system, field))
+    }
+
+    pub(crate) fn values_of_field(
+        &self,
+        field: MetadataFieldId,
+    ) -> impl Iterator<Item = &MetadataValue> {
+        let ids = self.index.values_by_field.of(field);
+        ids.filter_map(move |system| self.metadata_value(system, field))
+    }
+
+    /// Attributs, paramètres et retours dont le type est `class`.
+    pub(crate) fn typed_by(&self, class: ClassId) -> impl Iterator<Item = EntityId> {
+        self.index.typed_by.of(class)
+    }
+
+    /// Classes visées par les attributs, paramètres et retours de `class`.
+    pub(crate) fn types_used_by(&self, class: ClassId) -> Vec<ClassId> {
+        let attributes = self.index.attributes.of(class);
+        let mut specs: Vec<_> = attributes
+            .filter_map(|id| self.attribute(id))
+            .map(|a| &a.spec)
+            .collect();
+        for method in self.index.methods.of(class) {
+            let parameters = self.index.parameters.of(method);
+            specs.extend(
+                parameters
+                    .filter_map(|id| self.parameter(id))
+                    .map(|p| &p.spec),
+            );
+            specs.extend(self.return_value(method).map(|r| &r.spec));
+        }
+        specs.into_iter().filter_map(TypeSpec::class).collect()
+    }
+
+    /// `system` et tous ses descendants, parents avant enfants.
+    pub(crate) fn subtree(&self, system: SystemId) -> Vec<SystemId> {
+        let mut out = vec![system];
+        let mut next = 0;
+        while let Some(id) = out.get(next).copied() {
+            out.extend(self.index.child_systems.of(id));
+            next += 1;
+        }
+        out
+    }
+
+    /// Ce qui disparaît directement avec `id`. Les types qui visent une classe n'en font pas
+    /// partie : ils lui survivent.
+    pub(crate) fn owned_by(&self, id: EntityId) -> Vec<EntityId> {
+        let index = &self.index;
+        let mut out = Vec::new();
+        match id {
+            EntityId::System(id) => {
+                out.extend(index.child_systems.of(id).map(EntityId::System));
+                out.extend(index.classes.of(id).map(EntityId::Class));
+                out.extend(index.fields.of(id).map(EntityId::MetadataField));
+                let values = index.values_by_system.of(id);
+                out.extend(values.map(|f| EntityId::MetadataValue(id, f)));
+                let links = self.dependencies_touching(id);
+                out.extend(links.map(|d| EntityId::Dependency(d.id)));
+            }
+            EntityId::MetadataField(id) => {
+                let values = index.values_by_field.of(id);
+                out.extend(values.map(|s| EntityId::MetadataValue(s, id)));
+            }
+            EntityId::Class(id) => {
+                out.extend(index.attributes.of(id).map(EntityId::Attribute));
+                out.extend(index.methods.of(id).map(EntityId::Method));
+            }
+            EntityId::Method(id) => {
+                out.extend(index.parameters.of(id).map(EntityId::Parameter));
+                out.extend(self.return_value(id).map(|_| EntityId::ReturnValue(id)));
+            }
+            EntityId::MetadataValue(..)
+            | EntityId::Dependency(_)
+            | EntityId::Attribute(_)
+            | EntityId::Parameter(_)
+            | EntityId::ReturnValue(_) => {}
+        }
+        out
+    }
+}

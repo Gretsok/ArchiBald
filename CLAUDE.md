@@ -1,0 +1,72 @@
+# ArchiBald
+
+Application de bureau (Rust, egui) pour dessiner l'architecture d'un projet sous forme de graphes et
+en tirer des specs pour une IA. Besoin d'origine : `InitialPrompt.txt`. Suivi : `tasks.md`.
+
+## Crates
+
+| Crate | Rôle | Dépend de |
+|---|---|---|
+| `archibald-core` | Modèle, commandes annulables, diagnostics. Aucune E/S. | — |
+| `archibald-i18n` | Traductions embarquées (`locales/<langue>.<domaine>.toml`) | — |
+| `archibald-store` | SQLite / PostgreSQL, révision de synchronisation | core |
+| `archibald-export` | Specs Markdown / JSON pour une IA | core, i18n |
+| `archibald-canvas` | Thème et graphe nodal (egui) | core, i18n |
+| `archibald-app` | Application : écrans, inspecteur, fil de persistance | tout |
+| `archibald-cli` | `archibald-cli` : export et contrôle sans interface | core, store, export, i18n |
+| `archibald-mcp` | Serveur MCP (stdio) : une IA lit et modifie le projet | core, store, export, i18n |
+
+## Flux d'une modification
+
+L'interface ne modifie jamais le projet : elle émet une `Command` → `Workspace::execute` valide et
+applique → le `ChangeSet` obtenu sert à l'annulation **et** est écrit par `Store::commit`. Une
+fonctionnalité qui modifie des données passe par ce chemin, sans exception,
+y compris celles d'une IA (`archibald-mcp`).
+
+## Transactions (façon Git)
+
+- **Version principale** : le projet. Toute écriture y laisse un commit signé (`Store::history`).
+- **Transaction** : copie isolée qui accumule des commits (`begin`, `commit_to`), puis est appliquée ou
+  abandonnée. L'utilisateur comme l'IA peuvent en ouvrir ; l'IA n'écrit **que** dans une transaction.
+- **Appliquer** : `archibald_core::merge` (trois voies, champ par champ) sur la version principale du
+  moment, puis `Store::apply`. Les conflits se règlent entité par entité.
+- **Annuler un commit** de l'historique = fusionner son inverse, ce qui crée un nouveau commit. On ne
+  réécrit jamais l'historique.
+- Par défaut, seul l'utilisateur applique les transactions de l'IA ; `archibald-mcp --allow-apply`
+  l'autorise à le faire elle-même.
+
+## Règles du domaine
+
+- La racine (`parent == None`) est le projet ; son nom est celui du projet. Ni supprimable ni
+  déplaçable.
+- Un champ de métadonnées défini par un système s'applique à **tous ses descendants**, pas à
+  lui-même. Les frères partagent donc la même liste ; chaque niveau peut en ajouter.
+- Donner à un attribut, un paramètre ou un retour le type d'une classe d'un autre système crée la
+  dépendance manquante dans la même étape d'annulation. Entre un système et son contenu, la
+  dépendance est implicite (`Project::dependency_satisfied`).
+- Pas de dépendance d'un système vers lui-même, un ancêtre ou un descendant ; une seule par couple
+  orienté.
+- Les diagnostics informent, ils ne bloquent jamais.
+
+## Conventions
+
+- TDD : le test d'abord, il échoue, puis le code.
+- Commentaires et docs en français, identifiants en anglais. Commenter le pourquoi, pas le quoi.
+- Aucun texte visible en dur : `lang.tr("section.cle")`, à ajouter dans **toutes** les langues.
+- Aucune couleur en dur hors de `archibald-canvas/src/theme.rs`.
+- Accessibilité : tout est faisable au clavier, chaque élément interactif a un nom AccessKit, aucune
+  information portée par la couleur seule.
+- Rien de lent dans le fil d'interface : la base est lue et écrite par un fil dédié.
+- `unsafe` interdit. Pas d'`unwrap`/`expect` hors tests, sauf invariant expliqué.
+
+## Vérifier
+
+```
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Captures de référence : `UPDATE_SNAPSHOTS=1 cargo test -p archibald-app` puis **regarder** les PNG de
+`tests/snapshots/`. PostgreSQL : les tests ne tournent que si `ARCHIBALD_TEST_POSTGRES` contient une
+URL de connexion (la CI en fournit une).

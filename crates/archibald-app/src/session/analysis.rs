@@ -1,0 +1,288 @@
+//! Contrôles et comparaisons du projet, dans un fil à part : sur un grand projet, ils prendraient
+//! plusieurs images à l'interface.
+//!
+//! Le fil tient sa propre copie du projet et suit les mêmes changements, ce qui évite de recopier
+//! tout le projet à chaque modification.
+
+use super::worker::Waker;
+use crate::diff::ProjectDiff;
+use archibald_canvas::ChangeMark;
+use archibald_core::{Change, ChangeSet, Diagnostic, Entity, EntityId, Project, diagnose};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::mpsc::{Receiver, Sender, channel},
+    thread,
+};
+
+/// Ce que l'on sait du projet à une époque de la session.
+#[derive(Default)]
+pub struct Findings {
+    pub epoch: u64,
+    pub diagnostics: Vec<Diagnostic>,
+    pub flagged: HashSet<EntityId>,
+    /// Ce que la transaction ouverte a changé.
+    pub marks: HashMap<EntityId, ChangeMark>,
+    /// Le projet, complété de ce que la transaction a supprimé. `None` si elle n'a rien supprimé.
+    pub with_removed: Option<Box<Project>>,
+}
+
+impl Findings {
+    /// Les éléments supprimés depuis n'ont plus rien à montrer.
+    pub(super) fn forget_missing(&mut self, project: &Project) {
+        self.diagnostics.retain(|d| project.get(d.target).is_some());
+    }
+
+    /// Suit une modification en attendant le prochain calcul : le graphe montre `with_removed`.
+    pub(super) fn follow(&mut self, changes: &ChangeSet) {
+        let Some(shown) = &mut self.with_removed else {
+            return;
+        };
+        shown.apply(changes);
+        for entity in changes.0.iter().filter_map(|c| c.after.as_ref()) {
+            // Rétabli, ou créé : ce n'est plus un élément supprimé.
+            if self.marks.get(&entity.id()) == Some(&ChangeMark::Removed) {
+                self.marks.remove(&entity.id());
+            }
+        }
+    }
+
+    /// Oublie ce qui ne vaut que pour la version quittée.
+    pub(super) fn forget_transaction(&mut self) {
+        self.marks.clear();
+        self.with_removed = None;
+    }
+
+    /// Ce calcul date d'avant les dernières modifications : le graphe garde ce qu'il montre, déjà
+    /// tenu à jour par `follow`. Sinon un élément créé à l'instant disparaîtrait un moment.
+    pub(super) fn keep_shown(&mut self, previous: &mut Self) {
+        self.marks = std::mem::take(&mut previous.marks);
+        self.with_removed = previous.with_removed.take();
+    }
+}
+
+pub(super) enum Job {
+    Load {
+        epoch: u64,
+        project: Box<Project>,
+        /// Le projet dont la transaction ouverte est partie.
+        base: Option<Box<Project>>,
+        /// Dire ce qui distingue ce projet du précédent.
+        compare: bool,
+    },
+    Change {
+        epoch: u64,
+        changes: ChangeSet,
+    },
+}
+
+pub(super) enum Report {
+    Changed(Box<ProjectDiff>),
+    Findings(Box<Findings>),
+}
+
+pub(super) fn spawn(wake: Waker) -> (Sender<Job>, Receiver<Report>) {
+    let (job_tx, job_rx) = channel();
+    let (report_tx, report_rx) = channel();
+    // Sans ce fil, le projet reste modifiable : seuls les points à revoir manquent.
+    let _ = thread::Builder::new()
+        .name("archibald-analysis".to_owned())
+        .spawn(move || run(&job_rx, &report_tx, &wake));
+    (job_tx, report_rx)
+}
+
+fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
+    let mut project = None;
+    let mut base = None;
+    while let Ok(first) = jobs.recv() {
+        let mut epoch = 0;
+        // Ce qui s'est accumulé pendant le calcul précédent ne demande qu'un seul calcul.
+        for job in std::iter::once(first).chain(jobs.try_iter()) {
+            match job {
+                Job::Load {
+                    epoch: at,
+                    project: new,
+                    base: from,
+                    compare,
+                } => {
+                    if let (true, Some(old)) = (compare, &project) {
+                        let diff = Box::new(ProjectDiff::between(old, &new));
+                        let _ = reports.send(Report::Changed(diff));
+                    }
+                    project = Some(*new);
+                    base = from;
+                    epoch = at;
+                }
+                Job::Change { epoch: at, changes } => {
+                    if let Some(project) = &mut project {
+                        project.apply(&changes);
+                    }
+                    epoch = at;
+                }
+            }
+        }
+        let Some(project) = &project else {
+            continue;
+        };
+        let findings = Box::new(examine(project, base.as_deref(), epoch));
+        if reports.send(Report::Findings(findings)).is_err() {
+            return;
+        }
+        wake();
+    }
+}
+
+fn examine(project: &Project, base: Option<&Project>, epoch: u64) -> Findings {
+    let diagnostics = diagnose(project);
+    let mut flagged: HashSet<_> = diagnostics.iter().map(|d| d.target).collect();
+    // Un membre signalé marque aussi sa classe, seule visible de loin.
+    let classes = diagnostics
+        .iter()
+        .filter_map(|d| project.owning_class(d.target));
+    flagged.extend(classes.map(EntityId::Class));
+    let diff = base.map(|base| ProjectDiff::between(base, project));
+    Findings {
+        epoch,
+        diagnostics,
+        flagged,
+        with_removed: base
+            .zip(diff.as_ref())
+            .and_then(|(base, diff)| with_removed(base, project, diff))
+            .map(Box::new),
+        marks: diff.map_or_else(HashMap::new, marks),
+    }
+}
+
+/// Remet dans le projet ce que la transaction en a retiré. `None` s'il n'y a rien à remettre, ou si
+/// le résultat n'est pas un projet que l'on peut parcourir sans risque.
+fn with_removed(base: &Project, project: &Project, diff: &ProjectDiff) -> Option<Project> {
+    let pairs: HashSet<_> = project.dependencies().map(|d| (d.from, d.to)).collect();
+    let removed: Vec<_> = diff
+        .removed
+        .iter()
+        .filter_map(|id| base.get(*id))
+        // Supprimée puis refaite : une seule flèche suffit.
+        .filter(|e| !matches!(e, Entity::Dependency(d) if pairs.contains(&(d.from, d.to))))
+        .collect();
+    let complete = |entities: &mut dyn Iterator<Item = &Entity>| {
+        let mut shown = project.clone();
+        shown.apply(&ChangeSet(entities.cloned().map(Change::created).collect()));
+        shown.is_valid().then_some(shown)
+    };
+    if removed.is_empty() {
+        return None;
+    }
+    // Une valeur retirée d'un système conservé semblerait toujours là ; et une valeur peut ne plus
+    // convenir à un champ modifié depuis.
+    let of_removed_system = |e: &&Entity| match e {
+        Entity::MetadataValue(value) => project.system(value.system).is_none(),
+        _ => true,
+    };
+    let structure = |e: &&Entity| !matches!(e, Entity::MetadataValue(_));
+    complete(&mut removed.iter().filter(of_removed_system))
+        .or_else(|| complete(&mut removed.iter().filter(structure)))
+}
+
+fn marks(diff: ProjectDiff) -> HashMap<EntityId, ChangeMark> {
+    let mark = |ids: Vec<EntityId>, mark| ids.into_iter().map(move |id| (id, mark));
+    mark(diff.added, ChangeMark::Added)
+        .chain(mark(diff.modified, ChangeMark::Modified))
+        .chain(mark(diff.removed, ChangeMark::Removed))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use archibald_core::{Dependency, DependencyId, Position, System};
+    use std::sync::Arc;
+
+    #[test]
+    fn follows_the_project_and_compares_with_the_transaction_base() {
+        let base = Project::new("P");
+        let mut project = base.clone();
+        let mut add = |name: &str| {
+            let system = System::new(Some(project.root()), name, Position::default());
+            let id = EntityId::System(system.id);
+            let changes = ChangeSet(vec![Change::created(system)]);
+            project.apply(&changes);
+            (id, changes)
+        };
+        let (jobs, reports) = spawn(Arc::new(|| {}));
+        let load = |project: &Project, compare| Job::Load {
+            epoch: 0,
+            project: Box::new(project.clone()),
+            base: Some(Box::new(base.clone())),
+            compare,
+        };
+        jobs.send(load(&base, false)).unwrap();
+        let ((a, first), (b, second)) = (add("A"), add(""));
+        for (epoch, changes) in [(1, first), (2, second)] {
+            jobs.send(Job::Change { epoch, changes }).unwrap();
+        }
+        let findings = loop {
+            match reports.recv().unwrap() {
+                Report::Findings(f) if f.epoch == 2 => break f,
+                Report::Findings(_) => {}
+                Report::Changed(_) => panic!("nothing to announce"),
+            }
+        };
+        assert_eq!(findings.marks[&a], ChangeMark::Added);
+        assert!(findings.flagged.contains(&b), "it has no name");
+
+        jobs.send(load(&base, true)).unwrap();
+        let Report::Changed(diff) = reports.recv().unwrap() else {
+            panic!("the reload is announced first");
+        };
+        assert_eq!(diff.removed.len(), 2);
+    }
+    #[test]
+    fn what_the_transaction_removed_is_still_shown() {
+        let mut base = Project::new("P");
+        let system = |project: &Project, name: &str| {
+            System::new(Some(project.root()), name, Position::default())
+        };
+        let (a, b) = (system(&base, "A"), system(&base, "B"));
+        let inner = System::new(Some(b.id), "B1", Position::default());
+        let link = |from, to| Dependency {
+            id: DependencyId::new(),
+            from,
+            to,
+            description: String::new(),
+        };
+        let (kept, gone) = (link(a.id, b.id), link(b.id, a.id));
+        let all: [Entity; 5] = [
+            a.clone().into(),
+            b.clone().into(),
+            inner.clone().into(),
+            kept.clone().into(),
+            gone.clone().into(),
+        ];
+        base.apply(&ChangeSet(all.into_iter().map(Change::created).collect()));
+        assert!(examine(&base, Some(&base), 0).with_removed.is_none());
+
+        // B disparaît avec son contenu.
+        let mut project = base.clone();
+        let delete = ChangeSet(vec![
+            Change::deleted(kept.clone()),
+            Change::deleted(gone.clone()),
+            Change::deleted(inner.clone()),
+            Change::deleted(b.clone()),
+        ]);
+        project.apply(&delete);
+        let mut findings = examine(&project, Some(&base), 1);
+        assert_eq!(*findings.with_removed.clone().unwrap(), base);
+        assert_eq!(findings.marks[&EntityId::System(b.id)], ChangeMark::Removed);
+
+        // Rétabli : plus rien ne le dit supprimé, avant même le calcul suivant.
+        findings.follow(&delete.inverse());
+        assert!(findings.marks.is_empty());
+
+        // Une dépendance refaite entre les mêmes systèmes ne se dédouble pas.
+        let mut project = base.clone();
+        project.apply(&ChangeSet(vec![
+            Change::deleted(kept),
+            Change::created(link(a.id, b.id)),
+        ]));
+        assert!(examine(&project, Some(&base), 2).with_removed.is_none());
+    }
+}

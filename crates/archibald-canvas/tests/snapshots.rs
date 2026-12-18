@@ -1,0 +1,256 @@
+//! Captures de référence : `UPDATE_SNAPSHOTS=1 cargo test -p archibald-canvas`, puis les regarder.
+
+mod common;
+
+use archibald_canvas::ChangeMark;
+use archibald_core::{EntityId, NodeId, Project, SystemId};
+use common::{Host, Shop, harness, shop, snapshot_options};
+use egui::{Key, Theme, pos2};
+use egui_kittest::kittest::Queryable;
+use std::collections::HashMap;
+
+fn shop_host() -> (Host, common::ShopIds) {
+    let (project, ids) = shop();
+    let mut host = Host::new(project);
+    host.flagged = ids.flagged.clone();
+    (host, ids)
+}
+
+fn shop_graph(theme: Theme, name: &str) {
+    let (host, _) = shop_host();
+    let mut h = harness(host, (1280.0, 960.0), theme);
+    h.run();
+    h.snapshot_options(name, &snapshot_options());
+}
+
+#[test]
+fn shop_light() {
+    shop_graph(Theme::Light, "shop_light");
+}
+
+#[test]
+fn shop_dark() {
+    shop_graph(Theme::Dark, "shop_dark");
+}
+
+#[test]
+fn selected_class_lights_its_type_arrows() {
+    let (mut host, ids) = shop_host();
+    host.canvas.reveal(ids.root, NodeId::Class(ids.order));
+    host.canvas.set_zoom(ids.root, 1.5);
+    let mut h = harness(host, (1100.0, 800.0), Theme::Light);
+    h.run();
+    h.snapshot_options("selected_class", &snapshot_options());
+}
+
+#[test]
+fn selected_and_hovered_system_shows_its_handles() {
+    let (mut host, ids) = shop_host();
+    host.canvas.reveal(ids.root, NodeId::System(ids.orders));
+    host.canvas.set_zoom(ids.root, 1.0);
+    let mut h = harness(host, (900.0, 520.0), Theme::Dark);
+    h.run();
+    h.hover_at(pos2(450.0, 270.0));
+    h.run();
+    // Sur la poignée droite, qui s'agrandit.
+    h.hover_at(pos2(450.0 + 120.0 + 14.0, 260.0));
+    h.run();
+    h.snapshot_options("selected_system", &snapshot_options());
+}
+
+fn far(theme: Theme, name: &str) {
+    let (host, ids) = shop_host();
+    let mut h = harness(host, (720.0, 520.0), theme);
+    h.run();
+    h.state_mut().canvas.set_zoom(ids.root, 0.4);
+    h.run();
+    h.snapshot_options(name, &snapshot_options());
+}
+
+#[test]
+fn far_light() {
+    far(Theme::Light, "far_light");
+}
+
+#[test]
+fn far_dark() {
+    far(Theme::Dark, "far_dark");
+}
+
+#[test]
+fn empty_graph_invites_to_start() {
+    let project = Shop::empty("Boutique").project();
+    let mut h = harness(Host::new(project), (800.0, 520.0), Theme::Light);
+    h.run();
+    h.snapshot_options("empty_light", &snapshot_options());
+}
+
+/// Relecture d'une transaction : ajout, modification et retrait à tous les niveaux.
+fn reviewed() -> Host {
+    use ChangeMark::{Added, Modified, Removed};
+    let (mut host, ids) = shop_host();
+    host.flagged.clear();
+    let p = &host.project;
+    let mut marks = HashMap::from([
+        (EntityId::System(ids.payment), Added),
+        (EntityId::System(ids.stock), Modified),
+        (EntityId::System(ids.catalogue), Removed),
+    ]);
+    for d in p.dependencies() {
+        let mark = match (d.from, d.to) {
+            (_, to) if to == ids.payment => Added,
+            (_, to) if to == ids.catalogue => Removed,
+            (from, _) if from == ids.catalogue => Removed,
+            (from, to) if (from, to) == (ids.orders, ids.delivery) => Modified,
+            _ => continue,
+        };
+        marks.insert(EntityId::Dependency(d.id), mark);
+    }
+    for s in p.child_systems(ids.orders) {
+        marks.insert(EntityId::System(s.id), Modified);
+    }
+    let attributes = p.attributes_of(ids.order);
+    marks.insert(EntityId::Attribute(attributes[1].id), Modified);
+    marks.insert(EntityId::Attribute(attributes[3].id), Added);
+    let methods = p.methods_of(ids.order);
+    marks.insert(EntityId::Method(methods[0].id), Removed);
+    let quantity = p.parameters_of(methods[1].id)[1].id;
+    marks.insert(EntityId::Parameter(quantity), Added);
+    for c in p.classes_of(ids.root).filter(|c| c.name != "Commande") {
+        let mark = if c.name == "Statut" { Removed } else { Added };
+        marks.insert(EntityId::Class(c.id), mark);
+    }
+    host.marks = marks;
+    host
+}
+
+#[test]
+fn review_light() {
+    let mut h = harness(reviewed(), (1280.0, 960.0), Theme::Light);
+    h.run();
+    h.snapshot_options("review_light", &snapshot_options());
+}
+
+#[test]
+fn review_dark() {
+    let mut h = harness(reviewed(), (1280.0, 960.0), Theme::Dark);
+    h.run();
+    h.snapshot_options("review_dark", &snapshot_options());
+}
+
+#[test]
+fn review_is_spoken() {
+    let mut h = harness(reviewed(), (1280.0, 960.0), Theme::Light);
+    h.run();
+    for label in [
+        "utilisé par Commandes, dépendances strictes, ajout",
+        "2 changements à l'intérieur",
+        "Dépendance de Commandes vers Catalogue, lit les prix, retrait",
+        "client : modification, statut : ajout, total : retrait, ajouter.quantite : ajout",
+    ] {
+        assert!(h.query_by_label_contains(label).is_some(), "{label}");
+    }
+}
+
+#[test]
+fn linking_with_the_keyboard_shows_the_target() {
+    let (mut host, ids) = shop_host();
+    host.canvas.request_focus();
+    host.canvas.reveal(ids.root, NodeId::System(ids.stock));
+    let mut h = harness(host, (900.0, 620.0), Theme::Light);
+    h.run();
+    h.key_press(Key::D);
+    h.run();
+    h.snapshot_options("linking", &snapshot_options());
+}
+
+#[test]
+fn context_menu_of_a_system() {
+    let (host, _) = shop_host();
+    let mut h = harness(host, (1280.0, 960.0), Theme::Light);
+    h.run();
+    h.get_by_label_contains("Système Commandes")
+        .click_secondary();
+    h.run();
+    h.get_by_label_contains("Relier à").click();
+    h.run();
+    h.snapshot_options("menu", &snapshot_options());
+}
+
+/// Trente systèmes et près de quatre-vingt-dix dépendances.
+fn linked() -> Project {
+    let mut s = Shop::empty("Trente");
+    let root = s.root;
+    let ids: Vec<SystemId> = (0..30)
+        .map(|i| {
+            s.system(
+                root,
+                &format!("Système {i}"),
+                if i % 2 == 0 {
+                    "Fait une chose et la fait bien."
+                } else {
+                    ""
+                },
+                ((i % 6) as f32 * 320.0, (i / 6) as f32 * 240.0),
+            )
+        })
+        .collect();
+    let mut seed = 5_usize;
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..90 {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let (a, b) = ((seed >> 33) % 30, (seed >> 45) % 30);
+        if a != b && seen.insert((a, b)) {
+            s.link(ids[a], ids[b], if i % 3 == 0 { "utilise" } else { "" });
+        }
+    }
+    s.project()
+}
+
+#[test]
+fn dense_graph() {
+    let mut h = harness(Host::new(linked()), (1900.0, 1250.0), Theme::Light);
+    h.run();
+    h.snapshot_options("dense", &snapshot_options());
+}
+
+/// Dépendances réciproques et croisées, directes et groupées.
+fn crossed() -> Project {
+    let mut s = Shop::empty("Croisées");
+    let root = s.root;
+    let a = s.system(root, "A", "", (0.0, 0.0));
+    let b = s.system(root, "B", "", (480.0, 0.0));
+    let c = s.system(root, "C", "", (0.0, 240.0));
+    let d = s.system(root, "D", "", (480.0, 240.0));
+    for (x, y, t) in [
+        (a, d, "croise"),
+        (b, c, "croise aussi"),
+        (a, b, "aller"),
+        (b, a, "retour"),
+        (c, d, "envoie"),
+        (d, c, "répond"),
+        (a, c, ""),
+        (c, a, ""),
+    ] {
+        s.link(x, y, t);
+    }
+    // Réciproques verticales, et directe + groupée dans les deux sens.
+    let e = s.system(root, "E", "", (960.0, 0.0));
+    let f = s.system(root, "F", "", (960.0, 320.0));
+    let e1 = s.system(e, "E1", "", (0.0, 0.0));
+    let f1 = s.system(f, "F1", "", (0.0, 0.0));
+    s.link(e, f, "demande");
+    s.link(f, e, "informe");
+    s.link(e1, f1, "");
+    s.link(f1, e1, "");
+    s.project()
+}
+
+#[test]
+fn crossed_dependencies() {
+    let mut h = harness(Host::new(crossed()), (1300.0, 560.0), Theme::Light);
+    h.run();
+    h.snapshot_options("crossed", &snapshot_options());
+}

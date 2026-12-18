@@ -1,0 +1,453 @@
+//! Saisie de texte en cours.
+//!
+//! Un champ garde son texte dans un brouillon, rattaché à l'élément qu'il décrit et non au widget
+//! affiché. La commande est calculée à partir du projet au moment d'écrire : la saisie atteint donc
+//! toujours le bon élément, même si la sélection a changé entre-temps.
+
+use crate::types::ClassLabels;
+use archibald_core::{
+    Attribute, AttributeId, Command, Entity, EntityId, MetadataContent, MetadataField,
+    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, Method, MethodId, Parameter,
+    ParameterId, Project, ReturnValue, SystemId, TypeRef, TypeSpec,
+};
+
+/// Propriété éditée d'un élément. Les variantes `New…` sont les champs d'ajout rapide : `target`
+/// est alors l'élément qui recevra le nouveau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Slot {
+    Name,
+    Description,
+    Type,
+    /// Valeur de métadonnée en texte libre.
+    Value,
+    Option(MetadataOptionId),
+    NewAttribute,
+    NewMethod,
+    NewParameter,
+    NewField,
+    NewOption,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FieldKey {
+    pub target: EntityId,
+    pub slot: Slot,
+}
+
+impl FieldKey {
+    pub fn new(target: impl Into<EntityId>, slot: Slot) -> Self {
+        Self {
+            target: target.into(),
+            slot,
+        }
+    }
+
+    pub fn id(self) -> egui::Id {
+        egui::Id::unique(("field", self))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Draft {
+    pub key: FieldKey,
+    pub text: String,
+}
+
+/// Le brouillon du champ actif et ceux à écrire à la fin de l'image.
+#[derive(Default)]
+pub struct Drafts {
+    active: Option<Draft>,
+    ready: Vec<Draft>,
+}
+
+impl Drafts {
+    /// Vrai si une saisie n'est pas encore écrite dans le projet.
+    pub fn is_dirty(&self) -> bool {
+        self.active.is_some() || !self.ready.is_empty()
+    }
+
+    pub fn active(&self) -> Option<&Draft> {
+        self.active.as_ref()
+    }
+
+    pub fn text(&self, key: FieldKey) -> Option<&str> {
+        let active = self.active.as_ref().filter(|d| d.key == key);
+        active.map(|d| d.text.as_str())
+    }
+
+    /// Nouveau texte tapé dans ce champ. Un brouillon d'un autre champ est d'abord validé.
+    pub fn edit(&mut self, key: FieldKey, text: String) {
+        if self.active.as_ref().is_some_and(|d| d.key != key) {
+            self.validate();
+        }
+        self.active = Some(Draft { key, text });
+    }
+
+    pub fn validate(&mut self) {
+        self.ready.extend(self.active.take());
+    }
+
+    /// Échap : le champ reprend sa valeur d'origine.
+    pub fn cancel(&mut self, key: FieldKey) {
+        self.active.take_if(|d| d.key == key);
+    }
+
+    /// Les saisies validées, à écrire maintenant.
+    pub fn take_ready(&mut self) -> Vec<Draft> {
+        std::mem::take(&mut self.ready)
+    }
+}
+
+/// Commande qui écrit cette saisie. `None` si l'élément n'existe plus ou si rien ne change.
+pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option<Command> {
+    let FieldKey { target, slot } = draft.key;
+    let text = draft.text.trim();
+    match slot {
+        Slot::Name | Slot::Description => {
+            let before = project.get(target);
+            let mut entity = before
+                .clone()
+                .or_else(|| default_return_value(project, target))?;
+            *text_of(&mut entity, slot)? = text.to_owned();
+            put(before, entity)
+        }
+        Slot::Type => {
+            let ty = labels.parse(text, system_of(project, target)?);
+            with_type_spec(project, target, |spec| spec.ty = ty)
+        }
+        Slot::Value => match target {
+            EntityId::MetadataValue(system, field) => Some(Command::SetMetadata {
+                system,
+                field,
+                content: (!text.is_empty()).then(|| MetadataContent::Text(text.to_owned())),
+            }),
+            _ => None,
+        },
+        Slot::Option(option) => with_options(project, target, |options| {
+            if text.is_empty() {
+                // Une option vide serait impossible à choisir : l'ancien nom reste.
+                return;
+            }
+            if let Some(o) = options.iter_mut().find(|o| o.id == option) {
+                text.clone_into(&mut o.label);
+            }
+        }),
+        _ if text.is_empty() => None,
+        Slot::NewOption => with_options(project, target, |options| {
+            options.push(MetadataOption {
+                id: MetadataOptionId::new(),
+                label: text.to_owned(),
+            });
+        }),
+        Slot::NewAttribute => {
+            let EntityId::Class(class) = target else {
+                return None;
+            };
+            let (name, spec) = split_typed(project, labels, target, text)?;
+            let last = project.attributes_of(class).last().map(|a| a.order);
+            create(Attribute {
+                id: AttributeId::new(),
+                class,
+                name,
+                description: String::new(),
+                spec,
+                order: next(last),
+            })
+        }
+        Slot::NewMethod => {
+            let EntityId::Class(class) = target else {
+                return None;
+            };
+            // « calculer() » et « calculer » désignent la même méthode.
+            let name = text.strip_suffix("()").unwrap_or(text).to_owned();
+            let last = project.methods_of(class).last().map(|m| m.order);
+            create(Method {
+                id: MethodId::new(),
+                class,
+                name,
+                description: String::new(),
+                order: next(last),
+            })
+        }
+        Slot::NewParameter => {
+            let EntityId::Method(method) = target else {
+                return None;
+            };
+            let (name, spec) = split_typed(project, labels, target, text)?;
+            let last = project.parameters_of(method).last().map(|p| p.order);
+            create(Parameter {
+                id: ParameterId::new(),
+                method,
+                name,
+                description: String::new(),
+                spec,
+                order: next(last),
+            })
+        }
+        Slot::NewField => {
+            let EntityId::System(owner) = target else {
+                return None;
+            };
+            let last = project.fields_defined_by(owner).last().map(|f| f.order);
+            create(MetadataField {
+                id: MetadataFieldId::new(),
+                owner,
+                name: text.to_owned(),
+                description: String::new(),
+                kind: MetadataKind::FreeText,
+                required: false,
+                order: next(last),
+            })
+        }
+    }
+}
+
+fn next(last: Option<i32>) -> i32 {
+    last.map_or(0, |order| order.saturating_add(1))
+}
+
+fn create(entity: impl Into<Entity>) -> Option<Command> {
+    Some(Command::Create(entity.into()))
+}
+
+/// Crée ou remplace ; rien si l'élément est déjà ainsi. Un retour vidé de tout contenu disparaît :
+/// la méthode ne renvoie plus rien.
+fn put(before: Option<Entity>, entity: Entity) -> Option<Command> {
+    let empty_return = matches!(
+        &entity,
+        Entity::ReturnValue(r) if r.spec == TypeSpec::default() && r.description.is_empty()
+    );
+    match before {
+        Some(before) if before == entity => None,
+        Some(before) if empty_return => Some(Command::Delete(vec![before.id()])),
+        Some(_) => Some(Command::Update(entity)),
+        None if empty_return => None,
+        None => Some(Command::Create(entity)),
+    }
+}
+
+fn default_return_value(project: &Project, id: EntityId) -> Option<Entity> {
+    match id {
+        EntityId::ReturnValue(method) => project.method(method).map(|_| {
+            Entity::ReturnValue(ReturnValue {
+                method,
+                description: String::new(),
+                spec: TypeSpec::default(),
+            })
+        }),
+        _ => None,
+    }
+}
+
+fn text_of(entity: &mut Entity, slot: Slot) -> Option<&mut String> {
+    Some(match (entity, slot) {
+        (Entity::System(e), Slot::Name) => &mut e.name,
+        (Entity::System(e), _) => &mut e.description,
+        (Entity::MetadataField(e), Slot::Name) => &mut e.name,
+        (Entity::MetadataField(e), _) => &mut e.description,
+        (Entity::Class(e), Slot::Name) => &mut e.name,
+        (Entity::Class(e), _) => &mut e.description,
+        (Entity::Attribute(e), Slot::Name) => &mut e.name,
+        (Entity::Attribute(e), _) => &mut e.description,
+        (Entity::Method(e), Slot::Name) => &mut e.name,
+        (Entity::Method(e), _) => &mut e.description,
+        (Entity::Parameter(e), Slot::Name) => &mut e.name,
+        (Entity::Parameter(e), _) => &mut e.description,
+        (Entity::Dependency(e), Slot::Description) => &mut e.description,
+        (Entity::ReturnValue(e), Slot::Description) => &mut e.description,
+        _ => return None,
+    })
+}
+
+/// Système de la classe qui possède cet élément.
+pub fn system_of(project: &Project, id: EntityId) -> Option<SystemId> {
+    project
+        .class(project.owning_class(id)?)
+        .map(|class| class.system)
+}
+
+/// Modifie le type ou le passage d'un attribut, d'un paramètre ou d'un retour.
+pub fn with_type_spec(
+    project: &Project,
+    target: EntityId,
+    edit: impl FnOnce(&mut TypeSpec),
+) -> Option<Command> {
+    let before = project.get(target);
+    let mut entity = before
+        .clone()
+        .or_else(|| default_return_value(project, target))?;
+    edit(match &mut entity {
+        Entity::Attribute(e) => &mut e.spec,
+        Entity::Parameter(e) => &mut e.spec,
+        Entity::ReturnValue(e) => &mut e.spec,
+        _ => return None,
+    });
+    put(before, entity)
+}
+
+/// Modifie les options d'un champ de métadonnées de type liste.
+pub fn with_options(
+    project: &Project,
+    target: EntityId,
+    edit: impl FnOnce(&mut Vec<MetadataOption>),
+) -> Option<Command> {
+    let before = project.get(target)?;
+    let mut entity = before.clone();
+    match &mut entity {
+        Entity::MetadataField(MetadataField {
+            kind: MetadataKind::Enumeration(options),
+            ..
+        }) => edit(options),
+        _ => return None,
+    }
+    put(Some(before), entity)
+}
+
+/// « quantité: u32 » crée d'un coup le nom et le type.
+fn split_typed(
+    project: &Project,
+    labels: &ClassLabels,
+    owner: EntityId,
+    text: &str,
+) -> Option<(String, TypeSpec)> {
+    let system = system_of(project, owner)?;
+    let (name, ty) = match text.split_once(':') {
+        Some((name, ty)) if !name.trim().is_empty() => (name.trim(), labels.parse(ty, system)),
+        _ => (text, TypeRef::Unspecified),
+    };
+    let spec = TypeSpec {
+        ty,
+        ..TypeSpec::default()
+    };
+    Some((name.to_owned(), spec))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use archibald_core::{Change, ChangeSet, Class, ClassId, Position, Workspace};
+    use archibald_i18n::Lang;
+
+    struct Fixture {
+        workspace: Workspace,
+        class: ClassId,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let mut project = Project::new("P");
+            let class = Class::new(project.root(), "Panier", Position::default());
+            let id = class.id;
+            project.apply(&ChangeSet(vec![Change::created(class)]));
+            Self {
+                workspace: Workspace::new(project),
+                class: id,
+            }
+        }
+
+        fn project(&self) -> &Project {
+            self.workspace.project()
+        }
+
+        fn type_in(&mut self, target: EntityId, slot: Slot, text: &str) -> bool {
+            let draft = Draft {
+                key: FieldKey::new(target, slot),
+                text: text.into(),
+            };
+            let labels = ClassLabels::new(self.project(), Lang::Fr);
+            match command(self.project(), &labels, &draft) {
+                Some(command) => !self.workspace.execute(command).unwrap().is_empty(),
+                None => false,
+            }
+        }
+    }
+
+    #[test]
+    fn editing_another_field_validates_the_previous_one() {
+        let project = Project::new("P");
+        let key = |slot| FieldKey::new(EntityId::System(project.root()), slot);
+        let mut drafts = Drafts::default();
+        drafts.edit(key(Slot::Name), "Nou".into());
+        drafts.edit(key(Slot::Name), "Nouveau".into());
+        assert_eq!(drafts.text(key(Slot::Name)), Some("Nouveau"));
+        drafts.edit(key(Slot::Description), "x".into());
+        let ready = drafts.take_ready();
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].text, "Nouveau");
+        drafts.cancel(key(Slot::Name));
+        assert!(drafts.is_dirty(), "another field's Escape has no effect");
+        drafts.cancel(key(Slot::Description));
+        assert!(!drafts.is_dirty());
+    }
+
+    #[test]
+    fn a_name_is_trimmed_and_an_unchanged_one_writes_nothing() {
+        let mut f = Fixture::new();
+        let class = EntityId::Class(f.class);
+        assert!(f.type_in(class, Slot::Name, "  Chariot "));
+        assert_eq!(f.project().class(f.class).unwrap().name, "Chariot");
+        assert!(!f.type_in(class, Slot::Name, "Chariot"));
+    }
+
+    #[test]
+    fn quick_add_reads_name_and_type_and_keeps_the_order() {
+        let mut f = Fixture::new();
+        let class = EntityId::Class(f.class);
+        assert!(f.type_in(class, Slot::NewAttribute, "quantité : u32"));
+        assert!(f.type_in(class, Slot::NewAttribute, "parent: Panier"));
+        assert!(f.type_in(class, Slot::NewAttribute, "note"));
+        assert!(!f.type_in(class, Slot::NewAttribute, "   "));
+        let all = f.project().attributes_of(f.class);
+        let names: Vec<_> = all.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["quantité", "parent", "note"]);
+        assert_eq!(all[0].spec.ty, TypeRef::External("u32".into()));
+        assert_eq!(all[1].spec.ty, TypeRef::Class(f.class));
+        assert_eq!(all[2].spec.ty, TypeRef::Unspecified);
+    }
+
+    #[test]
+    fn a_return_value_appears_and_disappears_with_its_content() {
+        let mut f = Fixture::new();
+        f.type_in(EntityId::Class(f.class), Slot::NewMethod, "total()");
+        let method = f.project().methods_of(f.class)[0].clone();
+        assert_eq!(method.name, "total");
+        let target = EntityId::ReturnValue(method.id);
+        assert!(!f.type_in(target, Slot::Type, ""));
+        assert!(f.type_in(target, Slot::Type, "Montant"));
+        assert!(f.type_in(target, Slot::Description, "TTC"));
+        assert!(f.type_in(target, Slot::Type, ""));
+        assert!(f.project().return_value(method.id).is_some());
+        assert!(f.type_in(target, Slot::Description, ""));
+        assert!(f.project().return_value(method.id).is_none());
+    }
+
+    #[test]
+    fn options_can_be_added_and_renamed_but_not_emptied() {
+        let mut f = Fixture::new();
+        let root = f.project().root();
+        assert!(f.type_in(EntityId::System(root), Slot::NewField, "Équipe"));
+        let mut field = f.project().fields_defined_by(root)[0].clone();
+        let target = EntityId::MetadataField(field.id);
+        assert!(!f.type_in(target, Slot::NewOption, "Web"), "free text");
+        field.kind = MetadataKind::Enumeration(Vec::new());
+        f.workspace.execute(Command::Update(field.into())).unwrap();
+        assert!(f.type_in(target, Slot::NewOption, "Web"));
+        let option = |f: &Fixture| match &f.project().fields_defined_by(root)[0].kind {
+            MetadataKind::Enumeration(options) => options[0].clone(),
+            MetadataKind::FreeText => panic!("enumeration expected"),
+        };
+        let id = option(&f).id;
+        assert!(!f.type_in(target, Slot::Option(id), " "));
+        assert!(f.type_in(target, Slot::Option(id), "Mobile"));
+        assert_eq!(option(&f).label, "Mobile");
+    }
+
+    #[test]
+    fn a_draft_for_a_vanished_element_writes_nothing() {
+        let mut f = Fixture::new();
+        let class = EntityId::Class(f.class);
+        f.workspace.execute(Command::Delete(vec![class])).unwrap();
+        assert!(!f.type_in(class, Slot::Name, "Fantôme"));
+        assert!(!f.type_in(class, Slot::NewAttribute, "x: y"));
+    }
+}

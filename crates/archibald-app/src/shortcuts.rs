@@ -1,0 +1,176 @@
+//! Raccourcis clavier : lecture et liste affichée par F1.
+
+use crate::{
+    action::{Action, PickerPurpose},
+    dialog, widgets,
+};
+use archibald_i18n::Lang;
+use egui::{Context, Grid, Key, KeyboardShortcut, Label, Modifiers, RichText};
+
+const CTRL: Modifiers = Modifiers::COMMAND;
+const CTRL_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+
+/// Où se trouve l'utilisateur, pour n'activer que ce qui a un sens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Home,
+    Editor {
+        /// Une saisie est en cours : annuler et rétablir appartiennent au champ.
+        typing: bool,
+    },
+}
+
+/// Actions demandées au clavier. Les touches reconnues sont retirées de l'entrée ; aucune n'est une
+/// frappe de texte, un champ actif ne perd donc rien.
+pub fn read(ctx: &Context, place: Place) -> Vec<Action> {
+    let mut out = Vec::new();
+    ctx.input_mut(|i| {
+        let mut on = |modifiers, key, action: Action| {
+            if i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)) {
+                out.push(action);
+            }
+        };
+        on(Modifiers::NONE, Key::F1, Action::ShowShortcuts);
+        on(CTRL, Key::O, Action::AskOpenProject);
+        match place {
+            Place::Home => on(CTRL, Key::N, Action::AskNewProject),
+            Place::Editor { typing } => {
+                if !typing {
+                    // Le plus précis d'abord : Ctrl+Z accepterait aussi Ctrl+Maj+Z.
+                    on(CTRL_SHIFT, Key::Z, Action::Redo);
+                    on(CTRL, Key::Z, Action::Undo);
+                    on(CTRL, Key::Y, Action::Redo);
+                }
+                on(CTRL_SHIFT, Key::N, Action::NewClass);
+                on(CTRL, Key::N, Action::NewSystem);
+                on(CTRL, Key::E, Action::ShowExport);
+                on(CTRL, Key::P, Action::Pick(PickerPurpose::Search));
+                on(CTRL, Key::F, Action::Pick(PickerPurpose::Search));
+            }
+        }
+    });
+    out
+}
+
+/// Nom traduit d'une combinaison (`Ctrl+Maj+Z`), avec la touche Commande sur Mac.
+pub fn keys(lang: Lang, key: &'static str) -> String {
+    let text = lang.tr(key);
+    if cfg!(target_os = "macos") {
+        text.replace("Ctrl", "Cmd")
+    } else {
+        text.to_owned()
+    }
+}
+
+const PROJECT: [(&str, &str); 9] = [
+    ("keys.new_system", "bar.new_system"),
+    ("keys.new_class", "bar.new_class"),
+    ("keys.undo", "bar.undo"),
+    ("keys.redo", "bar.redo"),
+    ("keys.search", "bar.search"),
+    ("keys.export", "bar.export"),
+    ("keys.open", "home.open"),
+    ("keys.new_project", "shortcuts.new_project"),
+    ("keys.help", "shortcuts.title"),
+];
+
+const GRAPH: [(&str, &str); 11] = [
+    ("keys.arrows", "shortcuts.arrows"),
+    ("keys.nudge", "shortcuts.nudge"),
+    ("keys.enter", "shortcuts.enter"),
+    ("keys.rename", "shortcuts.rename"),
+    ("keys.parent", "shortcuts.parent"),
+    ("keys.link", "shortcuts.link"),
+    ("keys.edges", "shortcuts.edges"),
+    ("keys.delete", "shortcuts.delete"),
+    ("keys.pan", "shortcuts.pan"),
+    ("keys.zoom", "shortcuts.zoom"),
+    ("keys.fit", "shortcuts.fit"),
+];
+
+const TYPING: [(&str, &str); 3] = [
+    ("keys.enter", "shortcuts.validate"),
+    ("keys.newline", "shortcuts.newline"),
+    ("keys.escape", "shortcuts.cancel"),
+];
+
+/// Faux quand la fenêtre doit se fermer.
+pub fn show(ctx: &Context, lang: Lang) -> bool {
+    let title = lang.tr("shortcuts.title");
+    let close = lang.tr("app.close");
+    let ((), closed) = dialog::show(ctx, "shortcuts", title, close, 520.0, |ui, _| {
+        let groups: [(&'static str, &[(&'static str, &'static str)]); 3] = [
+            ("shortcuts.in_project", &PROJECT),
+            ("shortcuts.in_graph", &GRAPH),
+            ("shortcuts.in_field", &TYPING),
+        ];
+        for (index, (title, lines)) in groups.into_iter().enumerate() {
+            if index > 0 {
+                widgets::section(ui, lang.tr(title));
+            } else {
+                widgets::heading(ui, lang.tr(title));
+            }
+            Grid::new(title)
+                .num_columns(2)
+                .min_col_width(170.0)
+                .min_row_height(0.0)
+                .spacing([16.0, 7.0])
+                .show(ui, |ui| {
+                    for (shortcut, text) in lines {
+                        let shortcut = RichText::new(keys(lang, shortcut)).monospace();
+                        ui.label(shortcut);
+                        ui.add(Label::new(lang.tr(text)).wrap());
+                        ui.end_row();
+                    }
+                });
+        }
+    });
+    !closed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(place: Place, modifiers: Modifiers, key: Key) -> Vec<Action> {
+        let ctx = Context::default();
+        let event = egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let input = egui::RawInput {
+            events: vec![egui::Event::ModifiersChanged(modifiers), event],
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let mut output = ctx.run_ui(input, |ui| out.extend(read(ui.ctx(), place)));
+        output.textures_delta.clear();
+        out
+    }
+
+    #[test]
+    fn undo_and_redo_are_told_apart() {
+        let editor = Place::Editor { typing: false };
+        assert_eq!(press(editor, CTRL, Key::Z), [Action::Undo]);
+        assert_eq!(press(editor, CTRL_SHIFT, Key::Z), [Action::Redo]);
+        assert_eq!(press(editor, CTRL, Key::Y), [Action::Redo]);
+        assert_eq!(press(editor, CTRL_SHIFT, Key::N), [Action::NewClass]);
+    }
+
+    #[test]
+    fn a_field_keeps_its_own_undo_and_every_letter() {
+        let typing = Place::Editor { typing: true };
+        assert_eq!(press(typing, CTRL, Key::Z), []);
+        assert_eq!(press(typing, Modifiers::NONE, Key::N), []);
+        assert_eq!(press(typing, CTRL, Key::E), [Action::ShowExport]);
+    }
+
+    #[test]
+    fn home_creates_projects_and_the_editor_systems() {
+        assert_eq!(press(Place::Home, CTRL, Key::N), [Action::AskNewProject]);
+        assert_eq!(press(Place::Home, CTRL, Key::Z), []);
+    }
+}

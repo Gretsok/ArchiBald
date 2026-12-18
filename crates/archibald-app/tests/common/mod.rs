@@ -1,0 +1,419 @@
+//! L'application complète dans un harnais, sur de vraies bases SQLite temporaires.
+#![allow(dead_code, reason = "each test file uses its own part")]
+
+pub mod ai;
+pub mod demo;
+
+use archibald_app::{
+    app::{ArchiBald, Services},
+    files::Files,
+    session::{
+        backend::{Backend, Connector, Failure, FailureKind, Opened, Reviewed, Stores},
+        worker::Timing,
+    },
+    settings::{Settings, ThemeChoice},
+};
+use archibald_core::{ChangeSet, Project};
+use archibald_i18n::Lang;
+use archibald_store::{
+    Commit, Location, LoggedCommit, Pulse, Revision, Signature, Snapshot, Store, Transaction,
+    TransactionId, TransactionSnapshot,
+};
+use egui::accesskit::Role;
+use egui_kittest::{
+    Harness, Node, SnapshotResults,
+    kittest::{NodeT, Queryable},
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub fn now_ms() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    i64::try_from(now.as_millis()).unwrap()
+}
+
+/// Dialogues de fichiers simulés : renvoient le chemin préparé par le test.
+#[derive(Clone, Default)]
+pub struct FakeFiles(pub Arc<Mutex<Option<PathBuf>>>);
+
+impl Files for FakeFiles {
+    fn open_project(&mut self, _: &str, _: &eframe::Frame) -> Option<PathBuf> {
+        self.0.lock().unwrap().take()
+    }
+    fn save_as(&mut self, _: &str, _: &Path, _: &eframe::Frame) -> Option<PathBuf> {
+        self.0.lock().unwrap().take()
+    }
+}
+
+/// Vraie base dont les écritures échouent à la demande.
+struct Breakable {
+    broken: Arc<AtomicBool>,
+}
+
+struct BreakableStore {
+    inner: Box<dyn Backend>,
+    broken: Arc<AtomicBool>,
+}
+
+impl BreakableStore {
+    fn check(&self) -> Result<(), Failure> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(Failure {
+                kind: FailureKind::Other,
+                detail: "disk full".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Breakable {
+    fn wrap(&self, (inner, snapshot): Opened) -> Opened {
+        let broken = self.broken.clone();
+        (Box::new(BreakableStore { inner, broken }), snapshot)
+    }
+}
+
+impl Connector for Breakable {
+    fn open(&self, location: &Location) -> Result<Opened, Failure> {
+        Stores.open(location).map(|o| self.wrap(o))
+    }
+    fn create(&self, location: &Location, project: &Project) -> Result<Opened, Failure> {
+        Stores.create(location, project).map(|o| self.wrap(o))
+    }
+}
+
+impl Backend for BreakableStore {
+    fn load(&mut self) -> Result<Snapshot, Failure> {
+        self.inner.load()
+    }
+    fn pulse(&mut self) -> Result<Pulse, Failure> {
+        self.inner.pulse()
+    }
+    fn commit(
+        &mut self,
+        expected: Option<Revision>,
+        changes: &ChangeSet,
+        by: &Signature,
+    ) -> Result<Commit, Failure> {
+        self.check()?;
+        self.inner.commit(expected, changes, by)
+    }
+    fn history(&mut self, before: Option<i64>, limit: usize) -> Result<Vec<LoggedCommit>, Failure> {
+        self.inner.history(before, limit)
+    }
+    fn begin(&mut self, by: &Signature) -> Result<TransactionSnapshot, Failure> {
+        self.inner.begin(by)
+    }
+    fn transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
+        self.inner.transactions()
+    }
+    fn transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure> {
+        self.inner.transaction(id)
+    }
+    fn commit_to(
+        &mut self,
+        to: Reviewed,
+        changes: &ChangeSet,
+        by: &Signature,
+    ) -> Result<Transaction, Failure> {
+        self.check()?;
+        self.inner.commit_to(to, changes, by)
+    }
+    fn discard(&mut self, id: TransactionId) -> Result<(), Failure> {
+        self.inner.discard(id)
+    }
+    fn apply(
+        &mut self,
+        reviewed: Reviewed,
+        expected: Revision,
+        merged: &ChangeSet,
+        by: &Signature,
+    ) -> Result<Commit, Failure> {
+        self.inner.apply(reviewed, expected, merged, by)
+    }
+}
+
+pub struct Options {
+    pub lang: Lang,
+    pub theme: ThemeChoice,
+    pub size: [f32; 2],
+    pub ui_scale: u16,
+    /// Réglages de départ, complétés par les champs ci-dessus.
+    pub settings: Settings,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            lang: Lang::Fr,
+            theme: ThemeChoice::Light,
+            size: [1280.0, 800.0],
+            ui_scale: 100,
+            settings: Settings::default(),
+        }
+    }
+}
+
+pub struct App {
+    pub harness: Harness<'static, ArchiBald>,
+    pub dir: tempfile::TempDir,
+    pub files: FakeFiles,
+    pub broken: Arc<AtomicBool>,
+}
+
+impl App {
+    pub fn home(options: Options) -> Self {
+        Self::start(options, None)
+    }
+
+    /// Ouvre la boutique de démonstration.
+    pub fn shop(options: Options) -> Self {
+        Self::start(options, Some(demo::shop()))
+    }
+
+    fn start(options: Options, project: Option<Project>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path = dir.path().join("settings.toml");
+        let settings = Settings {
+            lang: Some(options.lang),
+            theme: options.theme,
+            ui_scale: options.ui_scale,
+            ..options.settings
+        };
+        settings.save(&settings_path).unwrap();
+        let path = project.map(|project| {
+            let path = dir.path().join("Boutique.archibald");
+            Store::create(&Location::Sqlite(path.clone()), &project).unwrap();
+            path
+        });
+        let files = FakeFiles::default();
+        let broken = Arc::new(AtomicBool::new(false));
+        let services = Services {
+            connector: Arc::new(Breakable {
+                broken: broken.clone(),
+            }),
+            files: Box::new(files.clone()),
+            timing: Timing {
+                poll: Duration::from_millis(40),
+                ..Timing::default()
+            },
+            settings_path: Some(settings_path),
+            now_ms,
+            ai_server: Some(dir.path().join("archibald-mcp.exe")),
+            author: "Camille".into(),
+        };
+        let theme = match options.theme {
+            ThemeChoice::Dark => egui::Theme::Dark,
+            _ => egui::Theme::Light,
+        };
+        let opens = path.is_some();
+        let harness = Harness::builder()
+            .with_size(options.size)
+            // Proche du temps réel que prend une image de `until` : avec le pas d'origine (250 ms),
+            // les messages s'effaçaient avant qu'une base un peu lente ait répondu.
+            .with_step_dt(0.01)
+            .with_max_steps(400)
+            .with_theme(theme)
+            .build_eframe(move |cc| ArchiBald::new(&cc.egui_ctx, services, path));
+        let mut app = Self {
+            harness,
+            dir,
+            files,
+            broken,
+        };
+        if opens {
+            app.until("project opened", |app| {
+                app.harness.state().editor().is_some()
+            });
+        }
+        app.settle();
+        app
+    }
+
+    /// Laisse l'interface et le fil de la base finir.
+    pub fn settle(&mut self) {
+        self.harness.run();
+        for _ in 0..200 {
+            let editor = self.harness.state().editor();
+            let waiting = editor.is_some_and(|e| {
+                e.session.status() == archibald_app::session::SyncStatus::Saving
+                    || !e.session.is_examined()
+            });
+            if !waiting {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
+        }
+        self.harness.run();
+    }
+
+    #[track_caller]
+    pub fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        for _ in 0..1000 {
+            self.harness.step();
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for: {what}");
+    }
+
+    pub fn project(&self) -> &Project {
+        self.harness.state().editor().unwrap().session.project()
+    }
+
+    /// Ce qui est vraiment sur le disque.
+    pub fn stored(&self, file: &str) -> Project {
+        let location = Location::Sqlite(self.dir.path().join(file));
+        Store::open(&location).unwrap().1.project
+    }
+
+    /// Attend un bouton précis. Pour une fenêtre qui lit la base, c'est le seul signe sûr : un texte
+    /// peut déjà se trouver derrière elle, dans le graphe.
+    #[track_caller]
+    pub fn until_button(&mut self, name: &str) {
+        self.until(name, |app| {
+            app.harness
+                .query_by_role_and_label(Role::Button, name)
+                .is_some()
+        });
+    }
+
+    #[track_caller]
+    pub fn button<'a>(&'a self, name: &'a str) -> Node<'a> {
+        self.harness.get_by_role_and_label(Role::Button, name)
+    }
+
+    #[track_caller]
+    pub fn click(&mut self, name: &str) {
+        self.button(name).click();
+        self.settle();
+    }
+
+    #[track_caller]
+    pub fn menu(&mut self, menu: &str, item: &str) {
+        self.click(menu);
+        self.click(item);
+    }
+
+    /// Bouton dont le nom contient ce texte.
+    #[track_caller]
+    pub fn click_containing(&mut self, text: &str) {
+        let mut buttons = self.harness.query_all_by(|n| {
+            n.role() == Role::Button && n.label().is_some_and(|l| l.contains(text))
+        });
+        let button = buttons.next().unwrap_or_else(|| panic!("no button {text}"));
+        button.click();
+        drop(buttons);
+        self.settle();
+    }
+
+    /// Premier choix dont le nom commence ainsi.
+    #[track_caller]
+    pub fn choose(&mut self, text: &str) {
+        let mut choices = self.harness.query_all_by(|n| {
+            n.role() == Role::RadioButton && n.label().is_some_and(|l| l.starts_with(text))
+        });
+        choices
+            .next()
+            .unwrap_or_else(|| panic!("no choice {text}"))
+            .click();
+        drop(choices);
+        self.settle();
+    }
+
+    pub fn is_disabled(&self, name: &str) -> bool {
+        self.button(name).accesskit_node().is_disabled()
+    }
+
+    pub fn in_transaction(&self) -> bool {
+        let editor = self.harness.state().editor();
+        editor.is_some_and(|e| e.session.transaction().is_some())
+    }
+
+    /// Remplace le contenu d'un champ, sans le valider.
+    #[track_caller]
+    pub fn fill(&mut self, label: &str, text: &str) {
+        self.field(label).click();
+        self.harness.run();
+        self.harness
+            .key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        self.field(label).type_text(text);
+        self.harness.run();
+    }
+
+    #[track_caller]
+    pub fn field<'a>(&'a self, label: &'a str) -> Node<'a> {
+        self.harness
+            .get_all_by_label(label)
+            .find(|n| {
+                matches!(
+                    n.accesskit_node().role(),
+                    Role::TextInput | Role::MultilineTextInput | Role::PasswordInput
+                )
+            })
+            .unwrap_or_else(|| panic!("no text field {label}"))
+    }
+
+    pub fn key(&mut self, key: egui::Key) {
+        self.harness.key_press(key);
+        self.settle();
+    }
+
+    pub fn shortcut(&mut self, modifiers: egui::Modifiers, key: egui::Key) {
+        self.harness.key_press_modifiers(modifiers, key);
+        self.settle();
+    }
+
+    /// Va à un élément par la recherche, comme un utilisateur.
+    pub fn go_to(&mut self, name: &str) {
+        self.shortcut(egui::Modifiers::COMMAND, egui::Key::P);
+        let search = self
+            .harness
+            .state()
+            .settings()
+            .lang()
+            .tr("picker.search_title");
+        self.field(search).type_text(name);
+        self.settle();
+        self.key(egui::Key::Enter);
+    }
+
+    pub fn has(&self, text: &str) -> bool {
+        self.harness
+            .query_all_by_label_contains(text)
+            .next()
+            .is_some()
+    }
+
+    pub fn snapshot(&mut self, shots: &mut SnapshotResults, name: &str) {
+        self.snapshot_without(shots, name, &[]);
+    }
+
+    /// Cache aussi ce qui change à chaque exécution.
+    pub fn snapshot_without(
+        &mut self,
+        shots: &mut SnapshotResults,
+        name: &str,
+        hidden: &[egui::Rect],
+    ) {
+        self.settle();
+        // Sans pointeur ni curseur clignotant dans l'image.
+        self.harness.remove_cursor();
+        self.harness.run();
+        for rect in hidden {
+            self.harness.mask(*rect);
+        }
+        self.harness.snapshot(name);
+        shots.extend(self.harness.take_snapshot_results());
+    }
+}

@@ -1,0 +1,40 @@
+---
+source: crates/archibald-export/tests/export.rs
+expression: "to_json(&p, p.root())"
+---
+{
+ "format_version": 1,
+ "project": {
+  "id": "00000000-0000-0000-0000-000000000001",
+  "name": "Vide"
+ },
+ "scope": {
+  "id": "00000000-0000-0000-0000-000000000001",
+  "path": [
+   "Vide"
+  ]
+ },
+ "ancestors": [],
+ "external_systems": [],
+ "issues": [],
+ "system": {
+  "id": "00000000-0000-0000-0000-000000000001",
+  "name": "Vide",
+  "path": [
+   "Vide"
+  ],
+  "description": "",
+  "strict_dependencies": false,
+  "position": {
+   "x": 0.0,
+   "y": 0.0
+  },
+  "metadata": [],
+  "missing_required_metadata": [],
+  "metadata_fields": [],
+  "dependencies": [],
+  "used_by": [],
+  "classes": [],
+  "children": []
+ }
+}

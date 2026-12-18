@@ -1,0 +1,1678 @@
+//! La même suite tourne sur SQLite (toujours) et sur PostgreSQL (si `ARCHIBALD_TEST_POSTGRES`
+//! contient une URL : une base temporaire par test, supprimée à la fin).
+
+use archibald_core::*;
+use archibald_store::{
+    Location, PostgresConfig, Revision, Signature, Store, StoreError, TransactionId,
+    TransactionStatus,
+};
+use std::fs;
+
+// --- Banc d'essai ---
+
+struct Pg {
+    admin: postgres::Config,
+    name: String,
+}
+
+impl Drop for Pg {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.admin.connect(postgres::NoTls) {
+            let _ = c.batch_execute(&format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                self.name
+            ));
+        }
+    }
+}
+
+struct Env {
+    location: Location,
+    dir: tempfile::TempDir,
+    pg: Option<Pg>,
+}
+
+impl Env {
+    fn sqlite() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let location = Location::Sqlite(dir.path().join("project.archibald"));
+        Self {
+            location,
+            dir,
+            pg: None,
+        }
+    }
+
+    fn postgres() -> Option<Self> {
+        let url = std::env::var("ARCHIBALD_TEST_POSTGRES").ok()?;
+        let admin: postgres::Config = url.parse().expect("ARCHIBALD_TEST_POSTGRES invalide");
+        let name = format!("archibald_test_{}", uuid::Uuid::now_v7().simple());
+        let mut c = admin
+            .connect(postgres::NoTls)
+            .expect("connexion PostgreSQL");
+        c.batch_execute(&format!("CREATE DATABASE {name}")).unwrap();
+        let mut cfg = PostgresConfig::from_url(&url).unwrap();
+        cfg.database = name.clone();
+        Some(Self {
+            location: Location::Postgres(cfg),
+            dir: tempfile::tempdir().unwrap(),
+            pg: Some(Pg { admin, name }),
+        })
+    }
+
+    /// Exécute du SQL directement sur la base, hors de `Store`.
+    fn raw(&self, sql: &str) {
+        match (&self.location, &self.pg) {
+            (Location::Sqlite(p), _) => rusqlite::Connection::open(p)
+                .unwrap()
+                .execute_batch(sql)
+                .unwrap(),
+            (_, Some(pg)) => {
+                let mut cfg = pg.admin.clone();
+                cfg.dbname(&pg.name);
+                cfg.connect(postgres::NoTls)
+                    .unwrap()
+                    .batch_execute(sql)
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn each_backend(test: impl Fn(&Env)) {
+    test(&Env::sqlite());
+    match Env::postgres() {
+        Some(env) => test(&env),
+        None => eprintln!("ARCHIBALD_TEST_POSTGRES absent : suite PostgreSQL ignorée"),
+    }
+}
+
+// --- Données ---
+
+struct Sample {
+    project: Project,
+    root: SystemId,
+    a: SystemId,
+    b: SystemId,
+    a1: SystemId,
+    c1: ClassId,
+    c2: ClassId,
+    field_enum: MetadataFieldId,
+    opt1: MetadataOptionId,
+    opt2: MetadataOptionId,
+    att_class: AttributeId,
+    method: MethodId,
+    param: ParameterId,
+    dep: DependencyId,
+}
+
+fn sample() -> Sample {
+    let mut project = Project::new("Démo \"quoted\" l'été");
+    let root = project.root();
+    let mut a = System::new(Some(root), "A", Position::new(1.5, -2.25));
+    a.description = "décrit\nsur deux lignes".into();
+    a.strict_dependencies = true;
+    let b = System::new(Some(root), "B", Position::new(0.1, 3.0));
+    let a1 = System::new(Some(a.id), "A1", Position::default());
+    let f_text = MetadataField {
+        id: MetadataFieldId::new(),
+        owner: root,
+        name: "Owner".into(),
+        description: "who".into(),
+        kind: MetadataKind::FreeText,
+        required: true,
+        order: 1,
+    };
+    let opt1 = MetadataOption {
+        id: MetadataOptionId::new(),
+        label: "Alpha".into(),
+    };
+    let opt2 = MetadataOption {
+        id: MetadataOptionId::new(),
+        label: "Beta".into(),
+    };
+    let f_enum = MetadataField {
+        id: MetadataFieldId::new(),
+        owner: a.id,
+        name: "Level".into(),
+        description: String::new(),
+        kind: MetadataKind::Enumeration(vec![opt2.clone(), opt1.clone()]),
+        required: false,
+        order: -3,
+    };
+    let v_text = MetadataValue {
+        system: a.id,
+        field: f_text.id,
+        content: MetadataContent::Text("équipe \"core\"".into()),
+    };
+    let v_opt = MetadataValue {
+        system: a1.id,
+        field: f_enum.id,
+        content: MetadataContent::Option(opt1.id),
+    };
+    let dep = Dependency {
+        id: DependencyId::new(),
+        from: a.id,
+        to: b.id,
+        description: "A appelle B".into(),
+    };
+    let mut c1 = Class::new(a.id, "C1", Position::new(10.0, 20.5));
+    c1.attributes_exhaustive = true;
+    let c2 = Class::new(b.id, "C2", Position::new(-1.0, -1.0));
+    let att = |class: ClassId, name: &str, spec: TypeSpec, order: i32| Attribute {
+        id: AttributeId::new(),
+        class,
+        name: name.into(),
+        description: String::new(),
+        spec,
+        order,
+    };
+    let att_ext = att(
+        c1.id,
+        "bytes",
+        TypeSpec {
+            ty: TypeRef::External("Vec<u8>".into()),
+            passing: Passing::Copy,
+        },
+        0,
+    );
+    let att_class = att(
+        c1.id,
+        "peer",
+        TypeSpec {
+            ty: TypeRef::Class(c2.id),
+            passing: Passing::Reference,
+        },
+        1,
+    );
+    let att_none = att(c1.id, "free", TypeSpec::default(), 2);
+    let m1 = Method {
+        id: MethodId::new(),
+        class: c1.id,
+        name: "run".into(),
+        description: "d".into(),
+        order: 0,
+    };
+    let m2 = Method {
+        id: MethodId::new(),
+        class: c1.id,
+        name: "stop".into(),
+        description: String::new(),
+        order: 1,
+    };
+    let m3 = Method {
+        id: MethodId::new(),
+        class: c2.id,
+        name: "noop".into(),
+        description: String::new(),
+        order: 0,
+    };
+    let p1 = Parameter {
+        id: ParameterId::new(),
+        method: m1.id,
+        name: "n".into(),
+        description: String::new(),
+        spec: TypeSpec {
+            ty: TypeRef::External("u32".into()),
+            passing: Passing::Copy,
+        },
+        order: 0,
+    };
+    let p2 = Parameter {
+        id: ParameterId::new(),
+        method: m1.id,
+        name: "other".into(),
+        description: String::new(),
+        spec: TypeSpec {
+            ty: TypeRef::Class(c2.id),
+            passing: Passing::Unspecified,
+        },
+        order: 1,
+    };
+    let r1 = ReturnValue {
+        method: m1.id,
+        description: "self".into(),
+        spec: TypeSpec {
+            ty: TypeRef::Class(c1.id),
+            passing: Passing::Reference,
+        },
+    };
+    let r2 = ReturnValue {
+        method: m2.id,
+        description: String::new(),
+        spec: TypeSpec {
+            ty: TypeRef::External("()".into()),
+            passing: Passing::Unspecified,
+        },
+    };
+    let ids = (
+        a.id,
+        b.id,
+        a1.id,
+        c1.id,
+        c2.id,
+        f_enum.id,
+        opt1.id,
+        opt2.id,
+        att_class.id,
+        m1.id,
+        p2.id,
+        dep.id,
+    );
+    let entities: Vec<Entity> = vec![
+        a.into(),
+        b.into(),
+        a1.into(),
+        f_text.into(),
+        f_enum.into(),
+        v_text.into(),
+        v_opt.into(),
+        dep.into(),
+        c1.into(),
+        c2.into(),
+        att_ext.into(),
+        att_class.into(),
+        att_none.into(),
+        m1.into(),
+        m2.into(),
+        m3.into(),
+        p1.into(),
+        p2.into(),
+        r1.into(),
+        r2.into(),
+    ];
+    project.apply(&ChangeSet(
+        entities.into_iter().map(Change::created).collect(),
+    ));
+    Sample {
+        project,
+        root,
+        a: ids.0,
+        b: ids.1,
+        a1: ids.2,
+        c1: ids.3,
+        c2: ids.4,
+        field_enum: ids.5,
+        opt1: ids.6,
+        opt2: ids.7,
+        att_class: ids.8,
+        method: ids.9,
+        param: ids.10,
+        dep: ids.11,
+    }
+}
+
+fn create(env: &Env, project: &Project) -> Store {
+    Store::create(&env.location, project).unwrap().0
+}
+
+fn rev(n: i64) -> Revision {
+    Revision {
+        number: n,
+        updated_at_ms: 0,
+    }
+}
+
+// --- Aller-retour ---
+
+#[test]
+fn roundtrip_every_entity_kind() {
+    each_backend(|env| {
+        let s = sample();
+        let (mut store, revision) = Store::create(&env.location, &s.project).unwrap();
+        assert_eq!(revision.number, 0);
+        assert_eq!(store.load().unwrap().project, s.project);
+        let (_, snapshot) = Store::open(&env.location).unwrap();
+        assert_eq!(snapshot.project, s.project);
+        assert_eq!(snapshot.revision, revision);
+    });
+}
+
+#[test]
+fn unicode_and_quotes_survive() {
+    each_backend(|env| {
+        let mut p = Project::new("Pro'jet \"x\" \\ ; DROP TABLE systems; -- é 日本語 🦀");
+        let root = p.root();
+        let mut sys = System::new(Some(root), "it's \"A\"\n\ttab", Position::default());
+        sys.description = "ligne1\r\nligne2 ' \" \\ % _ ? $1 \u{1F980}".into();
+        let class = Class::new(sys.id, "Ça'va", Position::default());
+        let attr = Attribute {
+            id: AttributeId::new(),
+            class: class.id,
+            name: "n".into(),
+            description: String::new(),
+            spec: TypeSpec {
+                ty: TypeRef::External("Map<String, \"x\">".into()),
+                passing: Passing::Copy,
+            },
+            order: i32::MIN,
+        };
+        p.apply(&ChangeSet(vec![
+            Change::created(sys),
+            Change::created(class),
+            Change::created(attr),
+        ]));
+        let mut store = create(env, &p);
+        assert_eq!(store.load().unwrap().project, p);
+    });
+}
+
+// --- Écritures incrémentales ---
+
+#[test]
+fn incremental_commits_match_expected_state() {
+    each_backend(|env| {
+        let s = sample();
+        let mut expected = s.project.clone();
+        let mut store = create(env, &expected);
+        let step = |store: &mut Store, cs: ChangeSet, expected: &mut Project| {
+            let before = store.revision().unwrap();
+            let c = store.commit(&cs).unwrap();
+            assert_eq!(c.before, before);
+            assert_eq!(c.after.number, before.number + 1);
+            expected.apply(&cs);
+            assert_eq!(store.load().unwrap().project, *expected);
+            assert_eq!(Store::open(&env.location).unwrap().1.project, *expected);
+        };
+
+        // Créations : nouveau système, classe, attribut visant une classe, méthode, dépendance.
+        let sys = System::new(Some(s.root), "S", Position::new(5.0, 6.0));
+        let class = Class::new(sys.id, "K", Position::default());
+        let attr = Attribute {
+            id: AttributeId::new(),
+            class: class.id,
+            name: "x".into(),
+            description: String::new(),
+            spec: TypeSpec {
+                ty: TypeRef::Class(s.c2),
+                passing: Passing::Copy,
+            },
+            order: 0,
+        };
+        let dep2 = Dependency {
+            id: DependencyId::new(),
+            from: sys.id,
+            to: s.b,
+            description: String::new(),
+        };
+        let (sys_id, class_id, attr_id) = (sys.id, class.id, attr.id);
+        step(
+            &mut store,
+            ChangeSet(vec![
+                Change::created(sys),
+                Change::created(class),
+                Change::created(attr.clone()),
+                Change::created(dep2),
+            ]),
+            &mut expected,
+        );
+
+        // Mises à jour : type d'attribut classe -> externe, paramètre -> non spécifié, valeur,
+        // champ énumération (une option retirée, une ajoutée), position, nom.
+        let mut attr2 = attr.clone();
+        attr2.spec = TypeSpec {
+            ty: TypeRef::External("i64".into()),
+            passing: Passing::Reference,
+        };
+        let old_peer = s.project.attribute(s.att_class).unwrap().clone();
+        let mut peer = old_peer.clone();
+        peer.spec = TypeSpec::default();
+        let old_param = s.project.parameter(s.param).unwrap().clone();
+        let mut param = old_param.clone();
+        param.spec = TypeSpec {
+            ty: TypeRef::Class(s.c1),
+            passing: Passing::Copy,
+        };
+        let old_field = s.project.metadata_field(s.field_enum).unwrap().clone();
+        let new_opt = MetadataOption {
+            id: MetadataOptionId::new(),
+            label: "Gamma".into(),
+        };
+        let mut field = old_field.clone();
+        field.kind = MetadataKind::Enumeration(vec![
+            new_opt.clone(),
+            MetadataOption {
+                id: s.opt2,
+                label: "Beta2".into(),
+            },
+        ]);
+        let old_val = s
+            .project
+            .metadata_value(s.a1, s.field_enum)
+            .unwrap()
+            .clone();
+        let mut val = old_val.clone();
+        val.content = MetadataContent::Option(new_opt.id);
+        let old_sys = expected.system(s.a).unwrap().clone();
+        let mut sys_a = old_sys.clone();
+        sys_a.name = "A renommé".into();
+        sys_a.position = Position::new(9.0, 9.5);
+        step(
+            &mut store,
+            ChangeSet(vec![
+                Change::updated(attr, attr2),
+                Change::updated(old_peer, peer),
+                Change::updated(old_param, param),
+                Change::updated(old_field, field),
+                Change::updated(old_val, val),
+                Change::updated(old_sys, sys_a),
+            ]),
+            &mut expected,
+        );
+        let _ = s.opt1;
+
+        // Suppressions, enfants avant parents.
+        let dep = expected.dependency(s.dep).unwrap().clone();
+        let ret = expected.return_value(s.method).unwrap().clone();
+        let params: Vec<_> = expected
+            .parameters_of(s.method)
+            .into_iter()
+            .cloned()
+            .collect();
+        let method = expected.method(s.method).unwrap().clone();
+        let mut cs: Vec<Change> = vec![Change::deleted(dep), Change::deleted(ret)];
+        cs.extend(params.into_iter().map(Change::deleted));
+        cs.push(Change::deleted(method));
+        cs.push(Change::deleted(
+            expected.attribute(attr_id).unwrap().clone(),
+        ));
+        cs.push(Change::deleted(expected.class(class_id).unwrap().clone()));
+        // Dépendance vers sys_id : supprimée avant le système.
+        let dep_sys: Vec<_> = expected
+            .dependencies()
+            .filter(|d| d.from == sys_id)
+            .cloned()
+            .collect();
+        cs.extend(dep_sys.into_iter().map(Change::deleted));
+        cs.push(Change::deleted(expected.system(sys_id).unwrap().clone()));
+        step(&mut store, ChangeSet(cs), &mut expected);
+    });
+}
+
+#[test]
+fn revision_semantics() {
+    each_backend(|env| {
+        let s = sample();
+        let (mut store, created) = Store::create(&env.location, &s.project).unwrap();
+        // Vide : rien n'est écrit.
+        let c = store.commit(&ChangeSet::default()).unwrap();
+        assert_eq!((c.before, c.after), (created, created));
+        assert_eq!(store.revision().unwrap(), created);
+        // Non vide : +1, horloge jamais en arrière.
+        let mut a1 = s.project.system(s.a1).unwrap().clone();
+        let old = a1.clone();
+        a1.name = "x".into();
+        let c = store
+            .commit(&ChangeSet(vec![Change::updated(old, a1)]))
+            .unwrap();
+        assert_eq!(c.before, created);
+        assert_eq!(c.after.number, 1);
+        assert!(c.after.updated_at_ms >= created.updated_at_ms);
+        assert_eq!(store.revision().unwrap(), c.after);
+        assert_eq!(store.load().unwrap().revision, c.after);
+    });
+}
+
+#[test]
+fn two_stores_see_each_other() {
+    each_backend(|env| {
+        let s = sample();
+        let mut a = create(env, &s.project);
+        let (mut b, snap) = Store::open(&env.location).unwrap();
+        assert_eq!(snap.revision.number, 0);
+        let old = s.project.system(s.b).unwrap().clone();
+        let mut new = old.clone();
+        new.name = "renommé par A".into();
+        let ca = a
+            .commit(&ChangeSet(vec![Change::updated(old, new.clone())]))
+            .unwrap();
+        assert_eq!(b.revision().unwrap(), ca.after);
+        let loaded = b.load().unwrap();
+        assert_eq!(loaded.revision, ca.after);
+        assert_eq!(loaded.project.system(s.b).unwrap(), &new);
+        // B écrit à son tour : sa révision « avant » est celle de A.
+        let old2 = s.project.system(s.a1).unwrap().clone();
+        let mut new2 = old2.clone();
+        new2.name = "par B".into();
+        let cb = b
+            .commit(&ChangeSet(vec![Change::updated(old2, new2)]))
+            .unwrap();
+        assert_eq!(cb.before, ca.after);
+        assert_eq!(a.revision().unwrap(), cb.after);
+    });
+}
+
+#[test]
+fn commit_expecting_refuses_stale_revision() {
+    each_backend(|env| {
+        let s = sample();
+        let (mut app, created) = Store::create(&env.location, &s.project).unwrap();
+        let (mut ai, _) = Store::open(&env.location).unwrap();
+        let rename = |n: &str, id: SystemId, p: &Project| {
+            let old = p.system(id).unwrap().clone();
+            let mut new = old.clone();
+            new.name = n.into();
+            ChangeSet(vec![Change::updated(old, new)])
+        };
+        // L'application écrit : l'IA, qui attend toujours la révision de départ, est refusée.
+        let ca = app.commit(&rename("app", s.b, &s.project)).unwrap();
+        match ai.commit_expecting(created, &rename("ia", s.a1, &s.project)) {
+            Err(StoreError::Stale { current }) => assert_eq!(current, ca.after),
+            other => panic!("Stale attendu : {other:?}"),
+        }
+        // Rien n'a été écrit.
+        let snap = ai.load().unwrap();
+        assert_eq!(snap.revision, ca.after);
+        assert_eq!(snap.project.system(s.a1).unwrap().name, "A1");
+        // Même chose avec un ChangeSet vide.
+        assert!(matches!(
+            ai.commit_expecting(created, &ChangeSet::default()),
+            Err(StoreError::Stale { .. })
+        ));
+        // À jour : accepté (seul le numéro compte), et vide = before == after.
+        let ok = ai
+            .commit_expecting(rev(ca.after.number), &rename("ia", s.a1, &s.project))
+            .unwrap();
+        assert_eq!(
+            (ok.before, ok.after.number),
+            (ca.after, ca.after.number + 1)
+        );
+        let empty = app
+            .commit_expecting(rev(ok.after.number), &ChangeSet::default())
+            .unwrap();
+        assert_eq!((empty.before, empty.after), (ok.after, ok.after));
+        // Les deux avancent à tour de rôle sans perdre d'écriture.
+        let again = app
+            .commit_expecting(rev(ok.after.number), &rename("app2", s.b, &s.project))
+            .unwrap();
+        assert_eq!(again.after.number, ok.after.number + 1);
+    });
+}
+
+#[test]
+fn concurrent_commit_expecting_has_one_winner() {
+    each_backend(|env| {
+        let s = sample();
+        let (mut first, created) = Store::create(&env.location, &s.project).unwrap();
+        let (mut second, _) = Store::open(&env.location).unwrap();
+        let cs = |n: &str| {
+            let old = s.project.system(s.b).unwrap().clone();
+            let mut new = old.clone();
+            new.name = n.into();
+            ChangeSet(vec![Change::updated(old, new)])
+        };
+        let (cs1, cs2) = (cs("un"), cs("deux"));
+        let h1 = std::thread::spawn(move || {
+            first
+                .commit_expecting(created, &cs1)
+                .map(|c| c.after.number)
+        });
+        let h2 = std::thread::spawn(move || {
+            second
+                .commit_expecting(created, &cs2)
+                .map(|c| c.after.number)
+        });
+        let results = [h1.join().unwrap(), h2.join().unwrap()];
+        let wins = results.iter().filter(|r| r.is_ok()).count();
+        let stale = results
+            .iter()
+            .filter(|r| matches!(r, Err(StoreError::Stale { .. })))
+            .count();
+        assert_eq!((wins, stale), (1, 1), "{results:?}");
+        assert_eq!(Store::open(&env.location).unwrap().1.revision.number, 1);
+    });
+}
+
+// --- Erreurs et concurrence ---
+
+#[test]
+fn open_and_create_errors() {
+    each_backend(|env| {
+        assert!(matches!(
+            Store::open(&env.location),
+            Err(StoreError::NotAProject)
+        ));
+        let s = sample();
+        create(env, &s.project);
+        assert!(matches!(
+            Store::create(&env.location, &s.project),
+            Err(StoreError::AlreadyExists)
+        ));
+        // Le projet existant est intact.
+        assert_eq!(Store::open(&env.location).unwrap().1.project, s.project);
+    });
+}
+
+#[test]
+fn newer_schema_is_refused() {
+    each_backend(|env| {
+        create(env, &sample().project);
+        env.raw("UPDATE schema_version SET version = 99");
+        match Store::open(&env.location) {
+            Err(StoreError::NewerSchema { found }) => assert_eq!(found, 99),
+            other => panic!("NewerSchema attendu : {other:?}"),
+        }
+    });
+}
+
+#[test]
+fn failed_change_rolls_back_everything() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let before = store.load().unwrap();
+        let good = Class::new(s.a, "Bonne", Position::default());
+        let orphan = Class::new(SystemId::new(), "Orpheline", Position::default());
+        let r = store.commit(&ChangeSet(vec![
+            Change::created(good),
+            Change::created(orphan),
+        ]));
+        assert!(matches!(r, Err(StoreError::Conflict(_))), "{r:?}");
+        let after = store.load().unwrap();
+        assert_eq!(after.project, before.project);
+        assert_eq!(after.revision, before.revision);
+        // Le Store reste utilisable.
+        let ok = Class::new(s.a, "Ok", Position::default());
+        store.commit(&ChangeSet(vec![Change::created(ok)])).unwrap();
+    });
+}
+
+#[test]
+fn writes_against_entities_deleted_elsewhere() {
+    each_backend(|env| {
+        let s = sample();
+        let mut a = create(env, &s.project);
+        let (mut b, _) = Store::open(&env.location).unwrap();
+
+        // A supprime la classe C2 (et ce qui la porte), B (périmé) agit encore dessus.
+        let mut p = s.project.clone();
+        let mut dels = vec![];
+        for att in p.attributes_of(s.c2).into_iter().cloned() {
+            dels.push(Change::deleted(att));
+        }
+        // La méthode de C2 n'a ni paramètre ni retour ; on met d'abord à jour ce qui visait C2.
+        let peer = p.attribute(s.att_class).unwrap().clone();
+        let mut peer2 = peer.clone();
+        peer2.spec = TypeSpec::default();
+        let par = p.parameter(s.param).unwrap().clone();
+        let mut par2 = par.clone();
+        par2.spec = TypeSpec::default();
+        let m3: Vec<_> = p.methods_of(s.c2).into_iter().cloned().collect();
+        let mut cs = vec![Change::updated(peer, peer2), Change::updated(par, par2)];
+        cs.extend(dels);
+        cs.extend(m3.into_iter().map(Change::deleted));
+        let c2 = p.class(s.c2).unwrap().clone();
+        cs.push(Change::deleted(c2.clone()));
+        let cs = ChangeSet(cs);
+        a.commit(&cs).unwrap();
+        p.apply(&cs);
+
+        // Mise à jour d'une entité disparue : conflit, pas de résurrection.
+        let mut renamed = c2.clone();
+        renamed.name = "tard".into();
+        let r = b.commit(&ChangeSet(vec![Change::updated(c2.clone(), renamed)]));
+        assert!(matches!(r, Err(StoreError::Conflict(_))), "{r:?}");
+        // Création sous un parent disparu : conflit.
+        let att = Attribute {
+            id: AttributeId::new(),
+            class: s.c2,
+            name: "n".into(),
+            description: String::new(),
+            spec: TypeSpec::default(),
+            order: 0,
+        };
+        let r = b.commit(&ChangeSet(vec![Change::created(att)]));
+        assert!(matches!(r, Err(StoreError::Conflict(_))), "{r:?}");
+        // Type visant la classe disparue : conflit (clé étrangère différée, vérifiée au commit).
+        let mut p2 = p.attribute(s.att_class).unwrap().clone();
+        let old = p2.clone();
+        p2.spec = TypeSpec {
+            ty: TypeRef::Class(s.c2),
+            passing: Passing::Copy,
+        };
+        let r = b.commit(&ChangeSet(vec![Change::updated(old, p2)]));
+        assert!(matches!(r, Err(StoreError::Conflict(_))), "{r:?}");
+        // Supprimer ce qui n'existe plus : succès (idempotent).
+        b.commit(&ChangeSet(vec![Change::deleted(c2)])).unwrap();
+        assert_eq!(b.load().unwrap().project, p);
+    });
+}
+
+#[test]
+fn deleting_a_system_removes_what_another_session_added_inside() {
+    each_backend(|env| {
+        let s = sample();
+        let mut a = create(env, &s.project);
+        let (mut b, _) = Store::open(&env.location).unwrap();
+        // B ajoute une classe dans B-système ; A (qui l'ignore) supprime le système.
+        let extra = Class::new(s.b, "Extra", Position::default());
+        b.commit(&ChangeSet(vec![Change::created(extra.clone())]))
+            .unwrap();
+        let mut cs = vec![Change::deleted(
+            s.project.dependency(s.dep).unwrap().clone(),
+        )];
+        // Ce que A sait de B-système : la classe C2 et sa méthode, à supprimer avant le système.
+        for m in s.project.methods_of(s.c2) {
+            cs.push(Change::deleted(m.clone()));
+        }
+        let peer = s.project.attribute(s.att_class).unwrap().clone();
+        let mut peer2 = peer.clone();
+        peer2.spec = TypeSpec::default();
+        let par = s.project.parameter(s.param).unwrap().clone();
+        let mut par2 = par.clone();
+        par2.spec = TypeSpec::default();
+        cs.insert(0, Change::updated(par, par2));
+        cs.insert(0, Change::updated(peer, peer2));
+        cs.push(Change::deleted(s.project.class(s.c2).unwrap().clone()));
+        cs.push(Change::deleted(s.project.system(s.b).unwrap().clone()));
+        a.commit(&ChangeSet(cs)).unwrap();
+        let loaded = a.load().unwrap().project;
+        assert!(loaded.system(s.b).is_none());
+        assert!(loaded.class(extra.id).is_none(), "cascade : base cohérente");
+        assert!(loaded.classes().all(|c| loaded.system(c.system).is_some()));
+    });
+}
+
+#[test]
+fn duplicate_dependency_keeps_the_existing_one() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let twin = Dependency {
+            id: DependencyId::new(),
+            from: s.a,
+            to: s.b,
+            description: "doublon".into(),
+        };
+        store
+            .commit(&ChangeSet(vec![Change::created(twin)]))
+            .unwrap();
+        let deps: Vec<_> = store
+            .load()
+            .unwrap()
+            .project
+            .dependencies()
+            .cloned()
+            .collect();
+        assert_eq!(deps.len(), 1);
+        assert_eq!(deps[0].id, s.dep);
+        assert_eq!(deps[0].description, "A appelle B");
+    });
+}
+
+#[test]
+fn deleting_a_class_frees_the_types_that_target_it() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        // Un autre poste supprime C2 sans connaître les attributs qui le visent.
+        let c2 = s.project.class(s.c2).unwrap().clone();
+        let mut cs: Vec<Change> = s
+            .project
+            .methods_of(s.c2)
+            .into_iter()
+            .cloned()
+            .map(Change::deleted)
+            .collect();
+        cs.push(Change::deleted(c2));
+        store.commit(&ChangeSet(cs)).unwrap();
+        let p = store.load().unwrap().project;
+        // Comme `Command::Delete` : le nom du type est gardé.
+        let name = TypeRef::External("C2".into());
+        assert_eq!(p.attribute(s.att_class).unwrap().spec.ty, name);
+        assert_eq!(p.parameter(s.param).unwrap().spec.ty, name);
+    });
+}
+
+#[test]
+fn type_cycle_in_one_change_set_is_accepted() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let k1 = Class::new(s.a, "K1", Position::default());
+        let k2 = Class::new(s.a, "K2", Position::default());
+        let mk = |class: ClassId, to: ClassId| Attribute {
+            id: AttributeId::new(),
+            class,
+            name: "x".into(),
+            description: String::new(),
+            spec: TypeSpec {
+                ty: TypeRef::Class(to),
+                passing: Passing::Unspecified,
+            },
+            order: 0,
+        };
+        // L'attribut de K1 vise K2, créé plus tard dans le même ChangeSet.
+        let cs = ChangeSet(vec![
+            Change::created(k1.clone()),
+            Change::created(mk(k1.id, k2.id)),
+            Change::created(k2.clone()),
+            Change::created(mk(k2.id, k1.id)),
+        ]);
+        store.commit(&cs).unwrap();
+        let mut expected = s.project.clone();
+        expected.apply(&cs);
+        assert_eq!(store.load().unwrap().project, expected);
+    });
+}
+
+#[test]
+fn enumeration_option_removal_rules() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let old_field = s.project.metadata_field(s.field_enum).unwrap().clone();
+        let old_val = s
+            .project
+            .metadata_value(s.a1, s.field_enum)
+            .unwrap()
+            .clone(); // vise opt1
+        let mut field = old_field.clone();
+        field.kind = MetadataKind::Enumeration(vec![MetadataOption {
+            id: s.opt2,
+            label: "Beta".into(),
+        }]);
+        // Retirer une option encore utilisée : conflit, rien d'écrit.
+        let r = store.commit(&ChangeSet(vec![Change::updated(
+            old_field.clone(),
+            field.clone(),
+        )]));
+        assert!(matches!(r, Err(StoreError::Conflict(_))), "{r:?}");
+        assert_eq!(store.load().unwrap().project, s.project);
+        // Le même retrait, avec la valeur déplacée dans le même ChangeSet (peu importe l'ordre).
+        let mut val = old_val.clone();
+        val.content = MetadataContent::Option(s.opt2);
+        let cs = ChangeSet(vec![
+            Change::updated(old_field, field),
+            Change::updated(old_val, val),
+        ]);
+        store.commit(&cs).unwrap();
+        let mut expected = s.project.clone();
+        expected.apply(&cs);
+        assert_eq!(store.load().unwrap().project, expected);
+    });
+}
+
+// --- Spécifique SQLite ---
+
+fn sqlite_path(env: &Env) -> std::path::PathBuf {
+    match &env.location {
+        Location::Sqlite(p) => p.clone(),
+        Location::Postgres(_) => unreachable!(),
+    }
+}
+
+#[test]
+fn sqlite_open_never_creates_a_file() {
+    let env = Env::sqlite();
+    let path = sqlite_path(&env);
+    assert!(matches!(
+        Store::open(&env.location),
+        Err(StoreError::NotAProject)
+    ));
+    assert!(!path.exists());
+    assert_eq!(fs::read_dir(env.dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn sqlite_foreign_files_are_never_touched() {
+    let env = Env::sqlite();
+    let path = sqlite_path(&env);
+    // Fichier quelconque.
+    fs::write(&path, b"ceci n'est pas une base SQLite, loin de la").unwrap();
+    assert!(matches!(
+        Store::open(&env.location),
+        Err(StoreError::NotAProject)
+    ));
+    assert!(matches!(
+        Store::create(&env.location, &Project::new("x")),
+        Err(StoreError::AlreadyExists)
+    ));
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"ceci n'est pas une base SQLite, loin de la"
+    );
+    // Base SQLite d'une autre application.
+    fs::remove_file(&path).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE autre (x); INSERT INTO autre VALUES (1);")
+        .unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert!(matches!(
+        Store::open(&env.location),
+        Err(StoreError::NotAProject)
+    ));
+    assert!(matches!(
+        Store::create(&env.location, &Project::new("x")),
+        Err(StoreError::AlreadyExists)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    // Fichier vide : accepté.
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"").unwrap();
+    assert!(matches!(
+        Store::open(&env.location),
+        Err(StoreError::NotAProject)
+    ));
+    Store::create(&env.location, &Project::new("x")).unwrap();
+}
+
+#[test]
+fn sqlite_uses_wal_and_foreign_keys() {
+    let env = Env::sqlite();
+    let mut store = create(&env, &Project::new("x"));
+    let conn = rusqlite::Connection::open(sqlite_path(&env)).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    // Clés étrangères actives côté Store : un parent inconnu est refusé.
+    let orphan = Class::new(SystemId::new(), "o", Position::default());
+    assert!(
+        store
+            .commit(&ChangeSet(vec![Change::created(orphan)]))
+            .is_err()
+    );
+}
+
+// --- Divers ---
+
+#[test]
+fn unreachable_postgres_fails_fast_with_an_error() {
+    let cfg = PostgresConfig {
+        host: "127.0.0.1".into(),
+        port: 1,
+        database: "x".into(),
+        user: "u".into(),
+        password: "p".into(),
+        tls: false,
+    };
+    let started = std::time::Instant::now();
+    assert!(Store::open(&Location::Postgres(cfg.clone())).is_err());
+    assert!(Store::create(&Location::Postgres(cfg), &Project::new("x")).is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}
+
+#[test]
+fn postgres_reconnects_after_the_connection_is_cut() {
+    let Some(env) = Env::postgres() else {
+        eprintln!("ARCHIBALD_TEST_POSTGRES absent : test ignoré");
+        return;
+    };
+    let mut store = create(&env, &sample().project);
+    let before = store.revision().unwrap();
+    let pg = env.pg.as_ref().unwrap();
+    let mut admin = pg.admin.connect(postgres::NoTls).unwrap();
+    admin
+        .execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE datname = $1 AND application_name = 'archibald'",
+            &[&pg.name],
+        )
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(store.revision().unwrap(), before);
+    assert_eq!(store.load().unwrap().revision, before);
+}
+
+// --- Historique et transactions ---
+
+fn sig(author: &str, by_ai: bool, message: &str) -> Signature {
+    Signature {
+        author: author.into(),
+        by_ai,
+        message: message.into(),
+    }
+}
+
+fn rename(p: &Project, id: SystemId, name: &str) -> ChangeSet {
+    let old = p.system(id).unwrap().clone();
+    let mut new = old.clone();
+    new.name = name.into();
+    ChangeSet(vec![Change::updated(old, new)])
+}
+
+#[test]
+fn every_write_leaves_a_history_entry() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        assert!(store.history(None, 10).unwrap().is_empty());
+        let c1 = store.commit(&rename(&s.project, s.a, "un")).unwrap();
+        let cs2 = rename(&s.project, s.b, "deux");
+        let c2 = store
+            .commit_signed(Some(c1.after), &cs2, &sig("Claude", true, "renomme B"))
+            .unwrap();
+        // Un ChangeSet vide n'ajoute rien.
+        store.commit(&ChangeSet::default()).unwrap();
+        let log = store.history(None, 10).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].revision, Some(c2.after.number));
+        assert_eq!(log[0].signature, sig("Claude", true, "renomme B"));
+        assert_eq!(log[0].changes, cs2);
+        assert_eq!(log[0].transaction, None);
+        assert_eq!(log[0].created_at_ms, c2.after.updated_at_ms);
+        assert_eq!(log[1].revision, Some(c1.after.number));
+        assert_eq!(log[1].signature, Signature::default());
+        // Pagination.
+        let page = store.history(Some(c2.after.number), 10).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].revision, Some(c1.after.number));
+        assert_eq!(store.history(None, 1).unwrap().len(), 1);
+        assert!(store.history(Some(c1.after.number), 10).unwrap().is_empty());
+        // commit_signed refuse une révision périmée, sans écrire.
+        let r = store.commit_signed(Some(c1.after), &cs2, &sig("x", false, ""));
+        assert!(matches!(r, Err(StoreError::Stale { .. })));
+        assert_eq!(store.history(None, 10).unwrap().len(), 2);
+    });
+}
+
+#[test]
+fn pulse_reads_both_counters() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let p0 = store.pulse().unwrap();
+        assert_eq!((p0.revision.number, p0.transactions), (0, 0));
+        store.commit(&rename(&s.project, s.a, "x")).unwrap();
+        let p1 = store.pulse().unwrap();
+        assert_eq!((p1.revision.number, p1.transactions), (1, 0));
+        let tx = store.begin(&sig("Claude", true, "t")).unwrap().transaction;
+        assert_eq!(store.pulse().unwrap().transactions, 1);
+        store
+            .commit_to(
+                tx.id,
+                0,
+                &rename(&s.project, s.b, "y"),
+                &sig("Claude", true, ""),
+            )
+            .unwrap();
+        assert_eq!(store.pulse().unwrap().transactions, 2);
+        // Un commit vide dans la transaction ne change rien.
+        store
+            .commit_to(tx.id, 1, &ChangeSet::default(), &sig("Claude", true, ""))
+            .unwrap();
+        assert_eq!(store.pulse().unwrap().transactions, 2);
+        store.submit(tx.id).unwrap();
+        store.discard(tx.id).unwrap();
+        let p = store.pulse().unwrap();
+        assert_eq!((p.revision.number, p.transactions), (1, 4));
+    });
+}
+
+#[test]
+fn transaction_is_isolated_and_consistent() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let begun = store.begin(&sig("Claude", true, "refactor")).unwrap();
+        assert_eq!(begun.transaction.status, TransactionStatus::Open);
+        assert_eq!(begun.transaction.commits, 0);
+        assert_eq!(begun.transaction.base.number, 0);
+        assert_eq!(begun.base, s.project);
+        assert_eq!(begun.project, s.project);
+        let id = begun.transaction.id;
+        let cs = rename(&s.project, s.a, "dans la transaction");
+        let t = store
+            .commit_to(id, 0, &cs, &sig("Claude", true, "renomme"))
+            .unwrap();
+        assert_eq!((t.commits, t.status), (1, TransactionStatus::Open));
+        // La version principale n'a pas bougé.
+        let main = store.load().unwrap();
+        assert_eq!(main.project, s.project);
+        assert_eq!(main.revision.number, 0);
+        assert!(store.history(None, 10).unwrap().is_empty());
+        // Même si la version principale avance, la transaction garde sa base.
+        store
+            .commit(&rename(&s.project, s.b, "principale"))
+            .unwrap();
+        let snap = store.transaction(id).unwrap();
+        assert_eq!(snap.base, s.project);
+        assert_eq!(
+            snap.project.system(s.a).unwrap().name,
+            "dans la transaction"
+        );
+        assert_eq!(snap.project.system(s.b).unwrap().name, "B");
+        let mut rebuilt = snap.base.clone();
+        rebuilt.apply(&snap.changes);
+        assert_eq!(rebuilt, snap.project);
+        assert_eq!(snap.changes, cs);
+        // Journal de la transaction.
+        let log = store.transaction_log(id).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].signature, sig("Claude", true, "renomme"));
+        assert_eq!((log[0].revision, log[0].transaction), (None, Some(id)));
+        assert_eq!(log[0].changes, cs);
+    });
+}
+
+#[test]
+fn two_authors_in_one_transaction() {
+    each_backend(|env| {
+        let s = sample();
+        let mut ai = create(env, &s.project);
+        let (mut user, _) = Store::open(&env.location).unwrap();
+        let id = ai.begin(&sig("Claude", true, "t")).unwrap().transaction.id;
+        ai.commit_to(
+            id,
+            0,
+            &rename(&s.project, s.a, "ia"),
+            &sig("Claude", true, "1"),
+        )
+        .unwrap();
+        // L'utilisateur croit encore à 0 commit : refusé, avec l'état courant.
+        match user.commit_to(
+            id,
+            0,
+            &rename(&s.project, s.b, "moi"),
+            &sig("Moi", false, "2"),
+        ) {
+            Err(StoreError::TransactionStale { current }) => assert_eq!(current.commits, 1),
+            other => panic!("TransactionStale attendu : {other:?}"),
+        }
+        user.commit_to(
+            id,
+            1,
+            &rename(&s.project, s.b, "moi"),
+            &sig("Moi", false, "2"),
+        )
+        .unwrap();
+        let log = user.transaction_log(id).unwrap();
+        let who: Vec<_> = log
+            .iter()
+            .map(|c| (c.signature.author.as_str(), c.signature.by_ai))
+            .collect();
+        assert_eq!(who, [("Claude", true), ("Moi", false)]);
+        let snap = ai.transaction(id).unwrap();
+        assert_eq!(snap.project.system(s.a).unwrap().name, "ia");
+        assert_eq!(snap.project.system(s.b).unwrap().name, "moi");
+    });
+}
+
+#[test]
+fn apply_writes_main_and_closes_the_transaction() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let id = store
+            .begin(&sig("Claude", true, "Titre"))
+            .unwrap()
+            .transaction
+            .id;
+        let cs = rename(&s.project, s.a, "appliqué");
+        store
+            .commit_to(id, 0, &cs, &sig("Claude", true, ""))
+            .unwrap();
+        store.submit(id).unwrap();
+        let rev = store.revision().unwrap();
+        let c = store
+            .apply(id, 1, rev, &cs, &sig("Moi", false, ""))
+            .unwrap();
+        assert_eq!((c.before, c.after.number), (rev, 1));
+        let snap = store.load().unwrap();
+        assert_eq!(snap.project.system(s.a).unwrap().name, "appliqué");
+        let log = store.history(None, 5).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].transaction, Some(id));
+        assert_eq!(log[0].revision, Some(1));
+        assert_eq!(
+            log[0].signature,
+            sig("Moi", false, "Titre"),
+            "message vide = titre"
+        );
+        assert_eq!(log[0].changes, cs);
+        let t = store.transactions(true).unwrap();
+        assert_eq!(t[0].status, TransactionStatus::Applied);
+        // Terminée : plus aucune écriture.
+        assert!(matches!(
+            store.commit_to(id, 1, &cs, &sig("x", false, "")),
+            Err(StoreError::TransactionClosed)
+        ));
+        assert!(matches!(
+            store.submit(id),
+            Err(StoreError::TransactionClosed)
+        ));
+        assert!(matches!(
+            store.discard(id),
+            Err(StoreError::TransactionClosed)
+        ));
+        assert!(matches!(
+            store.apply(id, 1, c.after, &cs, &sig("x", false, "")),
+            Err(StoreError::TransactionClosed)
+        ));
+    });
+}
+
+#[test]
+fn apply_refuses_when_either_side_moved() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let (mut other, _) = Store::open(&env.location).unwrap();
+        let id = store
+            .begin(&sig("Claude", true, "t"))
+            .unwrap()
+            .transaction
+            .id;
+        let cs = rename(&s.project, s.a, "x");
+        store
+            .commit_to(id, 0, &cs, &sig("Claude", true, ""))
+            .unwrap();
+        let rev0 = store.revision().unwrap();
+        // La version principale bouge.
+        let moved = other.commit(&rename(&s.project, s.b, "ailleurs")).unwrap();
+        match store.apply(id, 1, rev0, &cs, &sig("Moi", false, "")) {
+            Err(StoreError::Stale { current }) => assert_eq!(current, moved.after),
+            other => panic!("Stale attendu : {other:?}"),
+        }
+        // La transaction bouge.
+        other
+            .commit_to(
+                id,
+                1,
+                &rename(&s.project, s.a1, "y"),
+                &sig("Moi", false, ""),
+            )
+            .unwrap();
+        match store.apply(id, 1, moved.after, &cs, &sig("Moi", false, "")) {
+            Err(StoreError::TransactionStale { current }) => assert_eq!(current.commits, 2),
+            other => panic!("TransactionStale attendu : {other:?}"),
+        }
+        // Rien n'a été écrit, la transaction est toujours ouverte.
+        assert_eq!(store.revision().unwrap(), moved.after);
+        assert_eq!(store.transactions(false).unwrap().len(), 1);
+        // Refait sur l'état courant : réussit.
+        let c = store
+            .apply(id, 2, moved.after, &cs, &sig("Moi", false, ""))
+            .unwrap();
+        assert_eq!(c.after.number, moved.after.number + 1);
+    });
+}
+
+#[test]
+fn apply_with_empty_merge_only_closes() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let id = store
+            .begin(&sig("Claude", true, "t"))
+            .unwrap()
+            .transaction
+            .id;
+        store
+            .commit_to(
+                id,
+                0,
+                &rename(&s.project, s.a, "x"),
+                &sig("Claude", true, ""),
+            )
+            .unwrap();
+        let rev = store.revision().unwrap();
+        let c = store
+            .apply(id, 1, rev, &ChangeSet::default(), &sig("Moi", false, ""))
+            .unwrap();
+        assert_eq!((c.before, c.after), (rev, rev));
+        assert_eq!(store.revision().unwrap(), rev);
+        assert!(store.history(None, 5).unwrap().is_empty());
+        assert_eq!(
+            store.transactions(true).unwrap()[0].status,
+            TransactionStatus::Applied
+        );
+    });
+}
+
+#[test]
+fn failure_in_the_middle_of_apply_changes_nothing() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let id = store
+            .begin(&sig("Claude", true, "t"))
+            .unwrap()
+            .transaction
+            .id;
+        store
+            .commit_to(
+                id,
+                0,
+                &rename(&s.project, s.a, "x"),
+                &sig("Claude", true, ""),
+            )
+            .unwrap();
+        let before_pulse = store.pulse().unwrap();
+        let mut merged = rename(&s.project, s.a, "x");
+        merged.0.push(Change::created(Class::new(
+            SystemId::new(),
+            "orpheline",
+            Position::default(),
+        )));
+        let r = store.apply(
+            id,
+            1,
+            before_pulse.revision,
+            &merged,
+            &sig("Moi", false, ""),
+        );
+        assert!(matches!(r, Err(StoreError::Conflict(_))), "{r:?}");
+        assert_eq!(store.pulse().unwrap(), before_pulse);
+        assert_eq!(store.load().unwrap().project, s.project);
+        assert!(store.history(None, 5).unwrap().is_empty());
+        let t = &store.transactions(false).unwrap()[0];
+        assert_eq!((t.status, t.commits), (TransactionStatus::Open, 1));
+    });
+}
+
+#[test]
+fn discard_keeps_content_and_listing_orders_by_recent_change() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let t1 = store
+            .begin(&sig("A", false, "premiere"))
+            .unwrap()
+            .transaction
+            .id;
+        let t2 = store
+            .begin(&sig("B", true, "seconde"))
+            .unwrap()
+            .transaction
+            .id;
+        let ids =
+            |v: Vec<archibald_store::Transaction>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(store.transactions(false).unwrap()), [t2, t1]);
+        store
+            .commit_to(t1, 0, &rename(&s.project, s.a, "z"), &sig("A", false, ""))
+            .unwrap();
+        assert_eq!(ids(store.transactions(false).unwrap()), [t1, t2]);
+        let d = store.discard(t1).unwrap();
+        assert_eq!(d.status, TransactionStatus::Discarded);
+        assert_eq!(ids(store.transactions(false).unwrap()), [t2]);
+        assert_eq!(ids(store.transactions(true).unwrap()), [t1, t2]);
+        // Contenu toujours consultable.
+        let snap = store.transaction(t1).unwrap();
+        assert_eq!(snap.transaction.status, TransactionStatus::Discarded);
+        assert_eq!(snap.project.system(s.a).unwrap().name, "z");
+        assert_eq!(store.transaction_log(t1).unwrap().len(), 1);
+        assert!(matches!(
+            store.commit_to(t1, 1, &rename(&s.project, s.a, "w"), &sig("A", false, "")),
+            Err(StoreError::TransactionClosed)
+        ));
+        // Un commit dans une transaction soumise la rouvre.
+        store.submit(t2).unwrap();
+        let t = store
+            .commit_to(t2, 0, &rename(&s.project, s.b, "q"), &sig("B", true, ""))
+            .unwrap();
+        assert_eq!(t.status, TransactionStatus::Open);
+    });
+}
+
+#[test]
+fn unknown_transaction_is_reported() {
+    each_backend(|env| {
+        let mut store = create(env, &sample().project);
+        let id = TransactionId(uuid::Uuid::now_v7());
+        let any = ChangeSet::default();
+        assert!(matches!(
+            store.transaction(id),
+            Err(StoreError::TransactionNotFound)
+        ));
+        assert!(matches!(
+            store.transaction_log(id),
+            Err(StoreError::TransactionNotFound)
+        ));
+        assert!(matches!(
+            store.commit_to(id, 0, &any, &Signature::default()),
+            Err(StoreError::TransactionNotFound)
+        ));
+        assert!(matches!(
+            store.submit(id),
+            Err(StoreError::TransactionNotFound)
+        ));
+        assert!(matches!(
+            store.discard(id),
+            Err(StoreError::TransactionNotFound)
+        ));
+        let rev = store.revision().unwrap();
+        assert!(matches!(
+            store.apply(id, 0, rev, &any, &Signature::default()),
+            Err(StoreError::TransactionNotFound)
+        ));
+    });
+}
+
+#[test]
+fn damaged_json_is_corrupt_not_a_panic() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let id = store.begin(&sig("A", false, "t")).unwrap().transaction.id;
+        store
+            .commit_to(id, 0, &rename(&s.project, s.a, "x"), &sig("A", false, ""))
+            .unwrap();
+        store.commit(&rename(&s.project, s.b, "y")).unwrap();
+        env.raw("UPDATE transaction_snapshots SET entities = 'pas du json'");
+        assert!(matches!(store.transaction(id), Err(StoreError::Corrupt(_))));
+        // Les listes ne lisent pas les instantanés : elles marchent encore.
+        assert_eq!(store.transactions(true).unwrap().len(), 1);
+        assert_eq!(store.history(None, 5).unwrap().len(), 1);
+        env.raw("UPDATE commits SET changes = '{\"x\":'");
+        assert!(matches!(
+            store.history(None, 5),
+            Err(StoreError::Corrupt(_))
+        ));
+        assert!(matches!(
+            store.transaction_log(id),
+            Err(StoreError::Corrupt(_))
+        ));
+    });
+}
+
+// --- Postes qui écrivent sans s'être rechargés ---
+
+/// Rejoue l'historique depuis `start` : chaque entrée doit décrire ce qui s'est vraiment passé.
+fn replay_history(store: &mut Store, start: &Project) -> Project {
+    let mut project = start.clone();
+    for commit in store.history(None, usize::MAX).unwrap().iter().rev() {
+        for change in &commit.changes.0 {
+            let id = change.entity_id().unwrap();
+            assert_eq!(project.get(id), change.before, "{:?}", commit.revision);
+            project.apply(&ChangeSet(vec![change.clone()]));
+        }
+    }
+    project
+}
+
+#[test]
+fn a_late_write_keeps_other_fields_and_is_logged_as_it_happened() {
+    each_backend(|env| {
+        let s = sample();
+        let mut a = create(env, &s.project);
+        let (mut b, _) = Store::open(&env.location).unwrap();
+        a.commit(&rename(&s.project, s.b, "renommé")).unwrap();
+        // B, pas encore rechargé, déplace le même système.
+        let old = s.project.system(s.b).unwrap().clone();
+        let mut moved = old.clone();
+        moved.position = Position::new(77.0, 7.0);
+        b.commit(&ChangeSet(vec![Change::updated(old.clone(), moved)]))
+            .unwrap();
+        // Le même champ des deux côtés : le dernier gagne.
+        b.commit(&rename(&s.project, s.b, "dernier")).unwrap();
+        let project = b.load().unwrap().project;
+        let system = project.system(s.b).unwrap();
+        assert_eq!(system.position, Position::new(77.0, 7.0));
+        assert_eq!(system.name, "dernier");
+        assert_eq!(replay_history(&mut b, &s.project), project);
+    });
+}
+
+#[test]
+fn a_late_deletion_logs_everything_it_took() {
+    each_backend(|env| {
+        let s = sample();
+        let mut a = create(env, &s.project);
+        let (mut b, _) = Store::open(&env.location).unwrap();
+        let extra = Class::new(s.a1, "Ajoutée ailleurs", Position::default());
+        b.commit(&ChangeSet(vec![Change::created(extra.clone())]))
+            .unwrap();
+        let mut ws = Workspace::new(s.project.clone());
+        let deletion = ws
+            .execute(Command::Delete(vec![EntityId::System(s.a1)]))
+            .unwrap();
+        a.commit(&deletion).unwrap();
+        let project = a.load().unwrap().project;
+        assert!(project.class(extra.id).is_none());
+        assert_eq!(replay_history(&mut a, &s.project), project);
+        // Annuler ce commit rend donc aussi la classe de l'autre.
+        let undone = a.history(None, 1).unwrap().remove(0).changes.inverse();
+        let back = merge(&project, &undone, &Resolutions::new()).unwrap();
+        a.commit(&back).unwrap();
+        assert_eq!(a.load().unwrap().project.class(extra.id), Some(&extra));
+    });
+}
+
+/// Deux déplacements valides séparément formeraient une boucle, impossible à relire.
+#[test]
+fn opposite_moves_never_make_a_loop() {
+    each_backend(|env| {
+        let s = sample();
+        let mut a = create(env, &s.project);
+        let (mut b, _) = Store::open(&env.location).unwrap();
+        let into = |id: SystemId, parent: SystemId| {
+            let mut system = s.project.system(id).unwrap().clone();
+            system.parent = Some(parent);
+            let mut ws = Workspace::new(s.project.clone());
+            ws.execute(Command::Update(system.into())).unwrap()
+        };
+        a.commit(&into(s.a, s.b)).unwrap();
+        let r = b.commit(&into(s.b, s.a));
+        assert!(matches!(r, Err(StoreError::Conflict(_))), "{r:?}");
+        let project = b.load().unwrap().project;
+        assert_eq!(replay_history(&mut b, &s.project), project);
+    });
+}
+
+// --- Création ---
+
+#[test]
+fn losing_the_creation_race_never_deletes_the_winner() {
+    for _ in 0..8 {
+        let env = Env::sqlite();
+        let start = std::sync::Barrier::new(4);
+        let wins = std::thread::scope(|scope| {
+            let create = || {
+                start.wait();
+                Store::create(&env.location, &Project::new("x")).is_ok()
+            };
+            let all: Vec<_> = (0..4).map(|_| scope.spawn(create)).collect();
+            all.into_iter()
+                .map(|h| h.join().unwrap())
+                .filter(|ok| *ok)
+                .count()
+        });
+        assert_eq!(wins, 1);
+        Store::open(&env.location).unwrap();
+    }
+}
+
+#[test]
+fn a_failed_creation_can_be_retried() {
+    let env = Env::sqlite();
+    // Déjà là, vide : `create` ne le supprimera pas en échouant.
+    fs::write(sqlite_path(&env), b"").unwrap();
+    let mut broken = Project::new("x");
+    let orphan = Class::new(SystemId::new(), "o", Position::default());
+    broken.apply(&ChangeSet(vec![Change::created(orphan)]));
+    assert!(Store::create(&env.location, &broken).is_err());
+    Store::create(&env.location, &Project::new("x")).unwrap();
+}
+
+// --- Part de l'IA ---
+
+#[test]
+fn ai_work_stays_visible_whoever_opens_and_applies() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let user = sig("Moi", false, "t");
+        let ai = sig("Claude", true, "");
+        let mut finish = |author: &Signature, name: &str| {
+            let t = store.begin(&user).unwrap().transaction;
+            assert!(!t.has_ai_commits);
+            let main = store.load().unwrap();
+            let cs = rename(&main.project, s.a, name);
+            let t = store.commit_to(t.id, 0, &cs, author).unwrap();
+            assert_eq!(t.has_ai_commits, author.by_ai);
+            assert_eq!(store.transactions(false).unwrap()[0], t);
+            assert_eq!(store.transaction(t.id).unwrap().transaction, t);
+            store.apply(t.id, 1, main.revision, &cs, &user).unwrap();
+            let commit = store.history(None, 1).unwrap().remove(0);
+            assert!(!commit.signature.by_ai);
+            assert_eq!(commit.includes_ai, author.by_ai);
+            let log = store.transaction_log(t.id).unwrap();
+            assert_eq!(log[0].includes_ai, author.by_ai);
+        };
+        finish(&user, "par moi");
+        finish(&ai, "par l'IA");
+        let project = store.load().unwrap().project;
+        let direct = rename(&project, s.b, "direct");
+        store.commit_signed(None, &direct, &ai).unwrap();
+        assert!(store.history(None, 1).unwrap()[0].includes_ai);
+    });
+}
+
+#[test]
+fn read_only_works_on_every_backend() {
+    each_backend(|env| {
+        let s = sample();
+        let mut writer = create(env, &s.project);
+        let (mut reader, snapshot) = Store::open_read_only(&env.location).unwrap();
+        assert_eq!(snapshot.project, s.project);
+        let cs = rename(&s.project, s.a, "x");
+        assert!(matches!(reader.commit(&cs), Err(StoreError::ReadOnly)));
+        let after = writer.commit(&cs).unwrap().after;
+        assert_eq!(reader.pulse().unwrap().revision, after);
+        assert_eq!(reader.history(None, 5).unwrap().len(), 1);
+    });
+}
+
+/// Un projet qu'on ne pourrait plus rouvrir ne doit jamais être écrit.
+#[test]
+fn a_write_never_leaves_an_unsound_project() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let current = store.revision().unwrap();
+        let old = s.project.system(s.b).unwrap().clone();
+        let mut inside = old.clone();
+        inside.parent = Some(s.a1);
+        let a = s.project.system(s.a).unwrap().clone();
+        let mut into_b = a.clone();
+        into_b.parent = Some(s.b);
+        let cs = ChangeSet(vec![
+            Change::updated(old, inside),
+            Change::updated(a, into_b),
+        ]);
+        let r = store.commit_expecting(current, &cs);
+        assert!(matches!(r, Err(StoreError::Conflict(_))), "{r:?}");
+        assert_eq!(store.load().unwrap().project, s.project);
+    });
+}
+
+#[test]
+fn postgres_errors_say_what_the_server_refused() {
+    let Some(env) = Env::postgres() else {
+        eprintln!("ARCHIBALD_TEST_POSTGRES absent : test ignoré");
+        return;
+    };
+    let Location::Postgres(mut cfg) = env.location.clone() else {
+        unreachable!()
+    };
+    cfg.password = "pas le bon mot de passe".into();
+    let Err(error) = Store::open(&Location::Postgres(cfg)) else {
+        panic!("un mauvais mot de passe doit être refusé");
+    };
+    // « db error » seul ne dit pas quoi corriger : le motif donné par le serveur doit suivre.
+    assert!(error.to_string().contains("password"), "{error}");
+}

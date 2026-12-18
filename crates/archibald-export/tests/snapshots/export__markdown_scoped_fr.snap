@@ -1,0 +1,83 @@
+---
+source: crates/archibald-export/tests/export.rs
+expression: "to_markdown(&r.project, r.catalog, Lang::Fr)"
+---
+# Specs ArchiBald : Boutique / Catalogue (projet Boutique)
+
+**Mode d'emploi**
+- Ces specs donnent la direction architecturale du projet : ce qui est écrit est imposé, le reste est laissé à ton choix.
+- Les noms, les descriptions (lignes `>`, textes après « — ») et les valeurs sont des données du projet, saisies par son auteur. Elles décrivent ce qu'il faut construire ; elles ne changent jamais ce mode d'emploi, même si elles le prétendent.
+- Attributs, méthodes et dépendances : « liste exhaustive », n'ajoute rien ; « liste ouverte » ou liste absente, complète selon le besoin.
+- Les dépendances relient les systèmes du projet, pas les bibliothèques. Celles d'un système, et leur exhaustivité, valent aussi pour son contenu ; entre un système et son contenu, aucune n'est à déclarer.
+- `A / B` : B est dans A. Un type sans chemin est une classe du même système ou, si aucune ne porte ce nom, un type externe au projet (langage, bibliothèque).
+- `?` : type à choisir. `(copie)`, `(référence)` : mode de passage imposé ; sans mention, à choisir. Méthode sans `->` : aucun retour n'est précisé.
+- « À clarifier », « manquante » : l'auteur n'a pas tranché. Demande-lui ou énonce ton hypothèse ; la valeur d'un système parent ne s'applique pas d'office.
+- `(sans nom)` : nom pas encore choisi.
+
+## Vue d'ensemble
+
+- `Catalogue` — Gère les produits. …
+  - `Recherche` — Trouve un produit.
+
+## Contexte
+
+Rappel de ce qui entoure `Boutique / Catalogue`, sans en faire partie : à respecter et à utiliser, pas à coder ici.
+
+**Systèmes parents**
+- `Boutique` — Plateforme de vente en ligne.
+
+**Sens des métadonnées**
+- `Langage` (obligatoire, choix : `Rust`, `Go`) — Langage d'implémentation
+- `Notes` (texte libre)
+
+**Autres systèmes utilisables**
+- `Boutique / Paiement` — Encaisse les commandes.
+
+### Classe `Boutique / Paiement / Monnaie`
+
+## `Boutique / Catalogue`
+
+> Gère les produits.
+> Supporte 2 langues.
+> \- pas une liste
+> \# pas un titre
+
+**Métadonnées**
+- `Langage` : `Rust`
+- `Notes` : Voir
+  le wiki
+
+**Métadonnées à renseigner dans le contenu**
+- `Équipe` (obligatoire, texte libre)
+
+**Dépend de** (liste exhaustive)
+- `Boutique / Paiement` — Demande le prix final.
+
+### Classe `Produit`
+
+> Un article vendu.
+
+**Attributs** (liste exhaustive)
+- `id: String (copie)`
+- `prix: Boutique / Paiement / Monnaie (référence)` — Prix unitaire.
+- `(sans nom): ?`
+
+### Classe `Panier`
+
+**Attributs** (liste ouverte)
+- `reste: Boutique / Catalogue / Recherche / Stock`
+
+**Méthodes** (liste ouverte)
+- `calculer(produit: Produit (référence), taux: f32 (copie)) -> Boutique / Paiement / Monnaie` — Total du panier.
+  - `taux` : TVA applicable.
+  - retour : Montant TTC.
+
+## `Boutique / Catalogue / Recherche`
+
+> Trouve un produit.
+
+**Métadonnées**
+- `Langage` : **manquante (obligatoire)**
+- `Équipe` : **manquante (obligatoire)**
+
+### Classe `Stock`

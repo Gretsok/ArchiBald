@@ -1,0 +1,207 @@
+//! Palette : un champ et une liste filtrée. Sert à chercher dans le projet, à choisir la cible
+//! d'une dépendance et la destination d'un déplacement.
+
+use crate::{
+    action::PickerPurpose,
+    dialog::{self, JustOpened},
+    search::{self, Entry},
+    widgets,
+};
+use archibald_canvas::theme::Palette;
+use archibald_core::{EntityId, Project};
+use archibald_i18n::Lang;
+use egui::{
+    Align2, Context, Key, Modifiers, Role, ScrollArea, Sense, TextEdit, TextStyle, TextWrapMode,
+    Ui, WidgetInfo, WidgetText, vec2,
+};
+
+const MAX_RESULTS: usize = 60;
+const ROW: f32 = 40.0;
+
+pub struct Picker {
+    pub purpose: PickerPurpose,
+    entries: Vec<Entry>,
+    /// Rangs, dans `entries`, de ce qui correspond à `query`. Refait seulement quand elle change :
+    /// sur un grand projet, ce tri prend plus d'une image.
+    found: Vec<usize>,
+    query: String,
+    highlighted: usize,
+}
+
+pub enum Outcome {
+    Open,
+    Closed,
+    Picked(EntityId),
+}
+
+impl Picker {
+    pub fn new(purpose: PickerPurpose, project: &Project, lang: Lang) -> Self {
+        let mut entries = match &purpose {
+            PickerPurpose::Search => search::all_entries(project, lang),
+            PickerPurpose::AddDependency { from } => {
+                search::dependency_targets(project, *from, lang)
+            }
+            PickerPurpose::Move { nodes } => search::move_targets(project, nodes, lang),
+        };
+        entries.sort_by_cached_key(|e| (kind_rank(e.kind), crate::rank::fold(&e.name)));
+        Self {
+            purpose,
+            found: search::filter(&entries, "", MAX_RESULTS),
+            entries,
+            query: String::new(),
+            highlighted: 0,
+        }
+    }
+
+    pub fn show(&mut self, ctx: &Context, lang: Lang) -> Outcome {
+        let (title, hint) = match self.purpose {
+            PickerPurpose::Search => ("picker.search_title", "picker.search_hint"),
+            PickerPurpose::AddDependency { .. } => {
+                ("picker.dependency_title", "picker.system_hint")
+            }
+            PickerPurpose::Move { .. } => ("picker.move_title", "picker.system_hint"),
+        };
+        let close = lang.tr("app.close");
+        let title = lang.tr(title);
+        let (picked, closed) =
+            dialog::show(ctx, "picker", title, close, 560.0, |ui, just_opened| {
+                self.content(ui, lang, (title, lang.tr(hint)), just_opened)
+            });
+        match picked {
+            Some(target) => Outcome::Picked(target),
+            None if closed => Outcome::Closed,
+            None => Outcome::Open,
+        }
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut Ui,
+        lang: Lang,
+        (title, hint): (&str, &str),
+        JustOpened(just_opened): JustOpened,
+    ) -> Option<EntityId> {
+        let (down, up, enter) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::Enter),
+            )
+        });
+        let edit = TextEdit::singleline(&mut self.query)
+            .hint_text(hint)
+            .desired_width(f32::INFINITY)
+            .margin(egui::Margin::symmetric(8, 7))
+            .event_filter(egui::EventFilter {
+                vertical_arrows: true,
+                horizontal_arrows: true,
+                ..Default::default()
+            });
+        let field = ui.add(edit).accessible_name(title);
+        if just_opened {
+            field.request_focus();
+        }
+        if field.changed() {
+            self.highlighted = 0;
+            self.found = search::filter(&self.entries, &self.query, MAX_RESULTS);
+        }
+        ui.add_space(4.0);
+
+        let found: Vec<_> = self.found.iter().map(|i| &self.entries[*i]).collect();
+        if found.is_empty() {
+            let empty = match (self.entries.is_empty(), &self.purpose) {
+                (true, PickerPurpose::AddDependency { .. }) => "picker.no_dependency_left",
+                (true, _) => "picker.nothing",
+                (false, _) => "picker.no_result",
+            };
+            ui.add_space(8.0);
+            widgets::hint(ui, lang.tr(empty));
+            ui.add_space(8.0);
+            return None;
+        }
+        self.highlighted = self.highlighted.min(found.len() - 1);
+        if down {
+            self.highlighted = (self.highlighted + 1) % found.len();
+        }
+        if up {
+            self.highlighted = (self.highlighted + found.len() - 1) % found.len();
+        }
+        let mut picked = enter.then(|| found[self.highlighted].target);
+        let height = (ui.ctx().content_rect().height() - 230.0).clamp(ROW * 2.0, 400.0);
+        ScrollArea::vertical()
+            .id_salt("results")
+            .max_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (index, entry) in found.iter().enumerate() {
+                    let highlighted = index == self.highlighted;
+                    let response = entry_row(ui, lang, entry, highlighted);
+                    if highlighted && (up || down) {
+                        response.scroll_to_me(None);
+                    }
+                    if response.clicked() {
+                        picked = Some(entry.target);
+                    }
+                }
+            });
+        picked
+    }
+}
+
+fn kind_rank(kind: &str) -> u8 {
+    match kind {
+        "common.system" => 0,
+        "common.class" => 1,
+        _ => 2,
+    }
+}
+
+/// Nom et genre sur la première ligne, emplacement sur la seconde.
+fn entry_row(ui: &mut Ui, lang: Lang, entry: &Entry, highlighted: bool) -> egui::Response {
+    let palette = Palette::of(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let kind = lang.tr(entry.kind);
+    response.widget_info(|| {
+        let label = format!("{}, {kind}, {}", entry.name, entry.place);
+        WidgetInfo::selected(Role::ListBoxOption, true, highlighted, label)
+    });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    if highlighted || response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, palette.sheet_alt);
+    }
+    if highlighted {
+        // Repère jaune en marge : la ligne choisie se voit sans dépendre du seul fond.
+        let mark = egui::Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
+        ui.painter().rect_filled(mark, 0.0, palette.accent);
+    }
+    if response.has_focus() {
+        widgets::focus_ring(ui, rect.shrink(1.0));
+    }
+    let inner = rect.shrink2(vec2(12.0, 4.0));
+    let small = TextStyle::Small.resolve(ui.style());
+    let kind_rect = ui.painter().text(
+        inner.right_top(),
+        Align2::RIGHT_TOP,
+        kind,
+        small.clone(),
+        palette.ink_soft,
+    );
+    let line = |text: &str, width: f32, font| {
+        let text = WidgetText::from(text);
+        text.into_galley(ui, Some(TextWrapMode::Truncate), width, font)
+    };
+    let name_width = inner.width() - kind_rect.width() - 12.0;
+    let name = line(
+        &entry.name,
+        name_width,
+        TextStyle::Button.resolve(ui.style()),
+    );
+    ui.painter().galley(inner.min, name, palette.ink);
+    let place = line(&entry.place, inner.width(), small);
+    let at = inner.left_bottom() - vec2(0.0, place.size().y);
+    ui.painter().galley(at, place, palette.ink_soft);
+    response
+}

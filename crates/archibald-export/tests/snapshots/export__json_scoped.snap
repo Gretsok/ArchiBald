@@ -1,0 +1,350 @@
+---
+source: crates/archibald-export/tests/export.rs
+expression: "to_json(&r.project, r.catalog)"
+---
+{
+ "format_version": 1,
+ "project": {
+  "id": "00000000-0000-0000-0000-000000000001",
+  "name": "Boutique"
+ },
+ "scope": {
+  "id": "00000000-0000-0000-0000-000000000002",
+  "path": [
+   "Boutique",
+   "Catalogue"
+  ]
+ },
+ "ancestors": [
+  {
+   "id": "00000000-0000-0000-0000-000000000001",
+   "path": [
+    "Boutique"
+   ],
+   "name": "Boutique",
+   "description": "Plateforme de vente en ligne.",
+   "strict_dependencies": false,
+   "metadata": [],
+   "metadata_fields": [
+    {
+     "id": "00000000-0000-0000-0000-00000000006e",
+     "name": "Langage",
+     "description": "Langage d'implémentation",
+     "required": true,
+     "order": 0,
+     "kind": "enumeration",
+     "options": [
+      {
+       "id": "00000000-0000-0000-0000-000000000064",
+       "label": "Rust"
+      },
+      {
+       "id": "00000000-0000-0000-0000-000000000065",
+       "label": "Go"
+      }
+     ]
+    },
+    {
+     "id": "00000000-0000-0000-0000-00000000006f",
+     "name": "Notes",
+     "description": "",
+     "required": false,
+     "order": 1,
+     "kind": "free_text",
+     "options": []
+    }
+   ],
+   "dependencies": []
+  }
+ ],
+ "external_systems": [
+  {
+   "id": "00000000-0000-0000-0000-000000000004",
+   "path": [
+    "Boutique",
+    "Paiement"
+   ],
+   "name": "Paiement",
+   "description": "Encaisse les commandes.",
+   "classes": [
+    {
+     "id": "00000000-0000-0000-0000-0000000000c8",
+     "name": "Monnaie",
+     "description": "",
+     "attributes_exhaustive": false,
+     "methods_exhaustive": false,
+     "position": {
+      "x": 0.0,
+      "y": 0.0
+     },
+     "attributes": [],
+     "methods": [],
+     "system": {
+      "id": "00000000-0000-0000-0000-000000000004",
+      "path": [
+       "Boutique",
+       "Paiement"
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "issues": [],
+ "system": {
+  "id": "00000000-0000-0000-0000-000000000002",
+  "name": "Catalogue",
+  "path": [
+   "Boutique",
+   "Catalogue"
+  ],
+  "description": "Gère les produits.\nSupporte 2 langues.\n- pas une liste\n# pas un titre",
+  "strict_dependencies": true,
+  "position": {
+   "x": 0.0,
+   "y": 0.0
+  },
+  "metadata": [
+   {
+    "field": {
+     "id": "00000000-0000-0000-0000-00000000006e",
+     "name": "Langage"
+    },
+    "value": {
+     "kind": "option",
+     "id": "00000000-0000-0000-0000-000000000064",
+     "label": "Rust"
+    }
+   },
+   {
+    "field": {
+     "id": "00000000-0000-0000-0000-00000000006f",
+     "name": "Notes"
+    },
+    "value": {
+     "kind": "text",
+     "text": "Voir\nle wiki"
+    }
+   }
+  ],
+  "missing_required_metadata": [],
+  "metadata_fields": [
+   {
+    "id": "00000000-0000-0000-0000-000000000070",
+    "name": "Équipe",
+    "description": "",
+    "required": true,
+    "order": 0,
+    "kind": "free_text",
+    "options": []
+   }
+  ],
+  "dependencies": [
+   {
+    "id": "00000000-0000-0000-0000-000000000078",
+    "description": "Demande le prix final.",
+    "to": {
+     "id": "00000000-0000-0000-0000-000000000004",
+     "path": [
+      "Boutique",
+      "Paiement"
+     ]
+    }
+   }
+  ],
+  "used_by": [],
+  "classes": [
+   {
+    "id": "00000000-0000-0000-0000-0000000000c9",
+    "name": "Produit",
+    "description": "Un article vendu.",
+    "attributes_exhaustive": true,
+    "methods_exhaustive": false,
+    "position": {
+     "x": 0.0,
+     "y": 0.0
+    },
+    "attributes": [
+     {
+      "id": "00000000-0000-0000-0000-00000000012d",
+      "name": "id",
+      "description": "",
+      "type": {
+       "kind": "external",
+       "name": "String"
+      },
+      "passing": "copy"
+     },
+     {
+      "id": "00000000-0000-0000-0000-00000000012c",
+      "name": "prix",
+      "description": "Prix unitaire.",
+      "type": {
+       "kind": "class",
+       "class": {
+        "id": "00000000-0000-0000-0000-0000000000c8",
+        "name": "Monnaie",
+        "system": {
+         "id": "00000000-0000-0000-0000-000000000004",
+         "path": [
+          "Boutique",
+          "Paiement"
+         ]
+        }
+       }
+      },
+      "passing": "reference"
+     },
+     {
+      "id": "00000000-0000-0000-0000-00000000012e",
+      "name": "",
+      "description": "",
+      "type": {
+       "kind": "unspecified"
+      },
+      "passing": "unspecified"
+     }
+    ],
+    "methods": []
+   },
+   {
+    "id": "00000000-0000-0000-0000-0000000000ca",
+    "name": "Panier",
+    "description": "",
+    "attributes_exhaustive": false,
+    "methods_exhaustive": false,
+    "position": {
+     "x": 100.0,
+     "y": 0.0
+    },
+    "attributes": [
+     {
+      "id": "00000000-0000-0000-0000-00000000012f",
+      "name": "reste",
+      "description": "",
+      "type": {
+       "kind": "class",
+       "class": {
+        "id": "00000000-0000-0000-0000-0000000000cb",
+        "name": "Stock",
+        "system": {
+         "id": "00000000-0000-0000-0000-000000000003",
+         "path": [
+          "Boutique",
+          "Catalogue",
+          "Recherche"
+         ]
+        }
+       }
+      },
+      "passing": "unspecified"
+     }
+    ],
+    "methods": [
+     {
+      "id": "00000000-0000-0000-0000-000000000190",
+      "name": "calculer",
+      "description": "Total du panier.",
+      "parameters": [
+       {
+        "id": "00000000-0000-0000-0000-000000000192",
+        "name": "produit",
+        "description": "",
+        "type": {
+         "kind": "class",
+         "class": {
+          "id": "00000000-0000-0000-0000-0000000000c9",
+          "name": "Produit",
+          "system": {
+           "id": "00000000-0000-0000-0000-000000000002",
+           "path": [
+            "Boutique",
+            "Catalogue"
+           ]
+          }
+         }
+        },
+        "passing": "reference"
+       },
+       {
+        "id": "00000000-0000-0000-0000-000000000191",
+        "name": "taux",
+        "description": "TVA applicable.",
+        "type": {
+         "kind": "external",
+         "name": "f32"
+        },
+        "passing": "copy"
+       }
+      ],
+      "returns": {
+       "description": "Montant TTC.",
+       "type": {
+        "kind": "class",
+        "class": {
+         "id": "00000000-0000-0000-0000-0000000000c8",
+         "name": "Monnaie",
+         "system": {
+          "id": "00000000-0000-0000-0000-000000000004",
+          "path": [
+           "Boutique",
+           "Paiement"
+          ]
+         }
+        }
+       },
+       "passing": "unspecified"
+      }
+     }
+    ]
+   }
+  ],
+  "children": [
+   {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "name": "Recherche",
+    "path": [
+     "Boutique",
+     "Catalogue",
+     "Recherche"
+    ],
+    "description": "Trouve un produit.",
+    "strict_dependencies": false,
+    "position": {
+     "x": 0.0,
+     "y": 0.0
+    },
+    "metadata": [],
+    "missing_required_metadata": [
+     {
+      "id": "00000000-0000-0000-0000-00000000006e",
+      "name": "Langage"
+     },
+     {
+      "id": "00000000-0000-0000-0000-000000000070",
+      "name": "Équipe"
+     }
+    ],
+    "metadata_fields": [],
+    "dependencies": [],
+    "used_by": [],
+    "classes": [
+     {
+      "id": "00000000-0000-0000-0000-0000000000cb",
+      "name": "Stock",
+      "description": "",
+      "attributes_exhaustive": false,
+      "methods_exhaustive": false,
+      "position": {
+       "x": 0.0,
+       "y": 0.0
+      },
+      "attributes": [],
+      "methods": []
+     }
+    ],
+    "children": []
+   }
+  ]
+ }
+}

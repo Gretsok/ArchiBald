@@ -1,0 +1,40 @@
+//! Ce que la transaction ouverte a supprimé : à lire, jamais à modifier.
+
+use super::View;
+use crate::widgets;
+use archibald_canvas::Selection;
+use archibald_core::{DependencyId, NodeId};
+use egui::{Label, Ui};
+
+impl View<'_> {
+    pub(super) fn removed(&mut self, ui: &mut Ui, selection: &Selection) {
+        ui.label(widgets::small(ui, self.tr("inspector.removed")));
+        widgets::hint(ui, self.tr("inspector.removed_help"));
+        ui.add_space(6.0);
+        let nodes = selection.nodes.iter().map(|n| self.removed_node(*n));
+        let link = selection.dependency.map(|d| self.removed_link(d));
+        let elements: Vec<_> = nodes.chain(link).flatten().collect();
+        for (name, description) in elements {
+            widgets::heading(ui, &name);
+            if !description.is_empty() {
+                ui.add(Label::new(description).wrap());
+            }
+            ui.add_space(6.0);
+        }
+    }
+
+    fn removed_node(&self, node: NodeId) -> Option<(String, String)> {
+        let (name, description) = match node {
+            NodeId::System(id) => self.shown.system(id).map(|s| (&s.name, &s.description)),
+            NodeId::Class(id) => self.shown.class(id).map(|c| (&c.name, &c.description)),
+        }?;
+        Some((self.name(name), description.clone()))
+    }
+
+    fn removed_link(&self, id: DependencyId) -> Option<(String, String)> {
+        let link = self.shown.dependency(id)?;
+        let name = |id| self.name(self.shown.system(id).map_or("", |s| &s.name));
+        let title = format!("{} → {}", name(link.from), name(link.to));
+        Some((title, link.description.clone()))
+    }
+}
