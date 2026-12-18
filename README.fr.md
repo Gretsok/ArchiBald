@@ -13,6 +13,7 @@
 <p align="center">
   <a href="#installation">Télécharger</a> ·
   <a href="#premiers-pas">Premiers pas</a> ·
+  <a href="#travailler-en-équipe">Travailler en équipe</a> ·
   <a href="#connecter-un-assistant-ia">Connecter une IA</a> ·
   <a href="CHANGELOG.fr.md">Nouveautés</a> ·
   <a href="README.md">English</a>
@@ -27,6 +28,9 @@ assistant de code.
 
 Il ne lit pas votre code. Il fixe vos **intentions**, la direction que doit prendre le code, pour
 que vous et votre IA soyez d'accord avant la première ligne.
+
+Seul, dans un simple fichier, ou **en équipe sur une base partagée** : tout le monde travaille sur
+le même projet en même temps, assistants IA compris.
 
 Windows, macOS et Linux · français et anglais · libre et gratuit.
 
@@ -45,6 +49,26 @@ définis une fois (couche, équipe, criticité…) se remplissent dans tout ce q
 Attributs, méthodes, paramètres et types de retour. Donnez à un attribut le type d'une classe
 d'un autre système : ArchiBald ajoute la dépendance qui manquait. Cochez « Liste exhaustive »
 quand rien d'autre ne doit être ajouté.
+
+### Travailler ensemble, en direct
+
+![Plusieurs personnes sur un même projet : l'historique montre une classe ajoutée par Malik, un système modifié par Léa et les podcasts de Claude appliqués par Camille, pendant qu'un bandeau annonce « Projet mis à jour hors de cette fenêtre »](docs/images/fr/team.png)
+
+Placez le projet dans une base PostgreSQL partagée, et toute l'équipe l'ouvre en même temps, où
+qu'elle soit. Ce que les autres changent apparaît en deux secondes environ, sans déplacer votre
+vue ni interrompre ce que vous tapez. L'assistant IA de chacun peut s'y connecter aussi.
+
+- **Les modifications se combinent.** Deux personnes qui changent des champs différents d'un même
+  système gardent chacune leur travail. Sur le même champ, la dernière modification l'emporte, et
+  la valeur précédente reste dans l'historique.
+- **Rien n'est écrasé dans votre dos.** Modifiez un élément qu'un collègue vient de supprimer, et
+  ArchiBald vous le dit au lieu de le faire revenir.
+- **Chaque changement est signé.** L'historique montre qui a fait quoi, et tout changement peut
+  être annulé, quel qu'en soit l'auteur.
+- **Les gros changements peuvent attendre une relecture.** Travaillez dans une transaction, une
+  copie isolée, et appliquez-la quand l'équipe est d'accord.
+
+Voir [Travailler en équipe](#travailler-en-équipe) pour la mise en place.
 
 ### Laisser une IA proposer, et garder la main
 
@@ -69,7 +93,7 @@ jamais vous bloquer.
 - **Thèmes clair et sombre**, taille de l'interface réglable, animations que l'on peut réduire.
 - **Le clavier d'abord** : tout se fait sans souris. <kbd>F1</kbd> affiche les raccourcis.
 - **Lecteurs d'écran** : chaque commande a un nom accessible.
-- **Un fichier par projet** (SQLite), ou une base **PostgreSQL** à partager en équipe.
+- **Un seul fichier par projet** quand vous travaillez seul, facile à copier et à sauvegarder.
 - **Un outil en ligne de commande** pour exporter, contrôler et relire sans ouvrir l'application.
 
 ## Installation
@@ -142,13 +166,31 @@ archibald-cli transaction list mon-projet.archibald     # transactions à relire
 archibald-cli --help                                    # toutes les commandes
 ```
 
-## Où vit un projet
+## Travailler en équipe
 
-Un projet tient dans un seul fichier `.archibald` (SQLite) que l'on peut copier, sauvegarder ou
-placer dans un dossier partagé. Pour travailler à plusieurs sur le même projet, choisissez **Base
-distante…** sur l'écran d'accueil et connectez-vous à PostgreSQL. L'application demande le mot de
-passe sans jamais l'enregistrer ; l'outil en ligne de commande et le serveur pour les IA le lisent
-dans la variable d'environnement `ARCHIBALD_PGPASSWORD`.
+Seul, un projet tient dans un fichier `.archibald`. Pour y travailler à plusieurs, placez-le sur
+un serveur PostgreSQL que tout le monde peut joindre :
+
+1. Créez une base vide sur le serveur, et un compte pour chaque personne.
+2. Une personne clique sur **Base distante…** sur l'écran d'accueil, choisit **Créer un projet
+   dans cette base**, donne un nom au projet, remplit le serveur, le port, la base, l'utilisateur
+   et le mot de passe, puis clique sur **Créer le projet**.
+3. Les autres cliquent sur **Base distante…**, choisissent **Ouvrir le projet de cette base**,
+   saisissent les mêmes informations avec leur propre compte, puis cliquent sur **Se connecter**.
+
+Ensuite, travaillez comme d'habitude : les changements des autres arrivent d'eux-mêmes, et
+**⋯ › Historique…** montre qui a fait quoi.
+
+- Le mot de passe n'est jamais enregistré : l'application le demande à chaque ouverture.
+- Cochez **Connexion chiffrée (TLS)** dès que la base est jointe par Internet.
+- Quiconque peut se connecter à la base peut modifier le projet : les accès se gèrent avec les
+  comptes PostgreSQL.
+- L'outil en ligne de commande et le serveur pour les IA prennent une adresse comme
+  `postgres://lea@db.example.com/musique` et lisent le mot de passe dans la variable
+  d'environnement `ARCHIBALD_PGPASSWORD`.
+
+Partager un fichier `.archibald` par un dossier synchronisé (Dropbox, OneDrive…) pour le modifier
+à plusieurs en même temps n'est pas sûr : utilisez pour cela une base partagée.
 
 ## Compiler soi-même
 
