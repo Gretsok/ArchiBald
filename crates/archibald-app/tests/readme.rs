@@ -13,8 +13,8 @@ mod common;
 use archibald_app::settings::ThemeChoice;
 use archibald_core::{
     Class, Command, Dependency, DependencyId, Entity, MetadataContent, MetadataField,
-    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, MetadataValue, Passing,
-    Position, Project, System, Workspace,
+    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, MetadataScope, MetadataValue,
+    Passing, Position, Project, System, Workspace,
 };
 use archibald_i18n::Lang;
 use archibald_store::Signature;
@@ -65,6 +65,7 @@ fn music(lang: Lang) -> Project {
         )
         .into(),
         kind: MetadataKind::Enumeration(layers),
+        scope: MetadataScope::Descendants,
         required: true,
         order: 0,
     });
@@ -75,6 +76,7 @@ fn music(lang: Lang) -> Project {
         name: t("Équipe", "Team").into(),
         description: String::new(),
         kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
         required: false,
         order: 1,
     });

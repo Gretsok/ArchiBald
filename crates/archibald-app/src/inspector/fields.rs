@@ -1,4 +1,4 @@
-//! Champs de métadonnées qu'un système définit pour tous ses descendants.
+//! Champs de métadonnées qu'un système définit : pour son contenu, ou pour lui seul.
 
 use super::View;
 use crate::{
@@ -7,15 +7,42 @@ use crate::{
     text_field::{Field, Label},
     widgets,
 };
-use archibald_core::{EntityId, MetadataField, MetadataKind, MetadataOption, SystemId};
+use archibald_core::{
+    EntityId, MetadataField, MetadataKind, MetadataOption, MetadataScope, SystemId,
+};
 use egui::Ui;
 
 impl View<'_> {
+    /// Champs que `owner` transmet à tout son contenu.
     pub(super) fn defined_fields(&mut self, ui: &mut Ui, owner: SystemId) {
         widgets::section(ui, self.tr("inspector.defined_fields"));
         widgets::hint(ui, self.tr("inspector.defined_fields_help"));
         ui.add_space(6.0);
-        let fields = self.project.fields_defined_by(owner);
+        self.field_list(ui, owner, MetadataScope::Descendants);
+        self.quick_add(
+            ui,
+            EntityId::System(owner),
+            Slot::NewField,
+            "inspector.add_field",
+        );
+    }
+
+    /// Champs propres à `owner`, chacun suivi de sa valeur : rien ne se transmet.
+    pub(super) fn own_metadata(&mut self, ui: &mut Ui, owner: SystemId) {
+        widgets::section(ui, self.tr("inspector.own_metadata"));
+        widgets::hint(ui, self.tr("inspector.own_metadata_help"));
+        ui.add_space(6.0);
+        self.field_list(ui, owner, MetadataScope::Own);
+        self.quick_add(
+            ui,
+            EntityId::System(owner),
+            Slot::NewOwnField,
+            "inspector.add_own_field",
+        );
+    }
+
+    fn field_list(&mut self, ui: &mut Ui, owner: SystemId, scope: MetadataScope) {
+        let fields = self.project.fields_of(owner, scope);
         let ids: Vec<_> = fields
             .iter()
             .map(|f| EntityId::MetadataField(f.id))
@@ -23,12 +50,6 @@ impl View<'_> {
         for (index, field) in fields.iter().enumerate() {
             ui.push_id(field.id, |ui| self.defined_field(ui, field, &ids, index));
         }
-        self.quick_add(
-            ui,
-            EntityId::System(owner),
-            Slot::NewField,
-            "inspector.add_field",
-        );
     }
 
     fn defined_field(
@@ -67,6 +88,18 @@ impl View<'_> {
                 widgets::more_menu(ui, &more, |ui| view.list_menu(ui, ids, index));
             },
         );
+        if field.scope == MetadataScope::Own {
+            // Le nom est juste au-dessus ; le lecteur d'écran a besoin de le réentendre.
+            let label = self
+                .lang
+                .tr_with("inspector.own_value_of", &[("name", &name)]);
+            ui.horizontal(|ui| {
+                ui.add_space(34.0);
+                ui.vertical(|ui| {
+                    self.value_editor(ui, field.owner, field, Label::Named(&label));
+                });
+            });
+        }
         if !open {
             widgets::small_row(ui, |ui| {
                 ui.add_space(34.0);

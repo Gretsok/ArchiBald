@@ -1,4 +1,4 @@
-//! Un système : identité, métadonnées, dépendances, champs définis pour ses descendants.
+//! Un système : identité, métadonnées héritées et propres, dépendances, métadonnées transmises.
 
 use super::View;
 use crate::{action::Action, icons::Icon, widgets};
@@ -38,7 +38,10 @@ impl View<'_> {
             "inspector.responsibility_hint",
         );
         if !is_root {
-            self.metadata_values(ui, id);
+            self.inherited_metadata(ui, id);
+        }
+        self.own_metadata(ui, id);
+        if !is_root {
             self.links(ui, system);
         }
         self.defined_fields(ui, id);

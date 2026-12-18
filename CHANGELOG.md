@@ -6,6 +6,18 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Own metadata.** A system, the project included, can now have metadata of its own: fields it
+  fills in for itself and does not pass down to the systems inside it. They appear in the
+  inspector, on the system's card and in the exports, and AI assistants can create them too.
+
+### Changed
+
+- **Clearer metadata names in the inspector.** A system now shows "Inherited metadata" (with the
+  system each one comes from), "Own metadata" and "Metadata passed down", which replaces "Fields
+  defined here" and says that every system inside it is asked to fill them in.
+
 ## [0.1.0] - 2026-12-18
 
 First public version.

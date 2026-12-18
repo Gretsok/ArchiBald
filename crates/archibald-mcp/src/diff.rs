@@ -28,6 +28,7 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::StrictDependencies => "strict_dependencies",
         Field::Kind => "options",
         Field::Required => "required",
+        Field::Scope => "own",
         Field::Order => "order",
         Field::Content => "value",
         Field::From => "from",
@@ -69,6 +70,7 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
                 (Field::Description, json!(e.description)),
                 (Field::Kind, json!(options)),
                 (Field::Required, json!(e.required)),
+                (Field::Scope, json!(e.scope == MetadataScope::Own)),
                 (Field::Order, json!(e.order)),
             ]
         }

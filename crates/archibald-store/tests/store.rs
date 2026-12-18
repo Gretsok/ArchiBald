@@ -121,8 +121,25 @@ fn sample() -> Sample {
         name: "Owner".into(),
         description: "who".into(),
         kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
         required: true,
         order: 1,
+    };
+    // Propre à A : la portée doit faire l'aller-retour.
+    let f_own = MetadataField {
+        id: MetadataFieldId::new(),
+        owner: a.id,
+        name: "Note".into(),
+        description: String::new(),
+        kind: MetadataKind::FreeText,
+        scope: MetadataScope::Own,
+        required: false,
+        order: 0,
+    };
+    let v_own = MetadataValue {
+        system: a.id,
+        field: f_own.id,
+        content: MetadataContent::Text("à moi".into()),
     };
     let opt1 = MetadataOption {
         id: MetadataOptionId::new(),
@@ -138,6 +155,7 @@ fn sample() -> Sample {
         name: "Level".into(),
         description: String::new(),
         kind: MetadataKind::Enumeration(vec![opt2.clone(), opt1.clone()]),
+        scope: MetadataScope::Descendants,
         required: false,
         order: -3,
     };
@@ -266,8 +284,10 @@ fn sample() -> Sample {
         a1.into(),
         f_text.into(),
         f_enum.into(),
+        f_own.into(),
         v_text.into(),
         v_opt.into(),
+        v_own.into(),
         dep.into(),
         c1.into(),
         c2.into(),

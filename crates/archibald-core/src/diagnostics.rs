@@ -133,7 +133,13 @@ fn missing_metadata(project: &Project, out: &mut Vec<Diagnostic>) {
     let mut pending: Vec<(SystemId, Rc<Vec<&MetadataField>>)> =
         vec![(project.root(), Rc::default())];
     while let Some((id, required)) = pending.pop() {
-        for field in required.iter().filter(|f| !filled(id, f.id)) {
+        let own = project.own_fields(id).into_iter().filter(|f| f.required);
+        for field in required
+            .iter()
+            .copied()
+            .chain(own)
+            .filter(|f| !filled(id, f.id))
+        {
             let field = field.name.clone();
             let kind = DiagnosticKind::MissingMetadata { field };
             out.push(warning(EntityId::System(id), kind));

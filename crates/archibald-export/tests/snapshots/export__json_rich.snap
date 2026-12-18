@@ -60,6 +60,7 @@ expression: "to_json(&r.project, r.root)"
     "options": []
    }
   ],
+  "own_metadata_fields": [],
   "dependencies": [],
   "used_by": [],
   "classes": [],
@@ -112,6 +113,7 @@ expression: "to_json(&r.project, r.root)"
       "options": []
      }
     ],
+    "own_metadata_fields": [],
     "dependencies": [
      {
       "id": "00000000-0000-0000-0000-000000000078",
@@ -299,6 +301,7 @@ expression: "to_json(&r.project, r.root)"
        }
       ],
       "metadata_fields": [],
+      "own_metadata_fields": [],
       "dependencies": [],
       "used_by": [],
       "classes": [
@@ -333,7 +336,18 @@ expression: "to_json(&r.project, r.root)"
      "x": 100.0,
      "y": 0.0
     },
-    "metadata": [],
+    "metadata": [
+     {
+      "field": {
+       "id": "00000000-0000-0000-0000-000000000071",
+       "name": "Contact"
+      },
+      "value": {
+       "kind": "text",
+       "text": "Alice"
+      }
+     }
+    ],
     "missing_required_metadata": [
      {
       "id": "00000000-0000-0000-0000-00000000006e",
@@ -341,6 +355,17 @@ expression: "to_json(&r.project, r.root)"
      }
     ],
     "metadata_fields": [],
+    "own_metadata_fields": [
+     {
+      "id": "00000000-0000-0000-0000-000000000071",
+      "name": "Contact",
+      "description": "Qui répond des questions sur ce système.",
+      "required": false,
+      "order": 0,
+      "kind": "free_text",
+      "options": []
+     }
+    ],
     "dependencies": [],
     "used_by": [
      {
@@ -393,6 +418,7 @@ expression: "to_json(&r.project, r.root)"
      }
     ],
     "metadata_fields": [],
+    "own_metadata_fields": [],
     "dependencies": [],
     "used_by": [],
     "classes": [],
@@ -419,6 +445,7 @@ expression: "to_json(&r.project, r.root)"
      }
     ],
     "metadata_fields": [],
+    "own_metadata_fields": [],
     "dependencies": [],
     "used_by": [],
     "classes": [],

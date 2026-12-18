@@ -97,6 +97,7 @@ impl Merger {
                     name => Name,
                     description => Description,
                     required => Required,
+                    scope => Scope,
                     order => Order,
                 );
                 let base = match base {

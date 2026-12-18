@@ -89,6 +89,7 @@ impl Build {
             } else {
                 MetadataKind::Enumeration(options)
             },
+            scope: MetadataScope::Descendants,
             required,
             order: 0,
         };

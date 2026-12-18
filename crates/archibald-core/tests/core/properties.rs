@@ -47,9 +47,15 @@ fn check_queries(p: &Project) {
         let classes: Vec<_> = p.classes_of(s.id).collect();
         let scan: Vec<_> = p.classes().filter(|c| c.system == s.id).collect();
         assert_eq!(classes, scan);
-        let mut scan: Vec<_> = p.metadata_fields().filter(|f| f.owner == s.id).collect();
-        scan.sort_by_key(|f| (f.order, f.id));
-        assert_eq!(p.fields_defined_by(s.id), scan);
+        for (scope, listed) in [
+            (MetadataScope::Descendants, p.fields_defined_by(s.id)),
+            (MetadataScope::Own, p.own_fields(s.id)),
+        ] {
+            let mine = |f: &&MetadataField| f.owner == s.id && f.scope == scope;
+            let mut scan: Vec<_> = p.metadata_fields().filter(mine).collect();
+            scan.sort_by_key(|f| (f.order, f.id));
+            assert_eq!(listed, scan);
+        }
         for to in p.systems() {
             let scan = p.is_ancestor_or_self(s.id, to.id)
                 || p.is_ancestor_or_self(to.id, s.id)

@@ -93,7 +93,17 @@ impl MetadataKind {
     }
 }
 
-/// Champ défini par `owner` pour tous ses descendants (jamais pour `owner` lui-même).
+/// À qui s'applique un champ de métadonnées.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MetadataScope {
+    /// Tous les descendants du système qui le définit, jamais ce système lui-même.
+    #[default]
+    Descendants,
+    /// Le système qui le définit, et lui seul : rien ne se transmet.
+    Own,
+}
+
+/// Champ défini par `owner`, pour ses descendants ou pour lui seul selon `scope`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetadataField {
     pub id: MetadataFieldId,
@@ -101,7 +111,11 @@ pub struct MetadataField {
     pub name: String,
     pub description: String,
     pub kind: MetadataKind,
-    /// Les descendants doivent renseigner ce champ (signalé par un diagnostic, jamais bloquant).
+    /// Absent des historiques écrits avant les métadonnées propres : tout s'y transmettait.
+    #[serde(default)]
+    pub scope: MetadataScope,
+    /// Les systèmes concernés doivent renseigner ce champ (signalé par un diagnostic, jamais
+    /// bloquant).
     pub required: bool,
     pub order: i32,
 }

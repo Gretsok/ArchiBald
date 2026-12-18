@@ -188,6 +188,7 @@ pub fn shop() -> (Project, ShopIds) {
         name: name.into(),
         description: String::new(),
         kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
         required: false,
         order,
     };

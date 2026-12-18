@@ -127,6 +127,7 @@ fn rich() -> Rich {
         name: "Langage".into(),
         description: "Langage d'implémentation".into(),
         kind: MetadataKind::Enumeration(vec![rust.clone(), go]),
+        scope: MetadataScope::Descendants,
         required: true,
         order: 0,
     };
@@ -136,6 +137,7 @@ fn rich() -> Rich {
         name: "Notes".into(),
         description: String::new(),
         kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
         required: false,
         order: 1,
     };
@@ -145,7 +147,19 @@ fn rich() -> Rich {
         name: "Équipe".into(),
         description: String::new(),
         kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
         required: true,
+        order: 0,
+    };
+    // Propre à Paiement : ne se transmet pas.
+    let contact = MetadataField {
+        id: MetadataFieldId(uuid(113)),
+        owner: payment.id,
+        name: "Contact".into(),
+        description: "Qui répond des questions sur ce système.".into(),
+        kind: MetadataKind::FreeText,
+        scope: MetadataScope::Own,
+        required: false,
         order: 0,
     };
     let value = |system, field: &MetadataField, content| {
@@ -233,6 +247,8 @@ fn rich() -> Rich {
         language.clone().into(),
         notes.clone().into(),
         team.into(),
+        contact.clone().into(),
+        value(payment.id, &contact, MetadataContent::Text("Alice".into())),
         // Catalogue renseigne Langage ; Recherche n'a rien (champs obligatoires manquants).
         value(catalog.id, &language, MetadataContent::Option(rust.id)),
         value(

@@ -84,6 +84,10 @@ expression: "to_markdown(&r.project, r.root, Lang::Fr)"
 
 **Métadonnées**
 - `Langage` : **manquante (obligatoire)**
+- `Contact` : Alice
+
+**Sens de ses métadonnées propres**
+- `Contact` (texte libre) — Qui répond des questions sur ce système.
 
 **Utilisé par**
 - `Boutique / Catalogue`

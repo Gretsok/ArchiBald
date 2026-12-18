@@ -5,9 +5,9 @@
 use crate::build::Res;
 use archibald_core::{
     Attribute, AttributeId, Class, Command, Dependency, DependencyId, Entity, MetadataContent,
-    MetadataField, MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, Method,
-    MethodId, NodeId, Parameter, ParameterId, Passing, Position, Project, ReturnValue, System,
-    SystemId, TypeRef, TypeSpec, Workspace,
+    MetadataField, MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, MetadataScope,
+    Method, MethodId, NodeId, Parameter, ParameterId, Passing, Position, Project, ReturnValue,
+    System, SystemId, TypeRef, TypeSpec, Workspace,
 };
 use archibald_store::{Location, Store};
 use std::collections::{HashMap, HashSet};
@@ -131,6 +131,7 @@ pub fn create(path: &Path) -> Res<()> {
         name: "Couche".into(),
         description: "Rôle du système.".into(),
         kind: MetadataKind::Enumeration(options.clone()),
+        scope: MetadataScope::Descendants,
         required: false,
         order: 0,
     };

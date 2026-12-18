@@ -429,6 +429,81 @@ fn field_update_drops_incompatible_values_only() {
     assert_eq!(f.project().metadata_values().count(), 0);
 }
 
+#[test]
+fn own_metadata_applies_to_its_system_only() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let a1 = f.system(a, "A1");
+    let b = f.system(f.root, "B");
+    let own = f.own_field(a, MetadataKind::FreeText);
+    for system in [a1, b, f.root] {
+        f.fails(
+            set_text(system, own, "x"),
+            CommandError::MetadataNotApplicable,
+        );
+    }
+    f.set(a, own, "x");
+    assert!(f.project().metadata_value(a, own).is_some());
+
+    // La racine aussi peut avoir les siennes.
+    let on_root = f.own_field(f.root, MetadataKind::FreeText);
+    f.set(f.root, on_root, "projet");
+    assert!(f.project().is_valid());
+}
+
+#[test]
+fn own_and_inherited_fields_are_listed_apart() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let a1 = f.system(a, "A1");
+    let passed = f.field(a, MetadataKind::FreeText);
+    let own = f.own_field(a, MetadataKind::FreeText);
+    let ids = |v: Vec<&MetadataField>| v.into_iter().map(|f| f.id).collect::<Vec<_>>();
+    let p = f.project();
+    assert_eq!(ids(p.fields_defined_by(a)), [passed]);
+    assert_eq!(ids(p.own_fields(a)), [own]);
+    assert_eq!(ids(p.fields_inherited_by(a1)), [passed]);
+    assert_eq!(ids(p.fields_applicable_to(a)), [own]);
+    assert_eq!(ids(p.fields_applicable_to(a1)), [passed]);
+}
+
+#[test]
+fn changing_scope_drops_values_that_no_longer_apply() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let a1 = f.system(a, "A1");
+    let id = f.field(a, MetadataKind::FreeText);
+    f.set(a1, id, "enfant");
+    let before = f.project().clone();
+
+    let mut field = f.project().metadata_field(id).expect("champ").clone();
+    field.scope = MetadataScope::Own;
+    f.update(field.clone());
+    assert!(f.project().metadata_value(a1, id).is_none());
+    f.set(a, id, "lui");
+
+    field.scope = MetadataScope::Descendants;
+    f.update(field);
+    assert!(f.project().metadata_value(a, id).is_none());
+    assert!(f.project().is_valid());
+
+    f.ws.undo();
+    f.ws.undo();
+    f.ws.undo();
+    assert_eq!(f.project(), &before);
+}
+
+#[test]
+fn moving_keeps_own_metadata() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let b = f.system(f.root, "B");
+    let own = f.own_field(a, MetadataKind::FreeText);
+    f.set(a, own, "x");
+    f.move_system(a, b);
+    assert!(f.project().metadata_value(a, own).is_some());
+}
+
 // --- Suppression ---
 
 #[test]
