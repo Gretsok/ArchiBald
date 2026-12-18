@@ -43,7 +43,7 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] Relecture critique de app et corrections
 - [x] Texte des dépendances sur deux lignes quand il ne tient pas sur une
 - [x] Export, relecture et historique calculés hors du fil d'interface (pire image < 50 ms sur 2 000 systèmes)
-- [ ] Non vérifiable ici : vrai lecteur d'écran (Narrateur, NVDA), vrai client Claude sur le serveur MCP, workflows GitHub (dépôt non poussé)
+- [ ] Non vérifiable ici : vrai lecteur d'écran (Narrateur, NVDA), vrai client Claude sur le serveur MCP
 - [ ] Plus tard : choisir un conflit dans la relecture refait la fusion dans le fil d'interface (non mesuré)
 
 ## 3 · Direction artistique « Atelier clair » (18 décembre)
@@ -55,6 +55,14 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] 547 tests, clippy et fmt ; captures regardées en clair et en sombre ; vraie fenêtre vérifiée
 - [x] Polices de la maquette, téléchargées depuis leurs dépôts officiels (empreintes vérifiées, OFL 1.1) : Inter variable (graisses 400, 500, 600) pour le texte, Plus Jakarta Sans Bold pour les titres ; IBM Plex Mono gardée pour les types
 
+## 4 · Publication sur GitHub (18 décembre)
+- [x] Commits signés de l'adresse noreply de GitHub (choix de l'utilisateur)
+- [x] `cargo xtask` : numéro de version, journaux anglais et français, notes de version (testé)
+- [x] Branches `main` (versions publiées) et `develop` (prochaine version), règles décrites dans CONTRIBUTING.md
+- [x] README anglais et français orientés utilisateurs ; images générées par l'application (`tests/readme.rs`)
+- [x] Modèles d'issues et de pull request, Dependabot, SECURITY.md, skill `archibald-publier-version`
+- [~] Dépôt public créé, CI et publication vérifiées sur GitHub, version 0.1.0
+
 ## Décisions
 | Sujet | Choix | Raison |
 |---|---|---|
@@ -65,5 +73,7 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 | Dépendance liée à un type | Créée automatiquement | « le système doit avoir la dépendance » |
 | Accès des IA | Serveur MCP local (stdio), mêmes commandes que l'interface | Standard compris par Claude et d'autres ; mêmes règles, même synchronisation |
 | Transactions | L'IA écrit dans la sienne, l'utilisateur relit et applique | Rien n'entre dans le projet sans accord ; `--allow-apply` pour déléguer |
+| Dépôt | Public, `develop` par défaut, `main` = versions publiées | Choix de l'utilisateur ; notes de version propres à chaque fusion dans `main` |
+| Notes de version | Deux journaux (anglais, français) tenus à chaque pull request | Choix de l'utilisateur : README et notes dans les deux langues |
 | Identité visuelle | « Atelier clair » : cartes blanches, ombres douces, accent vermillon, focus bleu, ressorts courts | Choisie par l'utilisateur parmi trois maquettes |
 | Conflits entre postes | Dernier écrit gagne, par champ | Pas d'édition simultanée du même champ attendue |

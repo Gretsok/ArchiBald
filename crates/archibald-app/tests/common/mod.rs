@@ -194,6 +194,11 @@ impl App {
         Self::start(options, Some(demo::shop()))
     }
 
+    /// Ouvre le projet donné.
+    pub fn open(options: Options, project: Project) -> Self {
+        Self::start(options, Some(project))
+    }
+
     fn start(options: Options, project: Option<Project>) -> Self {
         // L'horloge part avant que la base ne date quoi que ce soit.
         now_ms();

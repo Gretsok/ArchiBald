@@ -1,0 +1,90 @@
+name: Règles des branches
+
+# Ce que les deux branches principales exigent d'une pull request, en plus de la CI :
+# - vers develop, une note de version dans les deux langues (ou l'étiquette « sans note de version ») ;
+# - vers main, une version prête à publier, venue de develop ou d'un correctif urgent.
+# Un travail sauté par sa condition compte comme réussi : chaque branche n'exige que le sien.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  notes:
+    name: Notes de version
+    if: github.base_ref == 'develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Une note dans chaque langue
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          NO_NOTE: ${{ contains(github.event.pull_request.labels.*.name, 'sans note de version') }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          if [ "$NO_NOTE" = true ] || [ "$AUTHOR" = 'dependabot[bot]' ]; then
+            echo "Pas de note de version demandée pour ce changement."
+            exit 0
+          fi
+          changed=$(git diff --name-only "$BASE...$HEAD")
+          missing=()
+          for file in CHANGELOG.md CHANGELOG.fr.md; do
+            grep -qxF "$file" <<<"$changed" || missing+=("$file")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Note de version manquante dans : ${missing[*]}. Ajoutez une ligne sous [Unreleased] / [Non publié], ou posez l'étiquette « sans note de version » si les utilisateurs ne voient pas ce changement."
+            exit 1
+          fi
+          echo "Les deux journaux sont à jour."
+
+      - name: Format des journaux
+        run: cargo xtask check
+
+  release:
+    name: Version prête
+    if: github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Venue de develop ou d'un correctif urgent
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          case "$HEAD_REF" in
+            develop|hotfix/*) echo "Branche $HEAD_REF : acceptée." ;;
+            *)
+              echo "::error::main ne reçoit que develop ou une branche hotfix/… (ici : $HEAD_REF). Voir CONTRIBUTING.md."
+              exit 1
+              ;;
+          esac
+
+      - name: Numéro et notes de la version
+        run: |
+          set -euo pipefail
+          # Le plus grand tag de version ; une préversion (-rc.1) passe avant sa version.
+          latest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n 1)
+          cargo xtask check --release --after "${latest:-none}"
+          echo "## Notes de la version" >> "$GITHUB_STEP_SUMMARY"
+          cargo xtask notes >> "$GITHUB_STEP_SUMMARY"

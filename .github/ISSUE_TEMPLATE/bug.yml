@@ -1,0 +1,58 @@
+name: Bug / Bogue
+description: Something doesn't work as it should. / Quelque chose ne marche pas comme prévu.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time! English or French, as you prefer.
+        Merci de prendre le temps ! En français ou en anglais, comme vous préférez.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / Que s'est-il passé ?
+      description: And what did you expect instead? / Et qu'attendiez-vous à la place ?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Étapes pour reproduire
+      placeholder: |
+        1. Open… / Ouvrir…
+        2. Click… / Cliquer sur…
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown at the bottom of the home screen. / Affichée en bas de l'écran d'accueil.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: System / Système
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where? / Où ?
+      multiple: true
+      options:
+        - App / Application
+        - AI server / Serveur pour les IA (archibald-mcp)
+        - Command line / Ligne de commande (archibald-cli)
+        - PostgreSQL
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else? / Autre chose ?
+      description: Screenshots, error messages… Remove anything private from them. / Captures, messages d'erreur… Retirez-en tout ce qui est privé.

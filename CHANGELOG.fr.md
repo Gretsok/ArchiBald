@@ -1,0 +1,40 @@
+# Journal des modifications
+
+Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus ancien. Le format suit
+[Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et les numéros de version suivent le
+[versionnage sémantique](https://semver.org/lang/fr/). Version anglaise : [CHANGELOG.md](CHANGELOG.md).
+
+## [Non publié]
+
+## [0.1.0] - 2026-12-18
+
+Première version publique.
+
+### Ajouts
+
+- **Votre architecture en graphe.** Des systèmes dans des systèmes, les dépendances entre eux, des
+  classes avec leurs attributs et leurs méthodes, sur un plan qu'on zoome et qu'on déplace. On ouvre
+  un système pour travailler à l'intérieur.
+- **Des métadonnées en cascade.** Un système définit des champs (couche, responsable,
+  criticité…) que remplissent tous les systèmes et classes qu'il contient.
+- **Des diagnostics qui informent sans bloquer.** Descriptions manquantes, cycles, classe typée
+  par un système dont on ne dépend pas : ArchiBald les signale et vous laisse décider.
+- **Des specs pour une IA.** Exportez tout le projet ou un seul système en Markdown ou en JSON, en
+  français ou en anglais, prêt à confier à un assistant de code.
+- **Les IA peuvent travailler sur votre projet.** Le serveur MCP fourni (`archibald-mcp`) permet à
+  Claude et à d'autres assistants de lire le projet et de proposer des changements dans leur propre
+  transaction. Vous relisez la proposition dans ArchiBald, puis l'appliquez ou l'abandonnez.
+- **Un historique façon Git.** Chaque changement est un commit signé. Les transactions sont des
+  copies isolées, fusionnées champ par champ, et les conflits se règlent un élément à la fois. Tout
+  commit peut être annulé par un nouveau.
+- **Un outil en ligne de commande.** `archibald-cli` crée, exporte, contrôle, relit et applique
+  sans ouvrir l'application.
+- **Stockage local ou partagé.** Chaque projet tient dans un fichier SQLite, ou dans une base
+  PostgreSQL partagée par une équipe.
+- **Agréable à utiliser.** Thèmes clair et sombre, français et anglais, taille de l'interface
+  réglable, animations courtes que l'on peut réduire.
+- **Clavier et lecteurs d'écran.** Tout se fait au clavier (F1 liste les raccourcis) et chaque
+  commande a un nom accessible.
+
+[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0

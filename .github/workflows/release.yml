@@ -1,36 +1,109 @@
-name: Release
+name: Publication
 
+# Une fusion dans main publie la version annoncée par Cargo.toml, si son tag n'existe pas encore :
+# archives Windows, macOS et Linux, sommes SHA-256, et notes tirées de CHANGELOG.md et
+# CHANGELOG.fr.md. À la main (onglet Actions), « à blanc » compile et empaquette sans publier.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: À blanc (compiler et empaqueter sans publier)
+        type: boolean
+        default: true
 
 # Compilation sans droit d'écriture, sans cache ni action tierce ; seul le travail `publish`, qui
-# n'exécute aucun code du projet, peut écrire la release.
+# n'exécute aucun code du projet, peut écrire la version.
 permissions:
   contents: read
+
+concurrency:
+  group: publication
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  plan:
+    name: Préparer
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Version à publier
+        id: plan
+        env:
+          DRY_RUN: ${{ inputs.dry_run == true }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          version=$(cargo xtask version)
+          cargo xtask check --release
+          exists=false
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then exists=true; fi
+          publish=false
+          build=false
+          if [ "$DRY_RUN" = true ] || [ "$REF" != refs/heads/main ]; then
+            # À blanc, ou lancé depuis une autre branche que main : rien n'est publié.
+            build=true
+          elif [ "$exists" = false ]; then
+            build=true
+            publish=true
+          fi
+          prerelease=false
+          case "$version" in *-*) prerelease=true ;; esac
+          {
+            echo "version=$version"
+            echo "build=$build"
+            echo "publish=$publish"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$publish" = false ] && [ "$build" = false ]; then
+            echo "Le tag v$version existe déjà : rien à publier." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cargo xtask notes > notes.md
+          { echo "## ArchiBald $version"; echo; cat notes.md; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
   build:
-    name: Build ${{ matrix.target }}
+    name: Compiler (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
+      fail-fast: true
       matrix:
         include:
-          - os: ubuntu-latest
+          # La plus ancienne image Ubuntu disponible : le binaire tourne sur les glibc plus récentes.
+          - os: ubuntu-22.04
             target: linux-x86_64
           - os: windows-latest
             target: windows-x86_64
-          # macos-latest est un runner arm64 (Apple Silicon).
+          # macos-latest est un runner arm64 (puce Apple).
           - os: macos-latest
             target: macos-arm64
     defaults:
       run:
         shell: bash
     env:
-      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.plan.outputs.version }}
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,20 +120,59 @@ jobs:
       - name: Compiler en release
         run: cargo build --release --locked -p archibald-app -p archibald-cli -p archibald-mcp
 
-      - name: Archiver
+      - name: Empaqueter
         run: |
           set -euo pipefail
-          dir="archibald-$TAG-$TARGET"
-          exe=""
-          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
-          mkdir -p "$dir" dist
-          for bin in archibald archibald-cli archibald-mcp; do cp "target/release/$bin$exe" "$dir/"; done
-          cp LICENSE README.md crates/archibald-canvas/assets/fonts/OFL.txt "$dir/"
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z a "dist/$dir.zip" "$dir"
-          else
-            tar -czf "dist/$dir.tar.gz" "$dir"
-          fi
+          mkdir -p dist ArchiBald
+          cp README.md README.fr.md CHANGELOG.md CHANGELOG.fr.md LICENSE ArchiBald/
+          mkdir ArchiBald/licenses
+          cp crates/archibald-canvas/assets/fonts/OFL-*.txt ArchiBald/licenses/
+          case "$RUNNER_OS" in
+            Windows)
+              for bin in archibald archibald-cli archibald-mcp; do
+                cp "target/release/$bin.exe" ArchiBald/
+              done
+              7z a -tzip "dist/ArchiBald-$TARGET.zip" ArchiBald
+              ;;
+            Linux)
+              for bin in archibald archibald-cli archibald-mcp; do
+                cp "target/release/$bin" ArchiBald/
+              done
+              tar -czf "dist/ArchiBald-$TARGET.tar.gz" ArchiBald
+              ;;
+            macOS)
+              # Une application à glisser dans Applications. Les outils restent à côté de
+              # l'exécutable : l'application y cherche archibald-mcp pour « Connecter une IA ».
+              app=ArchiBald/ArchiBald.app
+              mkdir -p "$app/Contents/MacOS"
+              for bin in archibald archibald-cli archibald-mcp; do
+                cp "target/release/$bin" "$app/Contents/MacOS/"
+              done
+              short=${VERSION%%-*}
+              cat > "$app/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>ArchiBald</string>
+            <key>CFBundleDisplayName</key><string>ArchiBald</string>
+            <key>CFBundleIdentifier</key><string>io.github.gretsok.archibald</string>
+            <key>CFBundleExecutable</key><string>archibald</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$short</string>
+            <key>CFBundleVersion</key><string>$short</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+              plutil -lint "$app/Contents/Info.plist"
+              # Signature ad hoc : sans elle, macOS dit l'application « endommagée ».
+              codesign --force --deep --sign - "$app"
+              ditto -c -k --keepParent ArchiBald "dist/ArchiBald-$TARGET.zip"
+              ;;
+          esac
+          ls -l dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -70,8 +182,10 @@ jobs:
 
   publish:
     name: Publier
-    needs: build
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -80,13 +194,21 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Publier les archives et leurs sommes SHA-256
+      - name: Créer le tag et la version
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
           set -euo pipefail
           cd dist
+          mv notes.md ../notes.md
           sha256sum -- * > SHA256SUMS
-          gh release create "$TAG" --verify-tag --generate-notes --title "$TAG" ./*
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); else flags+=(--latest); fi
+          gh release create "v$VERSION" ./* \
+            --target "$GITHUB_SHA" \
+            --title "ArchiBald $VERSION" \
+            --notes-file ../notes.md \
+            "${flags[@]}"

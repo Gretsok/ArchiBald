@@ -7,14 +7,14 @@ use archibald_core::{
     Project, ReturnValue, System, SystemId, TypeRef, TypeSpec, Workspace,
 };
 
-struct Builder(Workspace);
+pub struct Builder(pub Workspace);
 
 impl Builder {
-    fn create(&mut self, entity: impl Into<Entity>) {
+    pub fn create(&mut self, entity: impl Into<Entity>) {
         self.0.execute(Command::Create(entity.into())).unwrap();
     }
 
-    fn system(&mut self, parent: SystemId, name: &str, text: &str, x: f32, y: f32) -> SystemId {
+    pub fn system(&mut self, parent: SystemId, name: &str, text: &str, x: f32, y: f32) -> SystemId {
         let mut system = System::new(Some(parent), name, Position::new(x, y));
         system.description = text.into();
         let id = system.id;
@@ -22,7 +22,7 @@ impl Builder {
         id
     }
 
-    fn link(&mut self, from: SystemId, to: SystemId, description: &str) {
+    pub fn link(&mut self, from: SystemId, to: SystemId, description: &str) {
         self.create(Dependency {
             id: DependencyId::new(),
             from,
@@ -31,7 +31,7 @@ impl Builder {
         });
     }
 
-    fn class(&mut self, system: SystemId, name: &str, text: &str, x: f32, y: f32) -> ClassId {
+    pub fn class(&mut self, system: SystemId, name: &str, text: &str, x: f32, y: f32) -> ClassId {
         let mut class = Class::new(system, name, Position::new(x, y));
         class.description = text.into();
         let id = class.id;
@@ -39,7 +39,7 @@ impl Builder {
         id
     }
 
-    fn attribute(&mut self, class: ClassId, name: &str, spec: TypeSpec, text: &str) {
+    pub fn attribute(&mut self, class: ClassId, name: &str, spec: TypeSpec, text: &str) {
         let order = self.0.project().attributes_of(class).len() as i32;
         self.create(Attribute {
             id: AttributeId::new(),
@@ -51,7 +51,7 @@ impl Builder {
         });
     }
 
-    fn method(&mut self, class: ClassId, name: &str, text: &str) -> MethodId {
+    pub fn method(&mut self, class: ClassId, name: &str, text: &str) -> MethodId {
         let order = self.0.project().methods_of(class).len() as i32;
         let id = MethodId::new();
         self.create(Method {
@@ -64,7 +64,7 @@ impl Builder {
         id
     }
 
-    fn parameter(&mut self, method: MethodId, name: &str, spec: TypeSpec) {
+    pub fn parameter(&mut self, method: MethodId, name: &str, spec: TypeSpec) {
         let order = self.0.project().parameters_of(method).len() as i32;
         self.create(Parameter {
             id: ParameterId::new(),
@@ -76,7 +76,7 @@ impl Builder {
         });
     }
 
-    fn returns(&mut self, method: MethodId, spec: TypeSpec) {
+    pub fn returns(&mut self, method: MethodId, spec: TypeSpec) {
         let value = Entity::ReturnValue(ReturnValue {
             method,
             description: String::new(),
@@ -93,14 +93,14 @@ impl Builder {
     }
 }
 
-fn external(name: &str) -> TypeSpec {
+pub fn external(name: &str) -> TypeSpec {
     TypeSpec {
         ty: TypeRef::External(name.into()),
         passing: Passing::Unspecified,
     }
 }
 
-fn of_class(class: ClassId, passing: Passing) -> TypeSpec {
+pub fn of_class(class: ClassId, passing: Passing) -> TypeSpec {
     TypeSpec {
         ty: TypeRef::Class(class),
         passing,

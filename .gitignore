@@ -3,7 +3,8 @@
 *.archibald
 *.archibald-wal
 *.archibald-shm
-**/tests/snapshots/*.new.png
-**/tests/snapshots/*.diff.png
-**/tests/snapshots/*.old.png
+# Sorties des captures de référence en échec (tests/snapshots, docs/images).
+*.new.png
+*.diff.png
+*.old.png
 *.snap.new

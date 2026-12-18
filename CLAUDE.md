@@ -15,6 +15,7 @@ en tirer des specs pour une IA. Besoin d'origine : `InitialPrompt.txt`. Suivi : 
 | `archibald-app` | Application : écrans, inspecteur, fil de persistance | tout |
 | `archibald-cli` | `archibald-cli` : export et contrôle sans interface | core, store, export, i18n |
 | `archibald-mcp` | Serveur MCP (stdio) : une IA lit et modifie le projet | core, store, export, i18n |
+| `xtask` | `cargo xtask` : numéro de version, journaux des modifications, notes de version | — |
 
 ## Flux d'une modification
 
@@ -59,14 +60,28 @@ y compris celles d'une IA (`archibald-mcp`).
 - Rien de lent dans le fil d'interface : la base est lue et écrite par un fil dédié.
 - `unsafe` interdit. Pas d'`unwrap`/`expect` hors tests, sauf invariant expliqué.
 
+## Branches et versions
+
+Dépôt : `github.com/Gretsok/ArchiBald`. Détails dans `CONTRIBUTING.md`.
+
+- On ne commite jamais sur `main` ni sur `develop` : une branche `feature/…`, `fix/…`, `docs/…` ou
+  `chore/…` partie de `develop`, puis une pull request vers `develop`.
+- Chaque changement visible ajoute sa note, écrite pour les utilisateurs, dans `CHANGELOG.md`
+  (anglais) **et** `CHANGELOG.fr.md` (français), sous `[Unreleased]` / `[Non publié]`. Sinon,
+  l'étiquette `sans note de version` sur la pull request.
+- Publier : `cargo xtask bump` sur une branche `release/vX.Y.Z`, puis `develop` → `main` par commit
+  de fusion ; le workflow « Publication » fait le reste. Skill : `archibald-publier-version`.
+
 ## Vérifier
 
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo xtask check
 ```
 
 Captures de référence : `UPDATE_SNAPSHOTS=1 cargo test -p archibald-app` puis **regarder** les PNG de
 `tests/snapshots/`. PostgreSQL : les tests ne tournent que si `ARCHIBALD_TEST_POSTGRES` contient une
-URL de connexion (la CI en fournit une).
+URL de connexion (la CI en fournit une). Images du README : `UPDATE_SNAPSHOTS=1 cargo test -p
+archibald-app --test readme -- --ignored`, puis les regarder.

@@ -1,0 +1,101 @@
+---
+name: archibald-publier-version
+description: Publier une nouvelle version d'ArchiBald sur GitHub — relire et compléter les notes de version (anglais et français, écrites pour les utilisateurs), régénérer les images du README, `cargo xtask bump` sur une branche release/vX.Y.Z, pull requests vers develop puis main, suivi du workflow « Publication » et contrôle des archives publiées ; correctif urgent par hotfix. À utiliser quand l'utilisateur dit « publie une version », « sors la 0.2 », « fais une release », « mets à jour l'app pour les utilisateurs », « prépare les patch notes », « corrige en urgence la version publiée », ou demande ce qui partirait dans la prochaine version.
+---
+
+# Publier une version d'ArchiBald
+
+Le fonctionnement (branches, journaux, contrôles) est décrit dans `CONTRIBUTING.md` ; ce skill dit
+comment le mener de bout en bout sans rien publier par surprise.
+
+## Ce qui est public, et quand demander
+
+Fusionner dans `main` **publie** : tag, page de version, archives téléchargées par les
+utilisateurs. Avant chaque fusion dans `main`, montrer à l'utilisateur le numéro et les notes, et
+attendre son accord explicite. Une approbation vaut pour une version. Ne jamais pousser sur `main`
+ni sur `develop` directement, ne jamais supprimer un tag publié.
+
+## 1. Faire le point
+
+```sh
+git fetch --tags origin
+git log --oneline "$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n 1)"..origin/develop
+gh run list --branch develop --limit 3        # develop doit être vert
+```
+
+Lire `## [Unreleased]` de `CHANGELOG.md` et `## [Non publié]` de `CHANGELOG.fr.md`, et les
+confronter aux pull requests fusionnées depuis le dernier tag :
+
+- un changement visible sans note → l'écrire ;
+- une note écrite pour un développeur (« refactor du worker ») → la réécrire pour un utilisateur
+  (« L'export ne fige plus la fenêtre sur un gros projet ») ;
+- les deux langues disent la même chose, chacune écrite naturellement ;
+- les libellés sont ceux de l'interface (`crates/archibald-i18n/locales/*.toml`).
+
+Choisir le numéro : `patch` si seulement des corrections, `minor` sinon (tant qu'on est en 0.x),
+préversion (`0.3.0-beta.1`) pour faire essayer. Proposer le numéro à l'utilisateur.
+
+## 2. Préparer la branche
+
+```sh
+git switch develop && git pull
+git switch -c release/vX.Y.Z
+cargo xtask bump minor        # ou patch, major, X.Y.Z-beta.1
+cargo xtask notes             # les notes telles qu'elles paraîtront
+```
+
+Si l'interface a changé visiblement depuis la dernière version, régénérer les images du README et
+les **regarder** :
+
+```sh
+UPDATE_SNAPSHOTS=1 cargo test -p archibald-app --test readme -- --ignored
+```
+
+Puis les contrôles de `CLAUDE.md`, un commit « Version X.Y.Z », `git push -u origin
+release/vX.Y.Z`, et `gh pr create --base develop --title "Version X.Y.Z" --body-file <notes>`.
+Fusion par squash une fois la CI verte.
+
+## 3. Publier
+
+```sh
+cargo xtask notes > notes.md
+gh pr create --base main --head develop --title "Version X.Y.Z" --body-file notes.md
+```
+
+Le contrôle « Version prête » doit passer. Montrer les notes, obtenir l'accord, puis
+`gh pr merge <n> --merge` (commit de fusion : jamais squash vers `main`).
+
+Suivre le workflow « Publication » lancé par la fusion (`gh run watch` en arrière-plan), puis
+vérifier soi-même :
+
+```sh
+gh release view vX.Y.Z --json assets --jq '.assets[].name'
+```
+
+Quatre fichiers attendus : `ArchiBald-windows-x86_64.zip`, `ArchiBald-macos-arm64.zip`,
+`ArchiBald-linux-x86_64.tar.gz`, `SHA256SUMS`. Télécharger l'archive Windows dans le dossier
+temporaire de la session, contrôler sa somme, et lancer `archibald.exe` pour voir la version
+affichée sur l'accueil (skill `archibald-verifier-en-vrai`).
+
+## Correctif urgent
+
+Pour un défaut de la version publiée qui ne peut pas attendre `develop` :
+
+```sh
+git switch main && git pull && git switch -c hotfix/vX.Y.Z
+# test qui échoue, correction, notes dans les deux journaux
+cargo xtask bump patch
+```
+
+Pull request vers `main` (commit de fusion, après accord), puis pull request `main` → `develop`
+(commit de fusion) pour que `develop` reçoive le correctif.
+
+## Quand ça coince
+
+| Symptôme | Cause | Remède |
+|---|---|---|
+| `bump` : « aucun changement en attente » | Une des deux sections est vide | Écrire les notes dans les deux fichiers |
+| « Version prête » : « doit suivre la dernière publiée » | Pas de `bump` sur develop | Branche release/…, `cargo xtask bump` |
+| « Notes de version » échoue | Un seul journal modifié | Compléter l'autre, ou étiquette `sans note de version` |
+| « Publication » ne publie rien | Le tag existe déjà | Monter le numéro ; ne pas réécrire un tag publié |
+| Archive à essayer sans publier | — | Actions › Publication › Run workflow, « À blanc » coché |

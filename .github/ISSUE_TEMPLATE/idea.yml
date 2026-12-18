@@ -1,0 +1,19 @@
+name: Idea / Idée
+description: Something ArchiBald could do better. / Ce qu'ArchiBald pourrait mieux faire.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do? / Qu'essayez-vous de faire ?
+      description: The need, before the solution. / Le besoin, avant la solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help? / Qu'est-ce qui aiderait ?
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you manage today? / Comment faites-vous aujourd'hui ?
