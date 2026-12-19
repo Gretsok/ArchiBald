@@ -13,6 +13,7 @@
 <p align="center">
   <a href="#installation">Download</a> ·
   <a href="#getting-started">Getting started</a> ·
+  <a href="#work-as-a-team">Work as a team</a> ·
   <a href="#connect-an-ai-assistant">Connect an AI</a> ·
   <a href="CHANGELOG.md">What's new</a> ·
   <a href="README.fr.md">Français</a>
@@ -27,6 +28,9 @@ assistant.
 
 It doesn't read your code. It records your **intentions**, the direction you want the code to
 take, so that you and your AI agree on it before a line is written.
+
+Use it on your own, in a single file, or **as a team on a shared database**: everyone works on the
+same project at the same time, AI assistants included.
 
 Windows, macOS and Linux · English and French · free and open source.
 
@@ -45,6 +49,25 @@ criticality…) are filled in by everything below.
 Attributes, methods, parameters and return types. Give an attribute the type of a class from
 another system and ArchiBald adds the missing dependency for you. Mark a list as exhaustive when
 nothing else should be added.
+
+### Work on it together, live
+
+![Several people on one project: the history lists a class added by Malik, a system changed by Léa and Claude's podcasts applied by Camille, while a banner announces "Project updated outside this window"](docs/images/en/team.png)
+
+Put the project on a shared PostgreSQL database and the whole team opens it at once, wherever
+they are. What the others change shows up within about two seconds, without moving your view or
+interrupting what you're typing. Each person's AI assistant can connect to it too.
+
+- **Edits combine.** Two people changing different fields of the same system both keep their
+  work. On the same field, the latest change wins, and the earlier value stays in the history.
+- **Nothing is overwritten behind your back.** Edit something a colleague has just deleted, and
+  ArchiBald tells you instead of bringing it back.
+- **Every change is signed.** The history shows who did what, and any change can be undone,
+  whoever made it.
+- **Big changes can wait for review.** Work in a transaction, an isolated copy, and apply it
+  once the team agrees.
+
+See [Work as a team](#work-as-a-team) to set it up.
 
 ### Let an AI propose, and stay in control
 
@@ -68,19 +91,21 @@ description, a dependency cycle, a required field left blank) without ever stopp
 - **Light and dark themes**, adjustable interface scale, animations you can reduce.
 - **Keyboard first**: everything works without a mouse. Press <kbd>F1</kbd> to see the shortcuts.
 - **Screen readers**: every control has an accessible name.
-- **A file per project** (SQLite), or a **PostgreSQL** database to share with a team.
+- **A single file per project** when you work alone, easy to copy and back up.
 - **A command-line tool** to export, check and review without opening the app.
 
 ## Installation
 
-Download the archive for your system from the
-[latest release](https://github.com/Gretsok/ArchiBald/releases/latest):
+Download the **ArchiBald launcher** for your system from the
+[latest release](https://github.com/Gretsok/ArchiBald/releases/latest). On first start, it installs
+ArchiBald, then keeps several versions side by side: each project opens in the version that fits
+it, and a team can pin its project to one version.
 
 | System | Download |
 |---|---|
-| Windows 10 and 11 (64-bit) | [ArchiBald-windows-x86_64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-windows-x86_64.zip) |
-| macOS 11 or later (Apple silicon) | [ArchiBald-macos-arm64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-macos-arm64.zip) |
-| Linux (64-bit) | [ArchiBald-linux-x86_64.tar.gz](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-linux-x86_64.tar.gz) |
+| Windows 10 and 11 (64-bit) | [ArchiBald-Launcher-windows-x86_64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-Launcher-windows-x86_64.zip) |
+| macOS 11 or later (Apple silicon) | [ArchiBald-Launcher-macos-arm64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-Launcher-macos-arm64.zip) |
+| Linux (64-bit) | [ArchiBald-Launcher-linux-x86_64.tar.gz](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-Launcher-linux-x86_64.tar.gz) |
 
 ArchiBald isn't signed by Apple or Microsoft yet, so the first launch needs one extra step.
 
@@ -91,8 +116,10 @@ ArchiBald isn't signed by Apple or Microsoft yet, so the first launch needs one 
   click **Open Anyway**.
 - **Linux**: extract, then run `./archibald`. Needs a graphics driver with Vulkan or OpenGL.
 
-Each archive also holds `archibald-cli` and `archibald-mcp`, the command-line tool and the AI
-server. `SHA256SUMS`, attached to each release, lets you check what you downloaded.
+Next to it, `archibald-cli` and `archibald-mcp` start the command-line tool and the AI server of
+the right version, and `archibald-launcher` manages the installed versions (`archibald-launcher
+help`). `SHA256SUMS`, attached to each release, lets you check what you downloaded; the launcher
+checks what it installs.
 
 ## Getting started
 
@@ -134,12 +161,31 @@ archibald-cli transaction list my-project.archibald     # transactions waiting f
 archibald-cli --help                                    # every command
 ```
 
-## Storing a project
+## Work as a team
 
-A project is a single `.archibald` file (SQLite) that you can copy, back up or put in a shared
-folder. To work as a team on the same project, choose **Remote database…** on the home screen and
-connect to PostgreSQL. The app asks for the password and never saves it; the command-line tool and
-the AI server read it from the `ARCHIBALD_PGPASSWORD` environment variable.
+On your own, a project is a single `.archibald` file. To work on it together, put it on a
+PostgreSQL server that everyone can reach:
+
+1. Create an empty database on the server, and an account for each person.
+2. One person clicks **Remote database…** on the home screen, chooses **Create a project in this
+   database**, gives the project a name, fills in the host, port, database, user and password,
+   and clicks **Create project**.
+3. Everyone else clicks **Remote database…**, chooses **Open the project in this database**,
+   enters the same details with their own account, and clicks **Connect**.
+
+Then work as usual: the others' changes come in by themselves, and **⋯ › History…** shows who
+did what.
+
+- The password is never saved: the app asks for it each time you open the project.
+- Tick **Encrypted connection (TLS)** as soon as the database is reached over the internet.
+- Anyone who can connect to the database can change the project: access is managed with
+  PostgreSQL accounts.
+- The command-line tool and the AI server take an address such as
+  `postgres://lea@db.example.com/music` and read the password from the `ARCHIBALD_PGPASSWORD`
+  environment variable.
+
+Sharing a `.archibald` file through a synced folder (Dropbox, OneDrive…) to edit it at the same
+time isn't safe: use a shared database for that.
 
 ## Build from source
 

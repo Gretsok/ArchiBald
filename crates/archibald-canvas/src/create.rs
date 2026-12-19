@@ -14,6 +14,9 @@ use std::collections::HashSet;
 /// Encombrement d'un nœud tout juste créé.
 const NEW_SYSTEM: Vec2 = vec2(200.0, 80.0);
 const NEW_CLASS: Vec2 = vec2(176.0, 80.0);
+/// Encombrement supposé d'un nœud d'un graphe qui n'est pas affiché.
+pub(crate) const GUESS_SYSTEM: Vec2 = vec2(240.0, 140.0);
+pub(crate) const GUESS_CLASS: Vec2 = vec2(240.0, 200.0);
 
 impl CanvasState {
     /// Crée un système dans un emplacement libre près du centre de la vue, le sélectionne et
@@ -94,8 +97,8 @@ impl CanvasState {
                 let systems = input.project.child_systems(input.graph);
                 let classes = input.project.classes_of(input.graph);
                 let rects: Vec<Rect> = systems
-                    .map(|s| rect(s.position, vec2(240.0, 140.0)))
-                    .chain(classes.map(|c| rect(c.position, vec2(240.0, 200.0))))
+                    .map(|s| rect(s.position, GUESS_SYSTEM))
+                    .chain(classes.map(|c| rect(c.position, GUESS_CLASS)))
                     .collect();
                 free_spot(&rects, size, center)
             }

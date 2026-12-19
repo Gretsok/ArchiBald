@@ -99,17 +99,74 @@ pose l'étiquette **`sans note de version`** sur la pull request.
 
 ## Publier une version
 
-Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Tant qu'on est en
-`0.x`, on monte le **mineur** (0.2.0) pour des nouveautés ou une rupture, le **correctif** (0.1.1)
-pour des corrections seules. Une préversion s'écrit `0.2.0-beta.1` et paraît comme telle sur
-GitHub.
+Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/) :
+`MAJEUR.MINEUR.CORRECTIF`.
+
+### Choisir le numéro
+
+Le numéro dit à l'utilisateur ce qu'il risque en mettant à jour. Il se décide d'après **ce qui
+part dans la version**, relu dans les notes en attente, et le mainteneur le valide.
+
+**Ce sur quoi les utilisateurs comptent** (le contrat) :
+
+| Surface | Ce qui en fait partie |
+|---|---|
+| Projets enregistrés | Un projet (SQLite ou PostgreSQL) s'ouvre dans toutes les versions suivantes, migré automatiquement et sans perte. |
+| Export JSON | Les noms, types et sens des champs, repérés par `format_version`. |
+| Serveur MCP (`archibald-mcp`) | Les outils, les opérations, leurs paramètres et leurs options de lancement. |
+| `archibald-cli` | Les commandes, les options et les codes de sortie. |
+
+L'interface graphique et le texte de l'export Markdown n'en font pas partie : les renommer ou les
+réorganiser est un simple changement.
+
+**Est une rupture** tout ce qui oblige un utilisateur, un script ou une IA à changer sa façon de
+faire :
+
+- retirer ou renommer un champ de l'export JSON, ou en changer le sens (`format_version` monte
+  alors) ;
+- retirer ou renommer un outil, une opération ou un paramètre MCP, rendre obligatoire un paramètre
+  facultatif, changer ce qu'une opération fait ;
+- retirer ou renommer une commande ou une option de `archibald-cli`, changer un code de sortie ;
+- un projet existant qui ne s'ouvrirait plus, ou perdrait des données en s'ouvrant. C'est interdit,
+  sauf décision explicite du mainteneur, annoncée dans les notes.
+
+**N'est pas une rupture** : ajouter un champ à l'export JSON, un paramètre MCP facultatif, une
+option à la CLI, une fonctionnalité ; changer l'interface ou le texte Markdown.
+
+**Changement du schéma de la base** (une migration de plus dans `archibald-store`) : les projets
+existants restent lisibles, mais une fois ouverts par la nouvelle version, les versions
+précédentes refusent de les ouvrir. Ce n'est pas une rupture, mais ça n'arrive **jamais** dans un
+correctif, et les notes le disent (rubrique `### Changed` / `### Changements`) pour que
+l'utilisateur sache qu'il ne pourra pas revenir en arrière.
+
+**Le numéro :**
+
+| Ce que contient la version | Avant 1.0 | À partir de 1.0 |
+|---|---|---|
+| Corrections seules, sans migration de schéma | correctif : 0.1.1 | correctif : 1.0.1 |
+| Au moins une nouveauté ou une migration de schéma | mineur : 0.2.0 | mineur : 1.1.0 |
+| Au moins une rupture | mineur : 0.2.0 | **majeur** : 2.0.0 |
+
+Toute rupture a sa propre ligne dans les notes, sous `### Changed` / `### Changements` (ou
+`### Removed` / `### Retraits`), qui dit ce qui ne marche plus et quoi faire à la place.
+
+**Avant 1.0**, le mineur couvre aussi les ruptures : le format se cherche encore. **La 1.0** sera
+publiée quand le format des projets, l'export JSON, les opérations MCP et la CLI n'auront plus de
+rupture prévue. C'est une décision du mainteneur, pas un automatisme. **À partir de 1.0**, une
+rupture s'annonce d'abord : une version mineure garde l'ancienne forme et dit dans ses notes
+qu'elle sera retirée, puis la version majeure suivante la retire. Seule une faille de sécurité
+peut s'en dispenser.
+
+**Préversion** : pour faire essayer avant de publier, `0.2.0-beta.1`, puis `beta.2`… et enfin
+`0.2.0`. Elle paraît comme préversion sur GitHub. Le numéro final se choisit avec les mêmes
+règles.
 
 1. **Préparer** depuis `develop` à jour :
 
    ```sh
    git switch develop && git pull
    git switch -c release/v0.2.0
-   cargo xtask bump minor     # ou patch, major, ou un numéro : 0.2.0-beta.1
+   cargo xtask bump minor     # selon « Choisir le numéro » : patch, minor, major, ou 0.2.0-beta.1
    cargo xtask notes          # relire les notes telles qu'elles paraîtront
    ```
 
@@ -129,6 +186,30 @@ GitHub.
 
 Pour essayer la compilation et l'empaquetage sans rien publier : onglet *Actions* › *Publication*
 › *Run workflow*, case « à blanc » cochée. Les archives restent téléchargeables depuis l'exécution.
+
+### Le lanceur
+
+Le lanceur (`crates/archibald-launcher`) a son propre numéro, dans son `Cargo.toml`, ses propres
+journaux à côté, et ses tags `launcher-v…`. Une note qui le concerne va dans **ses** journaux. On le
+publie de la même façon, éventuellement dans la même version que l'application :
+
+```sh
+cargo xtask bump launcher minor   # numéro et journaux du lanceur
+cargo xtask notes launcher
+```
+
+Le workflow **Publication** publie chaque paquet dont le tag n'existe pas encore. Le lanceur est
+marqué « Latest » sur GitHub (c'est lui que le README fait télécharger) ; l'application ne l'est
+jamais. Si une version de l'application demande un lanceur plus récent, monter `min_launcher`
+dans `[workspace.metadata.archibald]` du `Cargo.toml` racine, et publier ce lanceur avant ou avec
+elle.
+
+### Un correctif ne change jamais le format des données
+
+Les projets d'une ligne figée (0.3) reçoivent ses correctifs sans qu'on leur demande rien : un
+correctif ne doit donc ni changer le schéma ni le sens des données. `cargo xtask bump patch` le
+refuse si `archibald_store::FORMAT` a changé depuis la version précédente ; il faut alors une
+mineure.
 
 ### Correctif urgent
 

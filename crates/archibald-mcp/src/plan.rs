@@ -90,6 +90,13 @@ fn passing_of(input: PassingInput) -> Passing {
 }
 
 /// Le rang suivant, sans déborder si un rang extrême vient d'ailleurs.
+fn scope_of(own: bool) -> MetadataScope {
+    match own {
+        true => MetadataScope::Own,
+        false => MetadataScope::Descendants,
+    }
+}
+
 fn next_order(orders: impl Iterator<Item = i32>) -> i32 {
     orders.max().map_or(0, |o| o.saturating_add(1))
 }
@@ -536,15 +543,18 @@ impl Planner {
                 description,
                 options,
                 required,
+                own,
             } => {
                 let owner = self.system(owner)?;
-                let defined = self.project().fields_defined_by(owner);
+                let scope = scope_of(*own);
+                let defined = self.project().fields_of(owner, scope);
                 let field = MetadataField {
                     id: MetadataFieldId::new(),
                     owner,
                     name: name.clone(),
                     description: description.clone(),
                     kind: metadata_kind(options, &[])?,
+                    scope,
                     required: *required,
                     order: next_order(defined.iter().map(|f| f.order)),
                 };
@@ -557,6 +567,7 @@ impl Planner {
                 options,
                 rename_options,
                 required,
+                own,
                 index,
             } => {
                 let mut f = entity!(self, target, MetadataField);
@@ -564,10 +575,14 @@ impl Planner {
                 set(&mut f.name, name);
                 set(&mut f.description, description);
                 set(&mut f.required, required);
+                if let Some(own) = *own {
+                    f.scope = scope_of(own);
+                }
+                let scope = f.scope;
                 f.kind = changed_kind(f.kind, options, rename_options)?;
                 self.execute(Command::Update(f.into()))?;
                 let Some(index) = *index else { return Ok(()) };
-                let all = self.project().fields_defined_by(owner);
+                let all = self.project().fields_of(owner, scope);
                 let all = all.into_iter().cloned().collect();
                 self.reorder(all, id, index, |f: &mut MetadataField| (f.id, &mut f.order))
             }
@@ -628,7 +643,9 @@ impl Planner {
         };
         let path = path_of(self.project(), EntityId::System(system));
         let names = if names.is_empty() {
-            "none (a field applies to the descendants of the system that defines it)".into()
+            "none (a field applies to the descendants of the system that defines it, or to that \
+             system alone if it is its own)"
+                .into()
         } else {
             names.join(", ")
         };
@@ -953,6 +970,37 @@ mod tests {
         assert_eq!(labels, ["Infra", "Domain"]);
         let value = p.metadata_value(billing, field.id).unwrap();
         assert_eq!(value.content, MetadataContent::Option(options[0].id));
+    }
+
+    #[test]
+    fn own_metadata_is_filled_by_its_owner_only() {
+        let (p, _) = run(
+            &shop(),
+            json!([
+                {"op": "create_metadata_field", "owner": "Billing", "name": "Owner team",
+                 "own": true},
+                {"op": "set_metadata", "system": "Billing", "field": "Owner team",
+                 "value": "Payments"},
+            ]),
+        );
+        let EntityId::System(billing) = get(&p, "Billing") else {
+            panic!()
+        };
+        let field = p.own_fields(billing)[0];
+        assert_eq!(field.scope, MetadataScope::Own);
+        let value = p.metadata_value(billing, field.id).unwrap();
+        assert_eq!(value.content, MetadataContent::Text("Payments".into()));
+        assert!(p.fields_defined_by(billing).is_empty());
+        // Le passer au contenu efface la valeur du système lui-même.
+        let (p, _) = run(
+            &p,
+            json!([{"op": "update_metadata_field", "target": "Billing/Owner team", "own": false}]),
+        );
+        assert!(p.own_fields(billing).is_empty());
+        assert_eq!(
+            p.metadata_values().filter(|v| v.system == billing).count(),
+            0
+        );
     }
 
     #[test]

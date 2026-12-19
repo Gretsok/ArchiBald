@@ -1,4 +1,4 @@
-//! Valeurs des métadonnées que les systèmes parents demandent à celui-ci.
+//! Valeurs des métadonnées d'un système : celles qu'il hérite de ses ancêtres, puis les siennes.
 
 use super::View;
 use crate::{
@@ -12,21 +12,21 @@ use archibald_core::{
 use egui::{RichText, Ui};
 
 impl View<'_> {
-    pub(super) fn metadata_values(&mut self, ui: &mut Ui, system: SystemId) {
-        let fields = self.project.fields_applicable_to(system);
+    /// Champs que les ancêtres transmettent à `system`, chacun avec son origine.
+    pub(super) fn inherited_metadata(&mut self, ui: &mut Ui, system: SystemId) {
+        let fields = self.project.fields_inherited_by(system);
         if fields.is_empty() {
             return;
         }
-        widgets::section(ui, self.tr("common.metadata"));
+        widgets::section(ui, self.tr("inspector.inherited_metadata"));
         for field in fields {
-            self.metadata_value(ui, system, field);
+            self.inherited_value(ui, system, field);
             ui.add_space(4.0);
         }
     }
 
-    fn metadata_value(&mut self, ui: &mut Ui, system: SystemId, field: &MetadataField) {
+    fn inherited_value(&mut self, ui: &mut Ui, system: SystemId, field: &MetadataField) {
         let name = self.name(&field.name);
-        let value = self.project.metadata_value(system, field.id);
         let origin = self.lang.tr_with(
             "inspector.defined_by",
             &[("name", &self.system_name(field.owner))],
@@ -37,6 +37,18 @@ impl View<'_> {
             ui.add(egui::Label::new(text.color(self.palette.ink_soft)).truncate());
             label
         });
+        self.value_editor(ui, system, field, Label::Visible(label));
+    }
+
+    /// Saisie de la valeur de `field` pour `system`, et l'avertissement s'il manque.
+    pub(super) fn value_editor(
+        &mut self,
+        ui: &mut Ui,
+        system: SystemId,
+        field: &MetadataField,
+        label: Label<'_>,
+    ) {
+        let value = self.project.metadata_value(system, field.id);
         match &field.kind {
             MetadataKind::FreeText => {
                 let text = match value.map(|v| &v.content) {
@@ -44,13 +56,9 @@ impl View<'_> {
                     _ => "",
                 };
                 let target = EntityId::MetadataValue(system, field.id);
-                Field::new(
-                    FieldKey::new(target, Slot::Value),
-                    text,
-                    Label::Visible(label),
-                )
-                .hint(&field.description)
-                .show(ui, &mut self.fields);
+                Field::new(FieldKey::new(target, Slot::Value), text, label)
+                    .hint(&field.description)
+                    .show(ui, &mut self.fields);
             }
             MetadataKind::Enumeration(options) => {
                 let current = match value.map(|v| &v.content) {
@@ -79,7 +87,7 @@ impl View<'_> {
         field: &MetadataField,
         options: &[MetadataOption],
         current: Option<&MetadataOption>,
-        label: egui::Id,
+        label: Label<'_>,
     ) -> Option<Option<MetadataContent>> {
         let none = self.tr("inspector.no_value");
         let mut chosen = None;
@@ -98,7 +106,10 @@ impl View<'_> {
                     }
                 }
             });
-        let response = combo.response.labelled_by(label);
+        let response = match label {
+            Label::Visible(label) => combo.response.labelled_by(label),
+            Label::Named(name) => combo.response.accessible_name(name),
+        };
         if !field.description.is_empty() {
             response.on_hover_text(&field.description);
         }

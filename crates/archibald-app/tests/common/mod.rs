@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod demo;
+mod gpu;
 
 use archibald_app::{
     app::{ArchiBald, Services},
@@ -61,14 +62,26 @@ impl Files for FakeFiles {
     }
 }
 
+fn set_format(path: &Path, format: i64) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    if format < archibald_store::FORMAT {
+        conn.execute_batch("DROP TABLE archibald_meta").unwrap();
+    }
+    conn.execute("UPDATE schema_version SET version = ?1", [format])
+        .unwrap();
+}
+
 /// Vraie base dont les écritures échouent à la demande.
 struct Breakable {
     broken: Arc<AtomicBool>,
+    /// Se présente comme une base d'équipe, ce qu'un fichier de test ne peut pas être.
+    shared: bool,
 }
 
 struct BreakableStore {
     inner: Box<dyn Backend>,
     broken: Arc<AtomicBool>,
+    shared: bool,
 }
 
 impl BreakableStore {
@@ -86,7 +99,15 @@ impl BreakableStore {
 impl Breakable {
     fn wrap(&self, (inner, snapshot): Opened) -> Opened {
         let broken = self.broken.clone();
-        (Box::new(BreakableStore { inner, broken }), snapshot)
+        let shared = self.shared;
+        (
+            Box::new(BreakableStore {
+                inner,
+                broken,
+                shared,
+            }),
+            snapshot,
+        )
     }
 }
 
@@ -96,6 +117,12 @@ impl Connector for Breakable {
     }
     fn create(&self, location: &Location, project: &Project) -> Result<Opened, Failure> {
         Stores.create(location, project).map(|o| self.wrap(o))
+    }
+    fn open_read_only(&self, location: &Location) -> Result<Opened, Failure> {
+        Stores.open_read_only(location).map(|o| self.wrap(o))
+    }
+    fn upgrade(&self, location: &Location, backup: Option<&Path>) -> Result<Opened, Failure> {
+        Stores.upgrade(location, backup).map(|o| self.wrap(o))
     }
 }
 
@@ -148,6 +175,18 @@ impl Backend for BreakableStore {
     ) -> Result<Commit, Failure> {
         self.inner.apply(reviewed, expected, merged, by)
     }
+    fn is_shared(&self) -> bool {
+        self.shared || self.inner.is_shared()
+    }
+    fn info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
+        self.inner.info()
+    }
+    fn is_maintainer(&mut self) -> Result<bool, Failure> {
+        self.inner.is_maintainer()
+    }
+    fn answer_pin(&mut self, pin: Option<archibald_store::Pin>) -> Result<(), Failure> {
+        self.inner.answer_pin(pin)
+    }
 }
 
 pub struct Options {
@@ -157,6 +196,10 @@ pub struct Options {
     pub ui_scale: u16,
     /// Réglages de départ, complétés par les champs ci-dessus.
     pub settings: Settings,
+    /// Le projet se présente comme une base d'équipe (PostgreSQL).
+    pub shared: bool,
+    /// Versions d'un lanceur imité ; sans elles, l'application a été démarrée seule.
+    pub versions: Option<Arc<dyn archibald_app::versions::Versions>>,
 }
 
 impl Default for Options {
@@ -173,6 +216,8 @@ impl Default for Options {
                 motion: Motion::Reduced,
                 ..Settings::default()
             },
+            shared: false,
+            versions: None,
         }
     }
 }
@@ -186,20 +231,36 @@ pub struct App {
 
 impl App {
     pub fn home(options: Options) -> Self {
-        Self::start(options, None)
+        Self::start(options, None, false)
     }
 
     /// Ouvre la boutique de démonstration.
     pub fn shop(options: Options) -> Self {
-        Self::start(options, Some(demo::shop()))
+        Self::start(options, Some(demo::shop()), false)
     }
 
     /// Ouvre le projet donné.
     pub fn open(options: Options, project: Project) -> Self {
-        Self::start(options, Some(project))
+        Self::start(options, Some(project), false)
     }
 
-    fn start(options: Options, project: Option<Project>) -> Self {
+    /// Ouvre la boutique, enregistrée par une version plus ancienne (format 3) : l'application
+    /// demande quoi faire avant de l'ouvrir.
+    pub fn old_shop(options: Options) -> Self {
+        Self::start(options, Some(demo::shop()), true)
+    }
+
+    /// Ce que ferait une autre version d'ArchiBald : changer le format du projet ouvert.
+    pub fn set_format(&self, format: i64) {
+        set_format(&self.dir.path().join("Boutique.archibald"), format);
+    }
+
+    pub fn format(&self, file: &str) -> i64 {
+        let location = Location::Sqlite(self.dir.path().join(file));
+        Store::inspect(&location).unwrap().format
+    }
+
+    fn start(options: Options, project: Option<Project>, old: bool) -> Self {
         // L'horloge part avant que la base ne date quoi que ce soit.
         now_ms();
         let dir = tempfile::tempdir().unwrap();
@@ -214,6 +275,9 @@ impl App {
         let path = project.map(|project| {
             let path = dir.path().join("Boutique.archibald");
             Store::create(&Location::Sqlite(path.clone()), &project).unwrap();
+            if old {
+                set_format(&path, 3);
+            }
             path
         });
         let files = FakeFiles::default();
@@ -221,6 +285,7 @@ impl App {
         let services = Services {
             connector: Arc::new(Breakable {
                 broken: broken.clone(),
+                shared: options.shared,
             }),
             files: Box::new(files.clone()),
             timing: Timing {
@@ -231,12 +296,14 @@ impl App {
             now_ms,
             ai_server: Some(dir.path().join("archibald-mcp.exe")),
             author: "Camille".into(),
+            launcher: None,
+            versions: options.versions.clone(),
         };
         let theme = match options.theme {
             ThemeChoice::Dark => egui::Theme::Dark,
             _ => egui::Theme::Light,
         };
-        let opens = path.is_some();
+        let opens = path.is_some() && !old;
         let harness = Harness::builder()
             .with_size(options.size)
             // Proche du temps réel que prend une image de `until` : avec le pas d'origine (250 ms),
@@ -244,6 +311,7 @@ impl App {
             .with_step_dt(0.01)
             .with_max_steps(400)
             .with_theme(theme)
+            .renderer(gpu::renderer())
             .build_eframe(move |cc| ArchiBald::new(&cc.egui_ctx, services, path));
         let mut app = Self {
             harness,
@@ -297,7 +365,8 @@ impl App {
     /// Ce qui est vraiment sur le disque.
     pub fn stored(&self, file: &str) -> Project {
         let location = Location::Sqlite(self.dir.path().join(file));
-        Store::open(&location).unwrap().1.project
+        // Sans le modifier, quel que soit son format.
+        Store::open_read_only(&location).unwrap().1.project
     }
 
     /// Attend un bouton précis. Pour une fenêtre qui lit la base, c'est le seul signe sûr : un texte

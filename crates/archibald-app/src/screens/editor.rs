@@ -14,9 +14,8 @@ use crate::{
     picker::{Outcome, Picker},
     review::Subject as ReviewSubject,
     review_dialog::ReviewDialog,
-    search,
     session::{
-        Event, Session,
+        Event, ReadOnly, Session,
         analysis::Findings,
         backend::FailureKind,
         worker::{Asked, Waker},
@@ -38,7 +37,7 @@ use archibald_core::{
 };
 use archibald_export::display_name;
 use archibald_i18n::Lang;
-use archibald_store::{TransactionId, TransactionStatus};
+use archibald_store::{Location, TransactionId, TransactionStatus};
 use egui::{Context, Key, Label, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, vec2};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -60,6 +59,8 @@ pub struct Env<'a> {
     pub now_ms: i64,
     pub settings: &'a Settings,
     pub ai_server: Option<&'a Path>,
+    /// Un lanceur peut rouvrir le projet dans une autre version.
+    pub can_reopen: bool,
 }
 
 /// Refait seulement quand le projet ou la langue change. Calculé sur place : la saisie d'un type
@@ -93,6 +94,8 @@ pub struct Editor {
     export: Option<ExportDialog>,
     ai: Option<AiDialog>,
     confirm_discard: bool,
+    /// Proposition de figer le projet sur cette version, en attente de réponse.
+    pin_offer: Option<archibald_store::Pin>,
     history: Option<History>,
     review: Option<ReviewDialog>,
     /// Titre en cours de saisie d'une nouvelle transaction.
@@ -125,6 +128,7 @@ impl Editor {
             export: None,
             ai: None,
             confirm_discard: false,
+            pin_offer: None,
             history: None,
             review: None,
             new_transaction: None,
@@ -139,6 +143,7 @@ impl Editor {
             || self.export.is_some()
             || self.ai.is_some()
             || self.confirm_discard
+            || self.pin_offer.is_some()
             || self.history.is_some()
             || self.review.is_some()
             || self.new_transaction.is_some()
@@ -223,6 +228,7 @@ impl Editor {
 
     fn receive(&mut self, event: Event, lang: Lang, wake: &Waker) {
         match event {
+            Event::OfferPin(pin) => self.pin_offer = Some(pin),
             Event::Changed(diff) => self.announce_reload(&diff, lang),
             Event::Review(data) => {
                 if let Some(dialog) = &mut self.review {
@@ -343,10 +349,11 @@ impl Editor {
             lang: env.lang,
             settings: env.settings,
             inspector_open: self.inspector_open,
+            versions: env.can_reopen,
         }
         .show(ui, bar, out);
 
-        let rest = self.banner(ui, rest, env.lang, out);
+        let rest = self.banner(ui, rest, env, out);
         let rest = self.transaction_strip(ui, rest, env.lang, out);
         let (middle, block) = rest.split_top_bottom_at_y(rest.bottom() - title_block::HEIGHT);
 
@@ -355,7 +362,14 @@ impl Editor {
         self.show_canvas(ui, graph, palette, env.lang, out);
         if let Some(inspector) = inspector {
             self.splitter(ui, middle, inspector, env.lang);
-            self.show_inspector(ui, inspector, palette, env.lang, out);
+            ui.scope(|ui| {
+                if self.session.read_only().is_some() {
+                    // Rien n'y serait gardé ; le bandeau dit pourquoi. Le texte reste lisible.
+                    ui.disable();
+                    ui.set_opacity(1.0);
+                }
+                self.show_inspector(ui, inspector, palette, env.lang, out);
+            });
         }
         TitleBlock {
             session: &self.session,
@@ -539,18 +553,23 @@ impl Editor {
     }
 
     /// Échec d'écriture : reste affiché tant que tout n'est pas écrit. Renvoie la place restante.
-    fn banner(&self, ui: &mut Ui, rect: Rect, lang: Lang, out: &mut Vec<Action>) -> Rect {
-        let Some(failure) = self.session.failure() else {
-            return rect;
-        };
+    fn banner(&self, ui: &mut Ui, rect: Rect, env: &Env<'_>, out: &mut Vec<Action>) -> Rect {
+        let lang = env.lang;
         let palette = Palette::of(ui.ctx());
+        let read_only = self.session.read_only();
+        let failure = self.session.failure();
+        let tone = match (read_only, failure) {
+            (Some(_), _) => palette.warning,
+            (None, Some(_)) => palette.error,
+            (None, None) => return rect,
+        };
         let shown = ui.scope_builder(UiBuilder::new().id_salt("banner").max_rect(rect), |ui| {
             egui::Frame::new()
                 .fill(palette.panel)
                 .inner_margin(egui::Margin::symmetric(16, 10))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    let mut frame = widgets::tinted(palette, palette.error);
+                    let mut frame = widgets::tinted(palette, tone);
                     frame.inner_margin = egui::Margin::symmetric(14, 10);
                     frame.show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -558,8 +577,14 @@ impl Editor {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             let (icon, _) =
                                 ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
-                            Icon::Warning.paint(ui.painter(), icon, palette.error);
-                            ui.vertical(|ui| self.banner_text(ui, failure, lang, out));
+                            Icon::Warning.paint(ui.painter(), icon, tone);
+                            ui.vertical(|ui| match (read_only, failure) {
+                                (Some(read_only), _) => {
+                                    self.read_only_text(ui, read_only, env, out);
+                                }
+                                (None, Some(failure)) => self.banner_text(ui, failure, lang, out),
+                                (None, None) => {}
+                            });
                         });
                     });
                 });
@@ -568,6 +593,52 @@ impl Editor {
         ui.painter()
             .hline(rect.x_range(), bottom, Stroke::new(1.0, palette.rule));
         rect.with_min_y(bottom + 1.0)
+    }
+
+    /// Pourquoi rien ne peut être modifié, et comment en sortir.
+    fn read_only_text(
+        &self,
+        ui: &mut Ui,
+        read_only: ReadOnly,
+        env: &Env<'_>,
+        out: &mut Vec<Action>,
+    ) {
+        let lang = env.lang;
+        let (title, text) = match read_only {
+            ReadOnly::Outdated => ("banner.read_only_old", "banner.read_only_old_text"),
+            ReadOnly::Newer { .. } => ("banner.read_only_newer", "banner.read_only_newer_text"),
+        };
+        let font = egui::FontId::new(14.0, archibald_canvas::theme::semibold());
+        let title = ui.add(Label::new(egui::RichText::new(lang.tr(title)).font(font)).wrap());
+        ui.ctx().accesskit_node_builder(title.id, |node| {
+            node.set_live(egui::accesskit::Live::Assertive);
+        });
+        ui.add(Label::new(lang.tr(text)).wrap());
+        if let ReadOnly::Newer { lost } = read_only
+            && lost > 0
+        {
+            let key = if lost == 1 {
+                "banner.lost_one"
+            } else {
+                "banner.lost_many"
+            };
+            ui.add(Label::new(lang.tr_with(key, &[("n", &lost.to_string())])).wrap());
+        }
+        let location = &self.session.location;
+        let action = match read_only {
+            ReadOnly::Outdated => Some(("banner.upgrade", Action::AskUpgrade(location.clone()))),
+            // Le lanceur ne rouvre qu'un fichier ; une base partagée se rouvre à la main.
+            ReadOnly::Newer { .. } if env.can_reopen && matches!(location, Location::Sqlite(_)) => {
+                Some(("banner.reopen", Action::ReopenWithLauncher))
+            }
+            ReadOnly::Newer { .. } => None,
+        };
+        if let Some((label, action)) = action {
+            ui.add_space(4.0);
+            if widgets::button(ui, Look::Outline, None, lang.tr(label)).clicked() {
+                out.push(action);
+            }
+        }
     }
 
     fn banner_text(
@@ -765,6 +836,40 @@ impl Editor {
                 });
             self.confirm_discard = !(chosen || closed);
         }
+        self.pin_dialog(ctx, lang, out);
+    }
+
+    /// « Figer ce projet ? » Fermer sans répondre la laisse pour la prochaine ouverture.
+    fn pin_dialog(&mut self, ctx: &Context, lang: Lang, out: &mut Vec<Action>) {
+        let Some(pin) = self.pin_offer else {
+            return;
+        };
+        let version = pin.to_string();
+        let title = lang.tr_with("pin.title", &[("version", &version)]);
+        let close = lang.tr("app.close");
+        let (answered, closed) = dialog::show(ctx, "pin", &title, close, 480.0, |ui, opened| {
+            ui.add(Label::new(lang.tr_with("pin.text", &[("version", &version)])).wrap());
+            ui.add_space(6.0);
+            widgets::hint(ui, lang.tr("pin.help"));
+            dialog::buttons(ui, |ui| {
+                let label = lang.tr_with("pin.accept", &[("version", &version)]);
+                let accept = widgets::button(ui, Look::Accent, None, &label);
+                if opened.0 {
+                    accept.request_focus();
+                }
+                if accept.clicked() {
+                    out.push(Action::AnswerPin(Some(pin)));
+                }
+                let decline = widgets::button(ui, Look::Outline, None, lang.tr("pin.decline"));
+                if decline.clicked() {
+                    out.push(Action::AnswerPin(None));
+                }
+                accept.clicked() || decline.clicked()
+            })
+        });
+        if answered || closed {
+            self.pin_offer = None;
+        }
     }
 
     fn picked(&self, purpose: PickerPurpose, target: EntityId) -> Action {
@@ -777,9 +882,9 @@ impl Editor {
                     description: String::new(),
                 })))
             }
-            (PickerPurpose::Move { nodes }, EntityId::System(to)) => {
-                Action::Execute(search::move_command(self.session.project(), &nodes, to))
-            }
+            (PickerPurpose::Move { nodes }, EntityId::System(to)) => Action::Execute(
+                archibald_canvas::move_into(self.session.project(), &nodes, to),
+            ),
             _ => Action::Reveal(target),
         }
     }
@@ -810,6 +915,10 @@ impl Editor {
 
     /// Traite la demande, ou la rend si elle concerne l'application entière.
     pub fn handle(&mut self, action: Action, lang: Lang) -> Option<Action> {
+        if self.session.read_only().is_some() && modifies(&action) {
+            self.notices.info(lang.tr("notice.read_only"));
+            return None;
+        }
         if let Action::Execute(command) = action {
             // Elle a été calculée sur le projet affiché, sans la saisie en cours : la faire passer
             // après remettrait l'ancien texte.
@@ -862,6 +971,13 @@ impl Editor {
             Action::ShowAiLink => self.ai = Some(AiDialog::default()),
             Action::RetryWrites => self.session.retry(),
             Action::AskDiscardUnwritten => self.confirm_discard = true,
+            Action::AnswerPin(pin) => {
+                self.session.answer_pin(pin);
+                if let Some(pin) = pin {
+                    let text = lang.tr_with("pin.done", &[("version", &pin.to_string())]);
+                    self.notices.info(text);
+                }
+            }
             Action::DiscardUnwritten => self.session.discard_unwritten(),
             Action::AskNewTransaction => self.new_transaction = Some(String::new()),
             Action::BeginTransaction(title) => {
@@ -956,6 +1072,10 @@ impl Editor {
     }
 
     fn execute(&mut self, command: Command, lang: Lang) {
+        if self.session.read_only().is_some() {
+            self.notices.info(lang.tr("notice.read_only"));
+            return;
+        }
         let Some(command) = without_removed(&self.session, command) else {
             self.notices.info(lang.tr("notice.removed_element"));
             return;
@@ -1157,6 +1277,24 @@ fn creates_dependency(command: &Command) -> bool {
         Command::Batch(commands) => commands.iter().any(creates_dependency),
         _ => false,
     }
+}
+
+/// Ce qui changerait le projet : refusé, avec une explication, quand il est en lecture seule.
+fn modifies(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Execute(_)
+            | Action::Undo
+            | Action::Redo
+            | Action::NewSystem
+            | Action::NewClass
+            | Action::AskNewTransaction
+            | Action::BeginTransaction(_)
+            | Action::ApplyReview
+            | Action::DiscardTransaction(_)
+            | Action::Revert(_)
+            | Action::Pick(PickerPurpose::AddDependency { .. } | PickerPurpose::Move { .. })
+    )
 }
 
 fn error_key(error: &CommandError) -> &'static str {

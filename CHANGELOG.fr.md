@@ -6,6 +6,63 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+## [0.2.0] - 2026-12-19
+
+### Ajouts
+
+- **Un projet n'est mis à jour que si vous le décidez.** Ouvrir un projet enregistré par une
+  version plus ancienne demande d'abord : le mettre à jour, en gardant si vous voulez une copie à
+  l'ancien format, ou seulement le lire. Un projet ainsi lu peut être mis à jour plus tard depuis
+  le bandeau en haut de la fenêtre.
+- **Lecture seule quand une version plus récente prend la main.** Si un membre de l'équipe met à
+  jour un projet partagé avec une version plus récente d'ArchiBald, votre fenêtre passe en lecture
+  seule au lieu d'échouer à enregistrer, et indique combien de modifications n'ont pas pu être
+  gardées.
+- **Proposition de figer un projet partagé.** La première fois que son responsable ouvre un projet
+  PostgreSQL, l'application propose de le figer sur la version utilisée, pour que toute l'équipe y
+  reste.
+- **Les nouvelles versions, annoncées discrètement.** Démarré par le lanceur, ArchiBald cherche une
+  nouvelle version une fois par jour et la propose en bas de l'accueil ; elle s'installe en fond.
+  « Réglages > Versions d'ArchiBald… » liste les versions installées et publiées, les installe ou
+  les retire, choisit celle par défaut et coupe la recherche quotidienne. « Connecter une IA »
+  confie désormais à l'IA le serveur du lanceur, qui choisit la bonne version pour chaque projet.
+- **Figer un projet sur une version d'ArchiBald.** `archibald-cli pin mon-projet.archibald 0.3`
+  garde toute l'équipe sur la même version : les versions plus récentes ne sont plus proposées à
+  qui l'ouvre, les correctifs le restent. Seul le responsable du projet peut changer ce réglage.
+- **Mettre un projet à jour sur demande.** Un projet enregistré par une version plus ancienne est
+  désormais lu tel quel, et mis à jour seulement sur demande : `archibald-cli upgrade
+  mon-projet.archibald --backup copie.archibald` garde une copie à l'ancien format, pour les
+  membres restés sur l'ancienne version.
+- **Droits d'équipe sur PostgreSQL.** `archibald-cli grants <rôle>` écrit les droits qui
+  permettent à un membre de lire et modifier le projet sans pouvoir le mettre à jour ni le figer.
+- **Des métadonnées propres.** Un système, projet compris, peut maintenant avoir ses propres
+  métadonnées : des champs qu'il renseigne pour lui seul, sans les transmettre aux systèmes qu'il
+  contient. Elles figurent dans l'inspecteur, sur la carte du système et dans les exports, et les
+  IA peuvent aussi en créer.
+- **Copier-coller d'un système à l'autre.** Sélectionnez des éléments du graphe, faites Ctrl+C (ou
+  « Copier » dans leur menu), ouvrez un autre système et faites Ctrl+V (ou « Coller ici » sur le
+  fond). Un système copié emporte tout ce qu'il contient : systèmes, classes, dépendances et
+  métadonnées. Le collage marche aussi d'un projet à l'autre.
+- **Couper pour déplacer.** Ctrl+X (ou « Couper ») estompe les éléments jusqu'au collage : ils
+  partent alors là où vous collez, avec leurs liens. Échap annule.
+- **Glisser des éléments dans un système.** Déposez-les sur un système du graphe, ou sur un système
+  du chemin en haut de la fenêtre, pour les y ranger.
+
+### Changements
+
+- **« Déplacer vers… » pose les éléments à côté de ce que contient déjà la destination**, et non
+  plus à la place qu'ils avaient dans leur ancien système : ils ne recouvrent plus d'autres
+  éléments.
+- **ArchiBald s'installe désormais avec son lanceur.** Téléchargez une fois `ArchiBald-Launcher-…`
+  pour votre système : il installe cette version et les suivantes, et ouvre chaque projet avec la
+  version qui lui convient. Les archives `ArchiBald-…` sont les versions qu'installe le lanceur.
+- **Des noms plus clairs pour les métadonnées dans l'inspecteur.** Un système affiche désormais
+  « Métadonnées héritées » (avec le système d'où vient chacune), « Métadonnées propres » et
+  « Métadonnées transmises au contenu », qui remplace « Champs définis ici » et précise que chaque
+  système contenu devra les renseigner.
+- **Les projets mis à jour par cette version ne s'ouvrent plus dans la 0.1.0.** La mise à jour
+  n'est faite que si vous l'acceptez, et peut garder une copie que la 0.1.0 ouvre toujours.
+
 ## [0.1.0] - 2026-12-18
 
 Première version publique.
@@ -36,5 +93,6 @@ Première version publique.
 - **Clavier et lecteurs d'écran.** Tout se fait au clavier (F1 liste les raccourcis) et chaque
   commande a un nom accessible.
 
-[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...HEAD
+[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0

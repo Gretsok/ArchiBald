@@ -198,12 +198,15 @@ impl Reader<'_> {
         for class in self.project.classes() {
             *classes.entry(class.system).or_default() += 1;
         }
-        // Tous les enfants d'un système partagent la même liste de champs.
-        let mut fields = self.project.fields_applicable_to(self.graph);
-        fields.extend(self.project.fields_defined_by(self.graph));
+        // Tous les enfants d'un système partagent la même liste de champs hérités ; chacun y ajoute
+        // les siens.
+        let mut inherited = self.project.fields_inherited_by(self.graph);
+        inherited.extend(self.project.fields_defined_by(self.graph));
         let node = |s: &System| {
-            let metadata = fields
+            let own = self.project.own_fields(s.id);
+            let metadata = inherited
                 .iter()
+                .chain(&own)
                 .filter_map(|f| {
                     let value = match &self.project.metadata_value(s.id, f.id)?.content {
                         MetadataContent::Text(text) => flat(text),
@@ -440,6 +443,44 @@ mod tests {
     fn ends(content: &Content, edge: &EdgeContent) -> (String, String) {
         let name = |i: usize| content.nodes[i].name.clone();
         (name(edge.from), name(edge.to))
+    }
+
+    #[test]
+    fn nodes_show_their_own_metadata_but_not_the_graph_own() {
+        use archibald_core::{
+            MetadataContent, MetadataField, MetadataFieldId, MetadataKind, MetadataScope,
+            MetadataValue,
+        };
+        let (mut w, root) = World::new();
+        let a = w.system(root, "A");
+        w.system(root, "B");
+        let mut own = |owner, name: &str, text: &str| {
+            let field = MetadataField {
+                id: MetadataFieldId::new(),
+                owner,
+                name: name.into(),
+                description: String::new(),
+                kind: MetadataKind::FreeText,
+                scope: MetadataScope::Own,
+                required: false,
+                order: 0,
+            };
+            let value = MetadataValue {
+                system: owner,
+                field: field.id,
+                content: MetadataContent::Text(text.into()),
+            };
+            w.entities.extend([field.into(), value.into()]);
+        };
+        own(root, "Dépôt", "git");
+        own(a, "Contact", "Alice");
+        let c = w.content(root);
+        let metadata = |name: &str| {
+            let node = c.nodes.iter().find(|n| n.name == name).expect("nœud");
+            node.system().expect("système").metadata.clone()
+        };
+        assert_eq!(metadata("A"), [("Contact".into(), "Alice".into())]);
+        assert!(metadata("B").is_empty());
     }
 
     #[test]

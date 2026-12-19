@@ -84,6 +84,10 @@ expression: "to_markdown(&r.project, r.root, Lang::En)"
 
 **Metadata**
 - `Langage`: **missing (required)**
+- `Contact`: Alice
+
+**Meaning of its own metadata**
+- `Contact` (free text) — Qui répond des questions sur ce système.
 
 **Used by**
 - `Boutique / Catalogue`

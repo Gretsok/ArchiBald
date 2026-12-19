@@ -7,8 +7,8 @@
 use crate::types::ClassLabels;
 use archibald_core::{
     Attribute, AttributeId, Command, Entity, EntityId, MetadataContent, MetadataField,
-    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, Method, MethodId, Parameter,
-    ParameterId, Project, ReturnValue, SystemId, TypeRef, TypeSpec,
+    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, MetadataScope, Method,
+    MethodId, Parameter, ParameterId, Project, ReturnValue, SystemId, TypeRef, TypeSpec,
 };
 
 /// Propriété éditée d'un élément. Les variantes `New…` sont les champs d'ajout rapide : `target`
@@ -24,7 +24,10 @@ pub enum Slot {
     NewAttribute,
     NewMethod,
     NewParameter,
+    /// Champ transmis au contenu du système.
     NewField,
+    /// Champ propre au système.
+    NewOwnField,
     NewOption,
 }
 
@@ -184,17 +187,22 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 order: next(last),
             })
         }
-        Slot::NewField => {
+        Slot::NewField | Slot::NewOwnField => {
             let EntityId::System(owner) = target else {
                 return None;
             };
-            let last = project.fields_defined_by(owner).last().map(|f| f.order);
+            let scope = match slot {
+                Slot::NewOwnField => MetadataScope::Own,
+                _ => MetadataScope::Descendants,
+            };
+            let last = project.fields_of(owner, scope).last().map(|f| f.order);
             create(MetadataField {
                 id: MetadataFieldId::new(),
                 owner,
                 name: text.to_owned(),
                 description: String::new(),
                 kind: MetadataKind::FreeText,
+                scope,
                 required: false,
                 order: next(last),
             })
@@ -419,6 +427,19 @@ mod tests {
         assert!(f.project().return_value(method.id).is_some());
         assert!(f.type_in(target, Slot::Description, ""));
         assert!(f.project().return_value(method.id).is_none());
+    }
+
+    #[test]
+    fn own_fields_are_added_apart_and_valued_by_their_system() {
+        let mut f = Fixture::new();
+        let root = f.project().root();
+        assert!(f.type_in(EntityId::System(root), Slot::NewOwnField, "Dépôt"));
+        assert!(f.project().fields_defined_by(root).is_empty());
+        let field = f.project().own_fields(root)[0].clone();
+        assert_eq!(field.name, "Dépôt");
+        let value = EntityId::MetadataValue(root, field.id);
+        assert!(f.type_in(value, Slot::Value, "github.com/x"));
+        assert!(f.project().metadata_value(root, field.id).is_some());
     }
 
     #[test]

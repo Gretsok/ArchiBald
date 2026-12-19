@@ -16,4 +16,5 @@ archibald-i18n.workspace = true
 egui.workspace = true
 
 [dev-dependencies]
+egui-wgpu.workspace = true
 egui_kittest.workspace = true

@@ -97,6 +97,27 @@ fn missing_required_metadata() {
 }
 
 #[test]
+fn missing_required_own_metadata() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    f.system(a, "A1");
+    let id = f.own_field(a, MetadataKind::FreeText);
+    let mut field = f.project().metadata_field(id).expect("champ").clone();
+    field.required = true;
+    f.update(field);
+    let expected = Diagnostic {
+        severity: Severity::Warning,
+        target: EntityId::System(a),
+        kind: DiagnosticKind::MissingMetadata {
+            field: "Champ".into(),
+        },
+    };
+    assert_eq!(diagnose(f.project()), [expected]);
+    f.set(a, id, "fait");
+    assert_eq!(diagnose(f.project()), []);
+}
+
+#[test]
 fn missing_dependency_is_an_error() {
     let mut f = Fixture::new();
     let (a, b) = (f.system(f.root, "A"), f.system(f.root, "B"));

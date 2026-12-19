@@ -1,6 +1,8 @@
 //! Projet d'exemple et petite application hôte pour les tests du graphe.
 #![allow(dead_code)]
 
+mod gpu;
+
 use archibald_canvas::{
     CanvasEvent, CanvasInput, CanvasState, ChangeMark,
     theme::{self, Palette},
@@ -186,6 +188,7 @@ pub fn shop() -> (Project, ShopIds) {
         name: name.into(),
         description: String::new(),
         kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
         required: false,
         order,
     };
@@ -354,6 +357,7 @@ pub fn harness_at(host: Host, size: (f32, f32), theme: Theme, pixels_per_point: 
         .with_pixels_per_point(pixels_per_point)
         .with_step_dt(1.0 / 60.0)
         .with_context_setup(theme::install)
+        .renderer(gpu::renderer())
         .build_ui_state(|ui, host: &mut Host| host.ui(ui), host)
 }
 

@@ -84,7 +84,7 @@ type Sabotage = fn(&Trap) -> String;
 
 #[test]
 fn unsound_contents_are_refused() {
-    let traps: [(&str, Sabotage); 9] = [
+    let traps: [(&str, Sabotage); 10] = [
         ("boucle", |t| {
             format!(
                 "UPDATE systems SET parent_id = '{}' WHERE id = '{}';
@@ -123,15 +123,24 @@ fn unsound_contents_are_refused() {
         ("métadonnée inapplicable", |t| {
             let id = MetadataFieldId::new();
             format!(
-                "INSERT INTO metadata_fields VALUES ('{id}', '{0}', 'f', '', 'free_text', 0, 0);
+                "INSERT INTO metadata_fields VALUES ('{id}', '{0}', 'f', '', 'free_text', 0, 0, 'descendants');
                  INSERT INTO metadata_values VALUES ('{0}', '{id}', 'v', NULL);",
+                t.a
+            )
+        }),
+        ("métadonnée propre ailleurs", |t| {
+            let id = MetadataFieldId::new();
+            format!(
+                "INSERT INTO metadata_fields VALUES ('{id}', '{}', 'f', '', 'free_text', 0, 0, 'own');
+                 INSERT INTO metadata_values VALUES ('{}', '{id}', 'v', NULL);",
+                t.project.root(),
                 t.a
             )
         }),
         ("option inconnue", |t| {
             let (id, option) = (MetadataFieldId::new(), MetadataOptionId::new());
             format!(
-                "INSERT INTO metadata_fields VALUES ('{id}', '{}', 'f', '', 'enumeration', 0, 0);
+                "INSERT INTO metadata_fields VALUES ('{id}', '{}', 'f', '', 'enumeration', 0, 0, 'descendants');
                  INSERT INTO metadata_values VALUES ('{}', '{id}', NULL, '{option}');",
                 t.project.root(),
                 t.a

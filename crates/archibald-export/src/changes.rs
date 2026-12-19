@@ -3,8 +3,8 @@
 
 use crate::view::{display_name, fill, path_label};
 use archibald_core::{
-    Change, ChangeSet, ClassId, Entity, EntityId, Field, MetadataContent, MetadataKind, MethodId,
-    Passing, Project, SystemId, TypeRef,
+    Change, ChangeSet, ClassId, Entity, EntityId, Field, MetadataContent, MetadataKind,
+    MetadataScope, MethodId, Passing, Project, SystemId, TypeRef,
 };
 use archibald_i18n::Lang;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -194,6 +194,7 @@ impl Ctx<'_> {
             (Entity::MetadataField(f), Field::Description) => text(&f.description),
             (Entity::MetadataField(f), Field::Owner) => system(f.owner),
             (Entity::MetadataField(f), Field::Required) => Some(self.yes_no(f.required)),
+            (Entity::MetadataField(f), Field::Scope) => Some(self.scope_text(f.scope)),
             (Entity::MetadataField(f), Field::Order) => Some(f.order.to_string()),
             (Entity::MetadataField(f), Field::Kind) => Some(match &f.kind {
                 MetadataKind::FreeText => self.t("export.field_free").to_owned(),
@@ -244,6 +245,14 @@ impl Ctx<'_> {
         }
     }
 
+    fn scope_text(&self, scope: MetadataScope) -> String {
+        self.t(match scope {
+            MetadataScope::Descendants => "export.scope_descendants",
+            MetadataScope::Own => "export.scope_own",
+        })
+        .to_owned()
+    }
+
     pub fn label_of(&self, field: Field) -> &'static str {
         self.lang.tr(match field {
             Field::Name => "export.fl_name",
@@ -253,6 +262,7 @@ impl Ctx<'_> {
             Field::StrictDependencies => "export.fl_strict",
             Field::Kind => "export.fl_kind",
             Field::Required => "export.fl_required",
+            Field::Scope => "export.fl_scope",
             Field::Order => "export.fl_order",
             Field::Content => "export.fl_content",
             Field::From => "export.fl_from",
@@ -288,6 +298,7 @@ pub(crate) fn fields_of(e: &Entity) -> &'static [Field] {
             Field::Description,
             Field::Owner,
             Field::Kind,
+            Field::Scope,
             Field::Required,
             Field::Order,
         ],

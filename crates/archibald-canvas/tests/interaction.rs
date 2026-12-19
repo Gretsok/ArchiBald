@@ -2,10 +2,12 @@
 
 mod common;
 
-use archibald_canvas::CanvasEvent;
+use archibald_canvas::{CanvasEvent, DraggedNodes};
 use archibald_core::*;
 use common::{Host, Shop, TestApp, harness};
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Theme, pos2, vec2};
+use egui::{
+    DragAndDrop, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme, pos2, vec2,
+};
 use egui_kittest::kittest::{NodeT, Queryable};
 
 /// Trois systèmes en ligne et une classe dessous ; A dépend de B.
@@ -114,6 +116,32 @@ impl Small {
 
     fn events(&mut self) -> Vec<CanvasEvent> {
         self.h.state_mut().take()
+    }
+
+    /// Envoie un événement du presse-papiers ; rend le texte copié pendant l'image qui le traite.
+    fn clipboard(&mut self, event: Event) -> Option<String> {
+        self.h.event(event);
+        self.h.step();
+        let copied = self.copied();
+        self.h.run();
+        copied
+    }
+
+    fn copied(&self) -> Option<String> {
+        let commands = &self.h.output().platform_output.commands;
+        commands.iter().find_map(|c| match c {
+            OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    fn project(&self) -> &Project {
+        &self.h.state().project
+    }
+
+    fn label(&self, name: &str) -> String {
+        let node = self.h.get_by_label_contains(name).accesskit_node();
+        node.label().unwrap_or_default()
     }
 }
 
@@ -722,4 +750,200 @@ fn a_view_set_by_the_user_stays_put_when_its_room_changes() {
     t.h.run();
     let zoom = t.h.state().canvas.zoom(root);
     assert!((zoom - 0.37).abs() < 1e-3, "{zoom}");
+}
+
+// --- Copier, couper, coller, déposer dans un autre système ---
+
+#[test]
+fn copy_and_paste_a_system_with_everything_inside() {
+    let mut t = small(false);
+    t.select(t.a);
+    let text = t.clipboard(Event::Copy).expect("texte copié");
+    let fragment = Fragment::from_text(&text).expect("fragment");
+    assert_eq!(fragment.nodes, [NodeId::System(t.a)]);
+    assert!(t.events().is_empty(), "copier ne change rien");
+
+    let pointer = pos2(520.0, 420.0);
+    t.h.hover_at(pointer);
+    t.h.run();
+    t.clipboard(Event::Paste(text));
+    let events = t.events();
+    assert!(
+        matches!(&events[..], [CanvasEvent::Execute(Command::Batch(_))]),
+        "{events:?}"
+    );
+    let root = t.root;
+    let copy = (t.project().child_systems(root))
+        .find(|s| s.name == "A 2")
+        .expect("copie de A")
+        .clone();
+    assert_eq!(
+        t.project().child_systems(copy.id).count(),
+        1,
+        "avec Interne"
+    );
+    assert_eq!(t.nodes(), [NodeId::System(copy.id)], "la copie est choisie");
+    let shown = t.at("Système A 2");
+    assert!(
+        shown.x > pointer.x && shown.distance(pointer) < 200.0,
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_foreign_text_pastes_nothing() {
+    let mut t = small(false);
+    t.select(t.a);
+    t.clipboard(Event::Paste("Bonjour".into()));
+    assert!(t.events().is_empty());
+}
+
+#[test]
+fn cut_nodes_wait_then_move_where_they_are_pasted() {
+    let mut t = small(false);
+    t.click(t.at("Classe"), Modifiers::NONE);
+    let text = t.clipboard(Event::Cut).expect("texte copié");
+    assert!(Fragment::from_text(&text).is_some_and(|f| f.cut));
+    assert!(t.events().is_empty(), "couper ne supprime rien");
+    assert!(t.label("Classe Classe").ends_with(", coupé"));
+    assert!(t.h.query_by_label_contains("Ctrl+V").is_some(), "l'invite");
+
+    // Dans B, la classe arrive en personne : son identifiant ne change pas.
+    t.select(t.b);
+    t.key(Key::Enter);
+    assert_eq!(t.h.state().graph, t.b);
+    t.h.event(Event::Paste(text));
+    t.h.step();
+    t.h.step();
+    let class = t.project().class(t.class).expect("toujours là").clone();
+    assert_eq!(class.system, t.b);
+    assert_eq!(t.nodes(), [NodeId::Class(t.class)]);
+    // Le presse-papiers garde désormais une copie : un second collage duplique.
+    let again = t.copied().and_then(|text| Fragment::from_text(&text));
+    assert!(again.is_some_and(|f| !f.cut && f.nodes == [NodeId::Class(t.class)]));
+    t.h.run();
+    assert!(!t.label("Classe Classe").contains("coupé"));
+}
+
+#[test]
+fn escape_cancels_a_cut() {
+    let mut t = small(false);
+    t.select(t.a);
+    t.clipboard(Event::Cut);
+    assert!(t.label(A).ends_with(", coupé"));
+    // L'appui seul : le texte copié se lit à l'image qui le traite.
+    t.h.event(Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    t.h.step();
+    let kept = t.copied().and_then(|text| Fragment::from_text(&text));
+    assert!(kept.is_some_and(|f| !f.cut));
+    t.h.run();
+    assert!(!t.label(A).contains("coupé"));
+    assert_eq!(t.nodes(), [NodeId::System(t.a)], "la sélection reste");
+}
+
+#[test]
+fn copy_cut_and_paste_from_the_menus() {
+    let mut t = small(false);
+    t.press(t.at(B), PointerButton::Secondary, Modifiers::NONE);
+    t.h.run();
+    t.h.get_by_label_contains("Copier").click();
+    t.h.step();
+    assert!(t.copied().is_some());
+    t.h.run();
+    let spot = pos2(900.0, 560.0);
+    t.press(spot, PointerButton::Secondary, Modifiers::NONE);
+    t.h.run();
+    t.h.get_by_label_contains("Coller ici").click();
+    t.h.run();
+    let root = t.root;
+    let copy = (t.project().child_systems(root)).find(|s| s.name == "B 2");
+    assert!(copy.is_some(), "collé là où le menu s'est ouvert");
+    assert!(t.at("Système B 2").distance(spot) < 200.0);
+
+    t.press(t.at(C), PointerButton::Secondary, Modifiers::NONE);
+    t.h.run();
+    t.h.get_by_label_contains("Couper").click();
+    t.h.run();
+    assert!(t.label(C).ends_with(", coupé"));
+}
+
+#[test]
+fn dropping_nodes_on_a_system_moves_them_inside() {
+    let mut t = small(false);
+    t.click(t.at("Classe"), Modifiers::NONE);
+    t.click(t.at(C), Modifiers::SHIFT);
+    let (from, to) = (t.at("Classe"), t.at(B));
+    t.drag(from, to);
+    assert!(
+        t.h.query_by_label_contains("Déplacer 2 éléments dans « B »")
+            .is_some(),
+        "le système visé le dit"
+    );
+    t.h.drop_at(to);
+    t.h.run();
+    let events = t.events();
+    assert!(
+        matches!(&events[..], [CanvasEvent::Execute(Command::Batch(_))]),
+        "{events:?}"
+    );
+    let p = t.project();
+    assert_eq!(p.class(t.class).map(|c| c.system), Some(t.b));
+    assert_eq!(p.system(t.c).and_then(|s| s.parent), Some(t.b));
+    assert!(t.nodes().is_empty(), "partis du graphe");
+}
+
+#[test]
+fn a_drag_offers_its_nodes_to_other_targets() {
+    let mut t = small(false);
+    let from = t.at(A);
+    t.drag(from, from + vec2(0.0, -400.0));
+    let offered = DragAndDrop::payload::<DraggedNodes>(&t.h.ctx);
+    assert_eq!(
+        offered.map(|d| d.0.clone()),
+        Some(vec![NodeId::System(t.a)])
+    );
+    // Une autre cible (le fil d'Ariane) l'accepte : le graphe ne bouge pas le nœud.
+    DragAndDrop::take_payload::<DraggedNodes>(&t.h.ctx);
+    t.h.drop_at(from + vec2(0.0, -400.0));
+    t.h.run();
+    assert!(t.events().is_empty());
+    assert_eq!(t.at(A), from);
+}
+
+#[test]
+fn moving_into_a_system_places_nodes_beside_its_content() {
+    let mut s = Shop::empty("Racine");
+    let root = s.root;
+    let target = s.system(root, "Cible", "", (0.0, 0.0));
+    s.system(target, "Déjà là", "", (0.0, 0.0));
+    s.class(target, "Aussi", (320.0, 64.0), false);
+    let x = s.system(root, "X", "", (1000.0, 1000.0));
+    let y = s.class(root, "Y", (1104.0, 1040.0), false);
+    let empty = s.system(root, "Vide", "", (0.0, 400.0));
+    let project = s.project();
+    let nodes = [NodeId::System(x), NodeId::Class(y)];
+    let mut ws = Workspace::new(project.clone());
+    ws.execute(archibald_canvas::move_into(&project, &nodes, target))
+        .expect("déplacement");
+    let p = ws.project();
+    let (px, py) = (
+        p.system(x).expect("X").position,
+        p.class(y).expect("Y").position,
+    );
+    assert!(px.x >= 320.0 + 200.0, "à droite du contenu : {px:?}");
+    assert_eq!(px.y, 0.0, "à hauteur du contenu");
+    assert_eq!((py.x - px.x, py.y - px.y), (104.0, 40.0), "écarts gardés");
+    let mut ws = Workspace::new(project.clone());
+    ws.execute(archibald_canvas::move_into(&project, &nodes, empty))
+        .expect("déplacement");
+    assert_eq!(
+        ws.project().system(x).map(|s| s.position),
+        Some(Position::new(0.0, 0.0))
+    );
 }

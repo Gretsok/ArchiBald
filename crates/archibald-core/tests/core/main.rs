@@ -3,6 +3,7 @@
 mod commands;
 mod diagnostics;
 mod fixture;
+mod fragment;
 mod generator;
 mod merge;
 mod merge_properties;

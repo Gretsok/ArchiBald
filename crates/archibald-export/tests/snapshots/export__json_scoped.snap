@@ -54,6 +54,7 @@ expression: "to_json(&r.project, r.catalog)"
      "options": []
     }
    ],
+   "own_metadata_fields": [],
    "dependencies": []
   }
  ],
@@ -139,6 +140,7 @@ expression: "to_json(&r.project, r.catalog)"
     "options": []
    }
   ],
+  "own_metadata_fields": [],
   "dependencies": [
    {
     "id": "00000000-0000-0000-0000-000000000078",
@@ -326,6 +328,7 @@ expression: "to_json(&r.project, r.catalog)"
      }
     ],
     "metadata_fields": [],
+    "own_metadata_fields": [],
     "dependencies": [],
     "used_by": [],
     "classes": [

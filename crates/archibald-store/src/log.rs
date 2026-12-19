@@ -346,6 +346,9 @@ impl Store {
     pub fn pulse(&mut self) -> Result<Pulse> {
         let legacy = self.legacy;
         self.read(|c| {
+            // Lue à chaque battement : un poste resté ouvert apprend ainsi qu'une version plus
+            // récente a mis le projet à jour.
+            crate::schema::check_version(c)?;
             let sql = match lacks_log(c, legacy)? {
                 true => "SELECT revision, updated_at_ms, 0 FROM sync_state WHERE id = ?",
                 false => {

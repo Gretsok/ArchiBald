@@ -61,7 +61,19 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] Branches `main` (versions publiées) et `develop` (prochaine version), règles décrites dans CONTRIBUTING.md
 - [x] README anglais et français orientés utilisateurs ; images générées par l'application (`tests/readme.rs`)
 - [x] Modèles d'issues et de pull request, Dependabot, SECURITY.md, skill `archibald-publier-version`
-- [~] Dépôt public créé, CI et publication vérifiées sur GitHub, version 0.1.0
+- [x] Dépôt public créé ; `develop` et `main` protégées (pull request, contrôles exigés, pas de force-push)
+- [x] CI verte sur GitHub (Linux et Windows avec captures, macOS compilé, PostgreSQL, cargo-deny) ; contrôle « Notes de version » essayé sur une vraie pull request (refus sans note, accord avec l'étiquette)
+- [x] Version 0.1.0 publiée : trois archives et `SHA256SUMS`, liens du README valides, archive Windows téléchargée, somme vérifiée, application lancée
+- [x] `InitialPrompt.txt` retiré ; skill `archibald-flux-de-travail` pour les prochaines sessions
+
+## 5 · Lanceur et versions (conception : `docs/lanceur-et-versions.md`)
+- [x] Conception décidée avec l'utilisateur (19 décembre)
+- [x] **1** `store` : table `archibald_meta` figée, `FORMAT`, mise à jour sur demande et sauvegarde, format relu à la synchronisation et à l'écriture, droits du responsable (`member_grants`), `may_upgrade`
+- [x] **2** `archibald-versions` : choix de version, propositions (correctifs, mineures hors projet figé), liste GitHub des deux familles, téléchargement vérifié par `SHA256SUMS` (essayé sur la vraie 0.1.0), installation atomique, manifeste `version.toml`
+- [~] **3** `archibald-launcher` (version 0.1.0) : `archibald`, `archibald-cli`, `archibald-mcp` ; `exec` ou enfant ; gestion des versions ; premier démarrage ; mise à jour de lui-même. Essayé pour de vrai : CLI et serveur MCP (stdio) au travers du lanceur, projet figé refusé, `+X.Y.Z`. Reste à voir : la boîte de dialogue de l'application, l'installation et la mise à jour du lanceur depuis une vraie version publiée (étape 6)
+- [x] **4** `app` : fenêtre de mise à jour (copie, lecture seule), lecture seule quand une version plus récente a migré (modifications perdues comptées, relance par le lanceur), proposition de figer au responsable d'une base d'équipe, recherche quotidienne et annonce en pied d'accueil, Réglages → Versions d'ArchiBald (installer, retirer, par défaut, recherche), « Connecter une IA » par le lanceur, erreurs de `archibald-versions` traduites (application et lanceur). Reste à voir en vrai : la fenêtre démarrée par un vrai lanceur, installation par le réseau
+- [x] **5** `cli` : `grants <rôle>` (droits d'un membre sur PostgreSQL), `pin` (voir, figer, défiger ; responsable seulement), `upgrade --backup <fichier> | --no-backup` (mise à jour du format, copie à l'ancien format) ; la gestion des versions installées est dans `archibald-launcher`
+- [~] **6** `xtask` et publication : `cargo xtask <commande> [launcher]` (numéro, journaux et tags du lanceur à part), `bump patch` refusé si le format a changé (`[workspace.metadata.archibald] format`), `cargo xtask manifest` (`version.toml` des archives, `min_launcher`), workflow « Publication » à deux familles (`v…` jamais « Latest », `launcher-v…` « Latest », sommes séparées), règles des branches, README, `archibald-launcher install-file`, refus d'une version qui demande un lanceur plus récent. Essai à blanc réussi (les six archives ; sous Windows, le lanceur de la CI installe l'application de la CI, CLI et serveur MCP au travers de lui). Reste : l'installation par le réseau et la mise à jour du lanceur depuis les vraies versions publiées
 
 ## Décisions
 | Sujet | Choix | Raison |
@@ -77,3 +89,9 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 | Notes de version | Deux journaux (anglais, français) tenus à chaque pull request | Choix de l'utilisateur : README et notes dans les deux langues |
 | Identité visuelle | « Atelier clair » : cartes blanches, ombres douces, accent vermillon, focus bleu, ressorts courts | Choisie par l'utilisateur parmi trois maquettes |
 | Conflits entre postes | Dernier écrit gagne, par champ | Pas d'édition simultanée du même champ attendue |
+| Couper (Ctrl+X) | Les éléments attendent, estompés, et se déplacent au collage avec leurs liens ; un second collage copie | Choix de l'utilisateur ; Échap annule |
+| Versions côte à côte | Un lanceur choisit la version de chaque projet (façon rustup) | Un projet d'équipe peut figer sa version ; « nouvelle installation pour une majeure » devient inutile |
+| Correctifs | Jamais de changement de schéma ni de sens des données | Toujours sûrs à proposer, même sur un projet figé |
+| Migration d'un projet | Toujours demandée, avec copie possible | Choix de l'utilisateur |
+| Droits sur un projet partagé | Ceux de PostgreSQL : le propriétaire du schéma migre et fige | L'application seule ne peut rien interdire |
+| Dépôt du lanceur | Crate du même workspace, publiée à part (`launcher-v…`, marquée « Latest ») | Même code et même CI ; on télécharge le lanceur, qui installe l'application (façon Unity Hub) |

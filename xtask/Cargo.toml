@@ -10,3 +10,7 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+# Le format des données des projets, pour la règle des correctifs et le manifeste des archives.
+archibald-store.workspace = true

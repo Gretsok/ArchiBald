@@ -473,6 +473,7 @@ pub mod tests {
                     label: "Infra".into(),
                 },
             ]),
+            scope: MetadataScope::Descendants,
             required: false,
             order: 0,
         };

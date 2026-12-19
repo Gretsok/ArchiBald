@@ -97,6 +97,10 @@ fn sqlite_params(params: &[Value]) -> Vec<rusqlite::types::Value> {
 pub(crate) struct Row(Vec<Value>);
 
 impl Row {
+    pub(crate) fn values(&self) -> &[Value] {
+        &self.0
+    }
+
     fn bad(i: usize, expected: &str) -> StoreError {
         StoreError::Corrupt(format!("column {i}: expected {expected}"))
     }
@@ -486,6 +490,12 @@ impl StoreError {
         use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
         matches!(self, Self::Sqlite(rusqlite::Error::SqliteFailure(e, _))
             if matches!(e.code, DatabaseBusy | DatabaseLocked))
+    }
+
+    /// Le fichier SQLite n'est pas une base.
+    pub(crate) fn is_not_a_database(&self) -> bool {
+        matches!(self, Self::Sqlite(rusqlite::Error::SqliteFailure(e, _))
+            if e.code == rusqlite::ErrorCode::NotADatabase)
     }
 
     /// Violation d'une contrainte d'intégrité (clé étrangère, unicité, CHECK, NOT NULL).

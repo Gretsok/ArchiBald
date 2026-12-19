@@ -1,0 +1,21 @@
+# Launcher changelog
+
+Every change to the ArchiBald launcher, newest first. The launcher is published on its own
+(`launcher-v…` tags): it starts, for each project, the version of ArchiBald that fits it. The
+format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and version numbers follow
+[Semantic Versioning](https://semver.org/). French version: [CHANGELOG.fr.md](CHANGELOG.fr.md).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-19
+
+### Added
+
+- **First version of the launcher.** Download it once: it installs ArchiBald, then starts, for each
+  project, the version that fits it, so that several versions can live side by side. A project
+  pinned by its team opens with the version the team chose.
+- **`archibald-launcher`** lists, installs and removes versions, chooses the default one and updates
+  the launcher itself.
+
+[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.1.0...HEAD
+[0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/launcher-v0.1.0

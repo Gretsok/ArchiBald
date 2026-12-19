@@ -16,6 +16,21 @@ utilisateurs. Avant chaque fusion dans `main`, montrer à l'utilisateur le numé
 attendre son accord explicite. Une approbation vaut pour une version. Ne jamais pousser sur `main`
 ni sur `develop` directement, ne jamais supprimer un tag publié.
 
+## Deux paquets
+
+Le dépôt publie deux paquets, chacun avec son numéro, ses journaux et ses tags :
+
+| Paquet | Numéro | Journaux | Tags | Sur GitHub |
+|---|---|---|---|---|
+| Application | `Cargo.toml` racine | `CHANGELOG.md`, `CHANGELOG.fr.md` | `vX.Y.Z` | jamais « Latest » |
+| Lanceur | `crates/archibald-launcher/Cargo.toml` | ceux de `crates/archibald-launcher/` | `launcher-vX.Y.Z` | « Latest » |
+
+Les commandes `cargo xtask` visent l'application, ou le lanceur avec `launcher` en tête
+(`cargo xtask bump launcher patch`, `cargo xtask notes launcher`). Une même fusion dans `main` peut
+publier les deux. Si la version de l'application demande un lanceur plus récent, monter
+`min_launcher` dans `[workspace.metadata.archibald]` du `Cargo.toml` racine et publier ce lanceur
+avec elle. Les journaux du lanceur se relisent comme ceux de l'application.
+
 ## 1. Faire le point
 
 ```sh
@@ -33,8 +48,19 @@ confronter aux pull requests fusionnées depuis le dernier tag :
 - les deux langues disent la même chose, chacune écrite naturellement ;
 - les libellés sont ceux de l'interface (`crates/archibald-i18n/locales/*.toml`).
 
-Choisir le numéro : `patch` si seulement des corrections, `minor` sinon (tant qu'on est en 0.x),
-préversion (`0.3.0-beta.1`) pour faire essayer. Proposer le numéro à l'utilisateur.
+Choisir le numéro selon la section « Choisir le numéro » de `CONTRIBUTING.md`, d'après ce que
+contiennent les notes en attente et le diff `origin/main..origin/develop` :
+
+- `patch` : des corrections seules, **sans** nouvelle migration dans
+  `crates/archibald-store/src/schema.rs` (un correctif ne change jamais le format des données :
+  les projets figés le reçoivent sans qu'on leur demande ; `cargo xtask bump patch` le refuse) ;
+- `minor` : au moins une nouveauté ou une migration de schéma ; avant 1.0, aussi pour une rupture ;
+- `major` (à partir de 1.0) : au moins une rupture du contrat (projets enregistrés, export JSON,
+  serveur MCP, CLI) ;
+- préversion (`0.3.0-beta.1`) pour faire essayer.
+
+Vérifier aussi que chaque rupture et chaque migration de schéma ont leur ligne dans les notes. Le
+cas échéant, l'ajouter dans les deux langues. Proposer le numéro à l'utilisateur, avec la raison.
 
 ## 2. Préparer la branche
 
@@ -73,10 +99,13 @@ vérifier soi-même :
 gh release view vX.Y.Z --json assets --jq '.assets[].name'
 ```
 
-Quatre fichiers attendus : `ArchiBald-windows-x86_64.zip`, `ArchiBald-macos-arm64.zip`,
-`ArchiBald-linux-x86_64.tar.gz`, `SHA256SUMS`. Télécharger l'archive Windows dans le dossier
-temporaire de la session, contrôler sa somme, et lancer `archibald.exe` pour voir la version
-affichée sur l'accueil (skill `archibald-verifier-en-vrai`).
+Quatre fichiers attendus par version : `ArchiBald-windows-x86_64.zip`, `ArchiBald-macos-arm64.zip`,
+`ArchiBald-linux-x86_64.tar.gz`, `SHA256SUMS` (pour le lanceur, `gh release view launcher-vX.Y.Z` :
+les mêmes, préfixés `ArchiBald-Launcher-`). Puis, avec un `ARCHIBALD_HOME` dans le dossier
+temporaire de la session : télécharger le lanceur Windows, contrôler sa somme, `archibald-launcher
+install X.Y.Z`, et lancer `archibald.exe` pour voir la version affichée sur l'accueil (skill
+`archibald-verifier-en-vrai`). Une nouvelle version du lanceur : `archibald-launcher self-update`
+depuis la précédente.
 
 ## Correctif urgent
 
@@ -98,5 +127,8 @@ Pull request vers `main` (commit de fusion, après accord), puis pull request `m
 | `bump` : « aucun changement en attente » | Une des deux sections est vide | Écrire les notes dans les deux fichiers |
 | « Version prête » : « doit suivre la dernière publiée » | Pas de `bump` sur develop | Branche release/…, `cargo xtask bump` |
 | « Notes de version » échoue | Un seul journal modifié | Compléter l'autre, ou étiquette `sans note de version` |
-| « Publication » ne publie rien | Le tag existe déjà | Monter le numéro ; ne pas réécrire un tag publié |
+| « Publication » ne publie rien | Les deux tags existent déjà | Monter le numéro ; ne pas réécrire un tag publié |
+| « Version prête » : « aucune version nouvelle » | Ni l'application ni le lanceur n'ont été montés | `cargo xtask bump` ou `cargo xtask bump launcher` |
+| `bump patch` : « le format des données est passé de … » | Une migration depuis la dernière version | `cargo xtask bump minor` |
+| `check --release` : « il a changé après `cargo xtask bump` » | Une migration ajoutée après le bump | Refaire le bump (ou mettre `format` à jour dans `[workspace.metadata.archibald]`) |
 | Archive à essayer sans publier | — | Actions › Publication › Run workflow, « À blanc » coché |

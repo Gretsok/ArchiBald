@@ -993,3 +993,96 @@ fn reading_commands_leave_the_file_untouched() {
     }
     assert!(before == after, "the project file changed");
 }
+
+// --- Versions : droits, figeage, mise à jour ---
+
+/// Un projet tel que l'écrivait la version d'avant les paramètres (format 3) : le format 4 n'a fait
+/// qu'ajouter la table `archibald_meta`.
+fn old_format(f: &Fixture) {
+    let conn = rusqlite::Connection::open(&f.path).expect("open sqlite");
+    conn.execute_batch("DROP TABLE archibald_meta; UPDATE schema_version SET version = 3;")
+        .expect("downgrade");
+}
+
+#[test]
+fn grants_print_the_sql_for_a_team_member() {
+    let r = cli(&["grants", "alice"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(
+        r.out.contains("GRANT SELECT, INSERT, UPDATE, DELETE ON"),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out
+            .contains("GRANT SELECT ON schema_version, archibald_meta TO \"alice\";")
+    );
+}
+
+#[test]
+fn pin_shows_sets_and_clears_the_pinned_version() {
+    let f = fixture(|_, _| {});
+    let r = cli(&["pin", p(&f.path), "--lang", "en"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(r.out.contains("not pinned"), "{}", r.out);
+    let r = cli(&["pin", p(&f.path), "0.3", "--lang", "en"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let info = Store::inspect(&Location::Sqlite(f.path.clone())).expect("inspect");
+    assert_eq!(info.pin.map(|p| p.to_string()).as_deref(), Some("0.3"));
+    let r = cli(&["pin", p(&f.path), "--lang", "en"]);
+    assert!(r.out.contains("0.3"), "{}", r.out);
+    let r = cli(&["pin", p(&f.path), "none", "--lang", "en"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let info = Store::inspect(&Location::Sqlite(f.path.clone())).expect("inspect");
+    assert_eq!(info.pin, None);
+    let r = cli(&["pin", p(&f.path), "0.3.1", "--lang", "en"]);
+    assert_eq!(r.code, 2);
+    assert!(r.err.contains("0.3.1"), "{}", r.err);
+}
+
+#[test]
+fn an_old_project_is_read_but_must_be_upgraded_to_be_changed() {
+    let f = fixture(|_, _| {});
+    old_format(&f);
+    let r = cli(&["tree", p(&f.path), "--lang", "en"]);
+    assert_eq!(r.code, 0, "la lecture marche : {}", r.err);
+    let r = cli(&["pin", p(&f.path), "0.3", "--lang", "en"]);
+    assert_eq!(r.code, 2);
+    assert!(r.err.contains("archibald-cli upgrade"), "{}", r.err);
+}
+
+#[test]
+fn upgrade_asks_for_a_backup_choice_then_keeps_the_copy_at_the_old_format() {
+    let f = fixture(|_, _| {});
+    old_format(&f);
+    // Ni --backup ni --no-backup : on ne devine pas.
+    let r = cli(&["upgrade", p(&f.path), "--lang", "en"]);
+    assert_eq!(r.code, 2);
+    let copy = f.path.with_file_name("avant.archibald");
+    let r = cli(&["upgrade", p(&f.path), "--backup", p(&copy), "--lang", "en"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(r.out.contains('3') && r.out.contains(&archibald_store::FORMAT.to_string()));
+    let backup = Store::inspect(&Location::Sqlite(copy.clone())).expect("copy");
+    assert_eq!(backup.format, 3);
+    let info = Store::inspect(&Location::Sqlite(f.path.clone())).expect("project");
+    assert_eq!(info.format, archibald_store::FORMAT);
+    assert_eq!(
+        names(&f),
+        ["Boutique", "Catalogue", "Paiement", "Recherche"]
+    );
+    // Déjà à jour : rien à faire, et le dit.
+    let r = cli(&["upgrade", p(&f.path), "--no-backup", "--lang", "en"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(r.out.contains("already"), "{}", r.out);
+    // Une copie ne remplace jamais un fichier.
+    old_format(&f);
+    let r = cli(&["upgrade", p(&f.path), "--backup", p(&copy), "--lang", "en"]);
+    assert_eq!(r.code, 2);
+    assert_eq!(
+        Store::inspect(&Location::Sqlite(f.path.clone()))
+            .expect("project")
+            .format,
+        3,
+        "sans copie, pas de mise à jour"
+    );
+}

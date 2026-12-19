@@ -87,4 +87,28 @@ pub enum Action {
     ChooseNewProjectPath(PathBuf),
     LeaveAnyway,
     Stay,
+
+    // --- Versions de l'application ---
+    /// Quitte le projet ouvert en lecture seule pour proposer de le mettre à jour.
+    AskUpgrade(Location),
+    /// Met à jour un projet d'une version plus ancienne ; avec copie, demande d'abord où la garder.
+    Upgrade {
+        location: Location,
+        copy: bool,
+    },
+    OpenReadOnly(Location),
+    /// Rouvre le projet par le lanceur, qui choisira une version capable de l'ouvrir.
+    ReopenWithLauncher,
+    /// Réponse à la proposition de figer le projet : sur cette version, ou pas du tout.
+    AnswerPin(Option<archibald_store::Pin>),
+    /// La fenêtre des versions installées et publiées.
+    ShowVersions,
+    FetchVersions,
+    InstallVersion(archibald_versions::Version),
+    UninstallVersion(archibald_versions::Version),
+    /// `None` : la plus récente installée.
+    SetDefaultVersion(Option<archibald_versions::Version>),
+    SetCheckUpdates(bool),
+    /// « Plus tard » : la version proposée n'est plus annoncée jusqu'à la prochaine recherche.
+    DismissUpdate,
 }

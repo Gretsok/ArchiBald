@@ -13,8 +13,8 @@ mod common;
 use archibald_app::settings::ThemeChoice;
 use archibald_core::{
     Class, Command, Dependency, DependencyId, Entity, MetadataContent, MetadataField,
-    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, MetadataValue, Passing,
-    Position, Project, System, Workspace,
+    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, MetadataScope, MetadataValue,
+    Passing, Position, Project, System, Workspace,
 };
 use archibald_i18n::Lang;
 use archibald_store::Signature;
@@ -65,6 +65,7 @@ fn music(lang: Lang) -> Project {
         )
         .into(),
         kind: MetadataKind::Enumeration(layers),
+        scope: MetadataScope::Descendants,
         required: true,
         order: 0,
     });
@@ -75,6 +76,7 @@ fn music(lang: Lang) -> Project {
         name: t("Équipe", "Team").into(),
         description: String::new(),
         kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
         required: false,
         order: 1,
     });
@@ -407,6 +409,78 @@ fn submit_podcasts(app: &App, lang: Lang) {
     store.submit(id).unwrap();
 }
 
+/// Une modification faite sur le poste d'un collègue, signée de son nom.
+fn elsewhere(app: &App, author: &str, command: impl FnOnce(&Project) -> Command) {
+    let mut store = ai::store(app);
+    let project = store.load().unwrap().project;
+    let mut workspace = Workspace::new(project.clone());
+    let changes = workspace.execute(command(&project)).unwrap();
+    let by = Signature {
+        author: author.into(),
+        by_ai: false,
+        message: String::new(),
+    };
+    store.commit_signed(None, &changes, &by).unwrap();
+}
+
+/// Le même projet ouvert par plusieurs personnes : Camille, dans cette fenêtre, applique ce que
+/// Claude a proposé, pendant que Léa et Malik travaillent chacun sur leur poste.
+fn team(lang: Lang) -> App {
+    let t = |fr, en| tr(lang, fr, en);
+    let mut app = App::open(options(lang, ThemeChoice::Light), music(lang));
+    submit_podcasts(&app, lang);
+    app.until("announced", |a| {
+        let editor = a.harness.state().editor().unwrap();
+        !editor.session.transactions().is_empty()
+    });
+    app.settle();
+    app.click(lang.tr("notice.review"));
+    app.until_button(lang.tr("review.apply"));
+    app.click(lang.tr("review.apply"));
+    let podcasts = t("Podcasts", "Podcasts");
+    app.until("applied", |a| {
+        a.project().systems().any(|s| s.name == podcasts)
+    });
+    app.settle();
+
+    elsewhere(&app, "Léa", |project| {
+        let mut payments = ai::system(project, t("Paiement", "Payments"));
+        payments.description = t(
+            "Encaisse par l'intermédiaire d'un prestataire, et rembourse sous 14 jours.",
+            "Charges through a payment provider, and refunds within 14 days.",
+        )
+        .into();
+        Command::Update(payments.into())
+    });
+    elsewhere(&app, "Malik", |project| {
+        let subscriptions = ai::system(project, t("Abonnements", "Subscriptions"));
+        let mut invoice = Class::new(
+            subscriptions.id,
+            t("Facture", "Invoice"),
+            Position::default(),
+        );
+        invoice.description = t(
+            "Ce qu'un abonné paie chaque mois.",
+            "What a subscriber pays each month.",
+        )
+        .into();
+        Command::Create(invoice.into())
+    });
+    let invoice = t("Facture", "Invoice");
+    app.until("reloaded", |a| {
+        a.project().classes().any(|c| c.name == invoice)
+    });
+    app.settle();
+
+    app.menu(lang.tr("bar.more"), lang.tr("version.history"));
+    app.until("history read", |a| a.has("Malik"));
+    // Le bandeau « appliquée » s'efface ; celui qui annonce le travail de Malik, plus durable,
+    // reste dans l'image : c'est ce qu'on voit quand un collègue modifie le projet.
+    let applied = lang.tr("notice.applied");
+    app.until("notice gone", |a| !a.has(applied));
+    app
+}
+
 fn options(lang: Lang, theme: ThemeChoice) -> Options {
     Options {
         lang,
@@ -469,5 +543,12 @@ fn readme_images() {
         let mut app = App::open(options(lang, ThemeChoice::Dark), music(lang));
         app.shortcut(egui::Modifiers::COMMAND, egui::Key::E);
         picture(&mut app, &mut shots, lang, "export");
+
+        // Les identifiants des commits sont tirés au sort : cette image diffère à chaque passage,
+        // elle n'est donc prise que pour être régénérée, puis regardée.
+        if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+            let mut app = team(lang);
+            picture(&mut app, &mut shots, lang, "team");
+        }
     }
 }

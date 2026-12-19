@@ -78,7 +78,7 @@ const PROJECT: [(&str, &str); 9] = [
     ("keys.help", "shortcuts.title"),
 ];
 
-const GRAPH: [(&str, &str); 11] = [
+const GRAPH: [(&str, &str); 15] = [
     ("keys.arrows", "shortcuts.arrows"),
     ("keys.nudge", "shortcuts.nudge"),
     ("keys.enter", "shortcuts.enter"),
@@ -87,6 +87,10 @@ const GRAPH: [(&str, &str); 11] = [
     ("keys.link", "shortcuts.link"),
     ("keys.edges", "shortcuts.edges"),
     ("keys.delete", "shortcuts.delete"),
+    ("keys.copy", "shortcuts.copy"),
+    ("keys.cut", "shortcuts.cut"),
+    ("keys.paste", "shortcuts.paste"),
+    ("keys.drop", "shortcuts.drop"),
     ("keys.pan", "shortcuts.pan"),
     ("keys.zoom", "shortcuts.zoom"),
     ("keys.fit", "shortcuts.fit"),

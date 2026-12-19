@@ -20,6 +20,7 @@ macro_rules! sources {
             include_str!(concat!("../locales/", $code, ".canvas.toml")),
             include_str!(concat!("../locales/", $code, ".app.toml")),
             include_str!(concat!("../locales/", $code, ".export.toml")),
+            include_str!(concat!("../locales/", $code, ".launcher.toml")),
         ]
     };
 }
@@ -50,7 +51,7 @@ impl Lang {
         Self::ALL.into_iter().find(|l| l.code() == code)
     }
 
-    fn sources(self) -> [&'static str; 4] {
+    fn sources(self) -> [&'static str; 5] {
         match self {
             Self::Fr => sources!("fr"),
             Self::En => sources!("en"),

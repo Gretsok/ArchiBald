@@ -3,6 +3,7 @@
 use crate::{
     CanvasEvent, CanvasInput, CanvasState, Selection,
     accessibility::Item,
+    clipboard::{DraggedNodes, move_into},
     create::{corner_under, link_problem},
     framing,
     geometry::{GRID, Side, neighbor, snap_pos},
@@ -14,8 +15,8 @@ use crate::{
 };
 use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
 use egui::{
-    CursorIcon, Event, EventFilter, FocusDirection, Key, MouseWheelSource, MouseWheelUnit,
-    PointerButton, Pos2, Rect, Response, Vec2, pos2,
+    CursorIcon, DragAndDrop, Event, EventFilter, FocusDirection, Key, MouseWheelSource,
+    MouseWheelUnit, PointerButton, Pos2, Rect, Response, Vec2, pos2,
 };
 use std::collections::BTreeSet;
 
@@ -45,6 +46,8 @@ pub(crate) struct MoveNodes {
     /// Positions de départ ; le premier nœud est celui qu'on tient.
     origins: Vec<(NodeId, Pos2)>,
     delta: Vec2,
+    /// Système du graphe sous le pointeur : relâcher y dépose les nœuds.
+    into: Option<SystemId>,
 }
 
 impl MoveNodes {
@@ -65,11 +68,30 @@ impl Gesture {
         *self == Self::None
     }
 
+    /// Système où relâcher déposerait les nœuds portés.
+    pub fn drop_target(&self) -> Option<SystemId> {
+        match self {
+            Self::Move(drag) => drag.into,
+            _ => None,
+        }
+    }
+
+    /// Nœuds portés au-dessus d'un système où les déposer.
+    pub fn dropping(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let drag = match self {
+            Self::Move(drag) if drag.into.is_some() => Some(drag),
+            _ => None,
+        };
+        drag.into_iter()
+            .flat_map(|d| d.origins.iter().map(|(id, _)| *id))
+    }
+
     /// Oublie les nœuds disparus pendant le geste (synchronisation).
     pub fn keep_only(&mut self, exists: impl Fn(NodeId) -> bool) {
         let lost = match self {
             Self::Move(drag) => {
                 drag.origins.retain(|(id, _)| exists(*id));
+                drag.into.take_if(|id| !exists(NodeId::System(*id)));
                 drag.origins.is_empty()
             }
             Self::Link { from, .. } => !exists(NodeId::System(*from)),
@@ -178,6 +200,9 @@ impl CanvasState {
         if !self.has_focus(t.ui) || self.menu.is_some() {
             return;
         }
+        for request in Self::take_clipboard_requests(t.ui) {
+            self.handle_clipboard(t, request);
+        }
         let mut actions = Vec::new();
         t.ui.input_mut(|i| {
             i.events.retain(|event| match event {
@@ -230,6 +255,8 @@ impl CanvasState {
                 _ => {}
             },
             Action::Cancel => match std::mem::take(&mut self.gesture) {
+                // Échap rend d'abord leur place aux nœuds coupés, sans toucher à la sélection.
+                Gesture::None if self.cancel_cut(t.ui.ctx(), t.input.project) => {}
                 Gesture::None => {
                     self.selection = Selection::default();
                     // Un groupe n'est montré que comme élément courant : on revient à son départ.
@@ -241,6 +268,7 @@ impl CanvasState {
                     self.select_item(Item::Node(NodeId::System(from)));
                 }
                 Gesture::Move(drag) => {
+                    DragAndDrop::clear_payload(t.ui.ctx());
                     self.preview(t, drag.origins);
                     self.gesture = Gesture::Cancelled;
                 }
@@ -451,7 +479,7 @@ impl CanvasState {
     }
 
     /// Nœuds visés par une action : la sélection, sinon l'élément courant s'il est bien visible.
-    fn target_nodes(&self) -> Vec<NodeId> {
+    pub(crate) fn target_nodes(&self) -> Vec<NodeId> {
         match self.current {
             Some(Item::Node(id)) if self.selection_is_empty() && self.by_key => vec![id],
             _ => self.selection.nodes.iter().copied().collect(),
@@ -666,14 +694,19 @@ impl CanvasState {
         let mut origins = vec![(held, t.scene.rects[i].min)];
         let others = self.selection.nodes.iter().filter(|id| **id != held);
         origins.extend(others.filter_map(|id| Some((*id, t.scene.rect_of(*id)?.min))));
+        let nodes = origins.iter().map(|(id, _)| *id).collect();
+        DragAndDrop::set_payload(t.ui.ctx(), DraggedNodes(nodes));
         self.gesture = Gesture::Move(MoveNodes {
             from,
             origins,
             delta: Vec2::ZERO,
+            into: None,
         });
     }
 
     fn continue_drag(&mut self, t: &mut Turn<'_, '_>, at: Pos2) {
+        let camera = self.camera(t.input.graph);
+        let inside = t.view.contains(camera.to_screen(t.view, at));
         match &mut self.gesture {
             Gesture::Pan => self.pan(t),
             Gesture::Marquee { from, base } => {
@@ -691,8 +724,18 @@ impl CanvasState {
                 });
             }
             Gesture::Move(drag) => {
+                // egui reprend la charge sur Échap, avant que le graphe ne voie la touche.
+                if !DragAndDrop::has_payload_of_type::<DraggedNodes>(t.ui.ctx()) {
+                    let origins = std::mem::take(&mut drag.origins);
+                    self.preview(t, origins);
+                    self.gesture = Gesture::Cancelled;
+                    return;
+                }
                 let before = drag.delta;
                 drag.drag_to(at);
+                drag.into = inside
+                    .then(|| drop_target(t.scene, at, &drag.origins))
+                    .flatten();
                 if drag.delta != before {
                     let moves: Vec<_> = drag.positions().collect();
                     self.preview(t, moves);
@@ -708,7 +751,24 @@ impl CanvasState {
             return;
         }
         match std::mem::take(&mut self.gesture) {
+            Gesture::Move(drag)
+                if !DragAndDrop::has_payload_of_type::<DraggedNodes>(t.ui.ctx()) =>
+            {
+                // Déposés ailleurs : c'est la cible qui les déplace.
+                self.preview(t, drag.origins);
+            }
+            Gesture::Move(drag) if drag.into.is_some() => {
+                DragAndDrop::clear_payload(t.ui.ctx());
+                let nodes: Vec<_> = drag.origins.iter().map(|(id, _)| *id).collect();
+                if let Some(into) = drag.into {
+                    let command = move_into(t.input.project, &nodes, into);
+                    t.events.push(CanvasEvent::Execute(command));
+                }
+                t.scene.expire();
+                t.ui.ctx().request_repaint();
+            }
             Gesture::Move(drag) if drag.delta != Vec2::ZERO => {
+                DragAndDrop::clear_payload(t.ui.ctx());
                 let moves: Vec<_> = drag.positions().collect();
                 t.events.push(move_command(&moves));
                 t.scene.expire();
@@ -906,8 +966,61 @@ impl CanvasState {
                 let rect = pencil.hint(text, problem.is_some() && !at_origin);
                 crate::accessibility::announce(ui, "hint", rect, text);
             }
+            Gesture::Move(MoveNodes {
+                into: Some(into),
+                origins,
+                ..
+            }) => {
+                let node = NodeId::System(*into);
+                let (Some(rect), Some(i)) = (scene.rect_of(node), scene.rank(node)) else {
+                    return;
+                };
+                pencil.target(rect, true);
+                let lang = input.lang;
+                let name = &scene.content.nodes[i].name;
+                let held = origins.first().and_then(|(id, _)| scene.rank(*id));
+                let text = match (origins.len(), held) {
+                    (1, Some(held)) => {
+                        let node = &scene.content.nodes[held].name;
+                        lang.tr_with("canvas.drop_into_one", &[("node", node), ("name", name)])
+                    }
+                    (n, _) => {
+                        let n = n.to_string();
+                        lang.tr_with("canvas.drop_into_many", &[("n", &n), ("name", name)])
+                    }
+                };
+                let rect = pencil.hint(&text, false);
+                crate::accessibility::announce(ui, "hint", rect, &text);
+            }
+            Gesture::None => {
+                let count = self.cut_count(input.project);
+                if count > 0 {
+                    let key = match count {
+                        1 => "canvas.cut_hint_one",
+                        _ => "canvas.cut_hint_many",
+                    };
+                    let n = count.to_string();
+                    let text = crate::menu::with_command_key(input.lang.tr_with(key, &[("n", &n)]));
+                    let rect = pencil.hint(&text, false);
+                    crate::accessibility::announce(ui, "hint", rect, &text);
+                }
+            }
             _ => {}
         }
+    }
+}
+
+/// Système sous `at` qui peut recevoir les nœuds tenus. Le nœud le plus haut décide : une classe
+/// posée sur un système ne laisse pas déposer dans celui-ci.
+fn drop_target(scene: &Scene, at: Pos2, held: &[(NodeId, Pos2)]) -> Option<SystemId> {
+    let held = |id: NodeId| held.iter().any(|(h, _)| *h == id);
+    let top = (0..scene.rects.len())
+        .rev()
+        .filter(|i| scene.rects[*i].contains(at))
+        .find(|i| !held(scene.content.nodes[*i].id))?;
+    match scene.content.nodes[top].id {
+        NodeId::System(id) => Some(id),
+        NodeId::Class(_) => None,
     }
 }
 
@@ -954,6 +1067,7 @@ mod tests {
     fn the_held_node_lands_on_the_grid_and_the_others_follow() {
         let ids = [0, 1].map(|_| NodeId::System(SystemId::new()));
         let mut drag = MoveNodes {
+            into: None,
             from: pos2(50.0, 50.0),
             origins: vec![(ids[0], pos2(3.0, 0.0)), (ids[1], pos2(100.0, 5.0))],
             delta: Vec2::ZERO,

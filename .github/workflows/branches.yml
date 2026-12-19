@@ -11,6 +11,8 @@ on:
 
 permissions:
   contents: read
+  # Lire les étiquettes actuelles de la pull request.
+  pull-requests: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
@@ -35,24 +37,29 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-          NO_NOTE: ${{ contains(github.event.pull_request.labels.*.name, 'sans note de version') }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "$NO_NOTE" = true ] || [ "$AUTHOR" = 'dependabot[bot]' ]; then
+          # Les étiquettes du moment, pas celles de l'événement : une pull request créée avec son
+          # étiquette déclenche deux exécutions (ouverture, étiquette) qui s'annulent l'une l'autre,
+          # et celle qui reste peut être l'ouverture, encore sans étiquette.
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')
+          if grep -qxF 'sans note de version' <<<"$labels" || [ "$AUTHOR" = 'dependabot[bot]' ]; then
             echo "Pas de note de version demandée pour ce changement."
             exit 0
           fi
           changed=$(git diff --name-only "$BASE...$HEAD")
-          missing=()
-          for file in CHANGELOG.md CHANGELOG.fr.md; do
-            grep -qxF "$file" <<<"$changed" || missing+=("$file")
+          # Les journaux de l'application, ou ceux du lanceur : l'une des deux paires, entière.
+          for dir in "" crates/archibald-launcher/; do
+            if grep -qxF "${dir}CHANGELOG.md" <<<"$changed" && grep -qxF "${dir}CHANGELOG.fr.md" <<<"$changed"; then
+              echo "Journaux à jour : ${dir}CHANGELOG.md et ${dir}CHANGELOG.fr.md."
+              exit 0
+            fi
           done
-          if [ ${#missing[@]} -gt 0 ]; then
-            echo "::error::Note de version manquante dans : ${missing[*]}. Ajoutez une ligne sous [Unreleased] / [Non publié], ou posez l'étiquette « sans note de version » si les utilisateurs ne voient pas ce changement."
-            exit 1
-          fi
-          echo "Les deux journaux sont à jour."
+          echo "::error::Note de version manquante : ajoutez une ligne sous [Unreleased] / [Non publié] de CHANGELOG.md et CHANGELOG.fr.md (ceux de crates/archibald-launcher/ pour le lanceur), ou posez l'étiquette « sans note de version » si les utilisateurs ne voient pas ce changement."
+          exit 1
 
       - name: Format des journaux
         run: cargo xtask check
@@ -80,11 +87,28 @@ jobs:
               ;;
           esac
 
-      - name: Numéro et notes de la version
+      - name: Numéro et notes des versions
         run: |
           set -euo pipefail
-          # Le plus grand tag de version ; une préversion (-rc.1) passe avant sa version.
-          latest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n 1)
-          cargo xtask check --release --after "${latest:-none}"
-          echo "## Notes de la version" >> "$GITHUB_STEP_SUMMARY"
-          cargo xtask notes >> "$GITHUB_STEP_SUMMARY"
+          cargo xtask check
+          # L'application (tags v…), le lanceur (tags launcher-v…) ou les deux : chaque paquet dont
+          # le tag n'existe pas encore sera publié, et doit donc être prêt.
+          new=0
+          for package in app launcher; do
+            prefix=v
+            if [ "$package" = launcher ]; then prefix=launcher-v; fi
+            version=$(cargo xtask version "$package")
+            if git rev-parse -q --verify "refs/tags/$prefix$version" >/dev/null; then
+              echo "$package $version : déjà publiée."
+              continue
+            fi
+            # Le plus grand tag du paquet ; une préversion (-rc.1) passe avant sa version.
+            latest=$(git -c versionsort.suffix=- tag --list "$prefix[0-9]*" --sort=-v:refname | head -n 1)
+            cargo xtask check "$package" --release --after "${latest:-none}"
+            { echo "## Notes : $package $version"; echo; cargo xtask notes "$package"; } >> "$GITHUB_STEP_SUMMARY"
+            new=$((new + 1))
+          done
+          if [ "$new" -eq 0 ]; then
+            echo "::error::Aucune version nouvelle à publier : passer par \`cargo xtask bump\` (ou \`cargo xtask bump launcher\`)."
+            exit 1
+          fi
