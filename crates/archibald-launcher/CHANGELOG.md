@@ -7,6 +7,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-19
+
 ### Added
 
 - **First version of the launcher.** Download it once: it installs ArchiBald, then starts, for each
@@ -14,3 +16,6 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
   pinned by its team opens with the version the team chose.
 - **`archibald-launcher`** lists, installs and removes versions, chooses the default one and updates
   the launcher itself.
+
+[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.1.0...HEAD
+[0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/launcher-v0.1.0

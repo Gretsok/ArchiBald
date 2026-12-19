@@ -114,9 +114,11 @@ fn a_shared_project_is_offered_a_pin_once() {
         ..Options::default()
     };
     let mut app = App::shop(shared());
-    app.until_button("Figer sur 0.1");
+    let line = archibald_app::versions::current_pin().to_string();
+    let accept = format!("Figer sur {line}");
+    app.until_button(&accept);
     app.snapshot(&mut shots, "pin_fr_light");
-    app.click("Figer sur 0.1");
+    app.click(&accept);
     let location = archibald_store::Location::Sqlite(app.dir.path().join("Boutique.archibald"));
     app.until("pinned", |_| {
         archibald_store::Store::inspect(&location)
@@ -124,9 +126,9 @@ fn a_shared_project_is_offered_a_pin_once() {
             .pin
             .is_some()
     });
-    assert!(app.has("Projet figé sur ArchiBald 0.1"));
+    assert!(app.has(&format!("Projet figé sur ArchiBald {line}")));
     let info = archibald_store::Store::inspect(&location).unwrap();
-    assert_eq!(info.pin.unwrap().to_string(), "0.1");
+    assert_eq!(info.pin.unwrap().to_string(), line);
     assert!(info.pin_offered);
 }
 

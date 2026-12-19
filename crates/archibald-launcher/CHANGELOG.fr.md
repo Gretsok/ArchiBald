@@ -8,6 +8,8 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et les n
 
 ## [Non publié]
 
+## [0.1.0] - 2026-12-19
+
 ### Ajouts
 
 - **Première version du lanceur.** On le télécharge une fois : il installe ArchiBald, puis démarre,
@@ -15,3 +17,6 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et les n
   côte. Un projet figé par son équipe s'ouvre dans la version qu'elle a choisie.
 - **`archibald-launcher`** liste, installe et retire les versions, choisit celle par défaut et met
   le lanceur lui-même à jour.
+
+[Non publié]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.1.0...HEAD
+[0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/launcher-v0.1.0
