@@ -1833,7 +1833,26 @@ fn the_creator_is_maintainer_and_a_reader_is_not() {
         assert!(store.is_maintainer().unwrap());
         let (mut reader, _) = Store::open_read_only(&env.location).unwrap();
         assert!(!reader.is_maintainer().unwrap());
+        // Sans l'ouvrir : ce qu'il faut savoir avant de proposer une mise à jour.
+        assert!(Store::may_upgrade(&env.location).unwrap());
     });
+}
+
+/// Un fichier en lecture seule ne peut pas être mis à jour : ne pas le proposer.
+#[test]
+fn a_read_only_file_may_not_be_upgraded() {
+    let env = Env::sqlite();
+    create(&env, &sample().project);
+    let Location::Sqlite(path) = &env.location else {
+        unreachable!()
+    };
+    let mut permissions = std::fs::metadata(path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions.clone()).unwrap();
+    assert!(!Store::may_upgrade(&env.location).unwrap());
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(path, permissions).unwrap();
 }
 
 #[test]
@@ -1892,6 +1911,7 @@ fn postgres_members_write_data_but_not_settings() {
     let member = Location::Postgres(cfg);
     let (mut store, _) = Store::open(&member).unwrap();
     assert!(!store.is_maintainer().unwrap());
+    assert!(!Store::may_upgrade(&member).unwrap());
     let mut renamed = s.project.system(s.a).unwrap().clone();
     renamed.name = "par un membre".into();
     let cs = ChangeSet(vec![Change::updated(

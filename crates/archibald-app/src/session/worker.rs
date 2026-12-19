@@ -1,16 +1,17 @@
 //! Fil qui possède la base. L'interface lui parle par messages et ne l'attend jamais.
 
 use super::{
-    backend::{Backend, Connector, Failure, FailureKind, Reviewed},
+    backend::{self, Backend, Connector, Failure, FailureKind, Reviewed},
     rebase::rebase,
 };
 use archibald_core::{ChangeSet, Project};
 use archibald_store::{
-    Location, LoggedCommit, Pulse, Revision, Signature, Snapshot, Transaction, TransactionId,
+    Location, LoggedCommit, Pin, Pulse, Revision, Signature, Snapshot, Transaction, TransactionId,
     TransactionSnapshot, TransactionStatus,
 };
 use std::{
     collections::VecDeque,
+    path::PathBuf,
     sync::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
@@ -65,6 +66,8 @@ pub enum Request {
     History {
         before: Option<i64>,
     },
+    /// Réponse à la proposition de figer le projet (`None` : le laisser libre).
+    AnswerPin(Option<Pin>),
 }
 
 /// Résultat d'une fusion à écrire dans la version principale.
@@ -140,6 +143,9 @@ pub enum Reply {
     LoadFailed(Failure),
     /// La surveillance a échoué, ou de nouveau réussi (`None`).
     Connection(Option<Failure>),
+    /// Base d'équipe ouverte par son responsable, jamais figée : proposer de la figer sur cette
+    /// version de l'application.
+    OfferPin(Pin),
 }
 
 /// Ce qu'une demande refusée voulait.
@@ -149,6 +155,7 @@ pub enum Asked {
     Move,
     Review,
     History,
+    Pin,
 }
 
 /// Version obtenue après une écriture.
@@ -160,12 +167,20 @@ pub enum Stamp {
 pub enum Start {
     Open(Location),
     Create(Location, Box<Project>),
+    /// Un projet d'une version plus ancienne, lu tel quel.
+    ReadOnly(Location),
+    /// Un projet d'une version plus ancienne, mis à jour (après une copie, si un chemin est
+    /// donné) puis ouvert.
+    Upgrade(Location, Option<PathBuf>),
 }
 
 impl Start {
     pub fn location(&self) -> &Location {
         match self {
-            Self::Open(location) | Self::Create(location, _) => location,
+            Self::Open(location)
+            | Self::Create(location, _)
+            | Self::ReadOnly(location)
+            | Self::Upgrade(location, _) => location,
         }
     }
 }
@@ -191,16 +206,24 @@ pub fn spawn(
         let opened = match &start {
             Start::Open(location) => connector.open(location),
             Start::Create(location, project) => connector.create(location, project),
+            Start::ReadOnly(location) => connector.open_read_only(location),
+            Start::Upgrade(location, backup) => connector.upgrade(location, backup.as_deref()),
         };
         match opened {
-            Ok((backend, snapshot)) => {
+            Ok((mut backend, snapshot)) => {
                 let known = snapshot.revision;
+                // Un échec de lecture ici ne doit rien empêcher : la question attendra.
+                let offer = !matches!(start, Start::ReadOnly(_))
+                    && backend::offers_pin(backend.as_mut()).unwrap_or(false);
                 out.send(Reply::Opened(Box::new(Loaded {
                     copy: snapshot.project.clone(),
                     project: snapshot.project,
                     main: known,
                     transaction: None,
                 })));
+                if offer {
+                    out.send(Reply::OfferPin(crate::versions::current_pin()));
+                }
                 let mut worker = Worker::new(backend, connector, location, known, timing, out);
                 worker.author = author;
                 worker.run(&request_rx);
@@ -584,6 +607,7 @@ impl Worker {
         let asked = match &request {
             Request::Review(_) => Asked::Review,
             Request::History { .. } => Asked::History,
+            Request::AnswerPin(_) => Asked::Pin,
             _ => Asked::Move,
         };
         let result = if self.queue.is_empty() {
@@ -651,6 +675,7 @@ impl Worker {
                 };
                 self.out.send(Reply::History(Box::new(page)));
             }
+            Request::AnswerPin(pin) => self.read(|b| b.answer_pin(pin))?,
             // Traitées par `run`.
             Request::Commit { .. } | Request::Load | Request::Retry | Request::DiscardAndLoad => {}
         }

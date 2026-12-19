@@ -8,9 +8,14 @@ use std::path::{Path, PathBuf};
 /// Variable où `archibald-mcp` lit le mot de passe d'une base distante.
 pub const PASSWORD_VARIABLE: &str = "ARCHIBALD_PGPASSWORD";
 
-/// Le serveur est livré à côté de l'application.
+/// Le serveur est livré à côté de l'application. Démarrée par le lanceur, on confie plutôt à l'IA
+/// celui du lanceur : il choisit pour chaque projet la version qui sait l'ouvrir, et reste valable
+/// quand cette version-ci est retirée.
 pub fn server_path() -> Option<PathBuf> {
     let name = format!("archibald-mcp{}", std::env::consts::EXE_SUFFIX);
+    if let Some(dir) = crate::versions::launcher_dir() {
+        return Some(dir.join(name));
+    }
     Some(std::env::current_exe().ok()?.with_file_name(name))
 }
 

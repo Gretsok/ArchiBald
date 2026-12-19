@@ -65,7 +65,7 @@ pub fn run(layout: &Layout, lang: Lang, args: Vec<OsString>) -> ExitCode {
 }
 
 fn list(layout: &Layout, lang: Lang) -> Result<(), String> {
-    let installed = layout.installed().map_err(|e| e.to_string())?;
+    let installed = layout.installed().map_err(|e| e.describe(lang))?;
     if installed.is_empty() {
         println!("{}", lang.tr("launcher.installed_none"));
     }
@@ -105,7 +105,7 @@ fn available(lang: Lang) -> Result<(), String> {
 }
 
 fn check_failed(lang: Lang, e: &archibald_versions::Error) -> String {
-    lang.tr_with("launcher.check_failed", &[("reason", &e.to_string())])
+    lang.tr_with("launcher.check_failed", &[("reason", &e.describe(lang))])
 }
 
 fn install(layout: &Layout, lang: Lang, spec: &str) -> Result<(), String> {
@@ -120,7 +120,7 @@ fn install(layout: &Layout, lang: Lang, spec: &str) -> Result<(), String> {
     let manifest = client.install(layout, release, platform).map_err(|e| {
         lang.tr_with(
             "launcher.install_failed",
-            &[("version", &version), ("reason", &e.to_string())],
+            &[("version", &version), ("reason", &e.describe(lang))],
         )
     })?;
     println!(
@@ -162,7 +162,7 @@ fn install_file(layout: &Layout, lang: Lang, path: &Path) -> Result<(), String> 
         .and_then(|text| expected_sha256(&text, name))
     {
         Some(expected) if !verify_sha256(&bytes, &expected) => {
-            return Err(archibald_versions::Error::Checksum.to_string());
+            return Err(archibald_versions::Error::Checksum.describe(lang));
         }
         Some(_) => {}
         None => eprintln!("{}", lang.tr("launcher.unverified")),
@@ -170,7 +170,7 @@ fn install_file(layout: &Layout, lang: Lang, path: &Path) -> Result<(), String> 
     let manifest = layout.install_archive(&bytes, kind, None).map_err(|e| {
         lang.tr_with(
             "launcher.install_file_failed",
-            &[("path", &shown), ("reason", &e.to_string())],
+            &[("path", &shown), ("reason", &e.describe(lang))],
         )
     })?;
     println!(
@@ -186,11 +186,13 @@ fn install_file(layout: &Layout, lang: Lang, path: &Path) -> Result<(), String> 
 fn uninstall(layout: &Layout, lang: Lang, text: &str) -> Result<(), String> {
     let version = Version::parse(text)
         .map_err(|_| lang.tr_with("launcher.invalid_version", &[("version", text)]))?;
-    layout.uninstall(&version).map_err(|e| e.to_string())?;
+    layout.uninstall(&version).map_err(|e| e.describe(lang))?;
     let mut settings = layout.settings();
     if settings.default.as_ref() == Some(&version) {
         settings.default = None;
-        layout.save_settings(&settings).map_err(|e| e.to_string())?;
+        layout
+            .save_settings(&settings)
+            .map_err(|e| e.describe(lang))?;
     }
     println!(
         "{}",
@@ -206,13 +208,15 @@ fn set_default(layout: &Layout, lang: Lang, text: &str) -> Result<(), String> {
     } else {
         let version = Version::parse(text)
             .map_err(|_| lang.tr_with("launcher.invalid_version", &[("version", text)]))?;
-        let installed = layout.installed().map_err(|e| e.to_string())?;
+        let installed = layout.installed().map_err(|e| e.describe(lang))?;
         if !installed.iter().any(|i| i.version == version) {
             return Err(lang.tr_with("launcher.missing_exact", &[("version", text)]));
         }
         settings.default = Some(version);
     }
-    layout.save_settings(&settings).map_err(|e| e.to_string())?;
+    layout
+        .save_settings(&settings)
+        .map_err(|e| e.describe(lang))?;
     let message = match &settings.default {
         Some(v) => lang.tr_with("launcher.default_set", &[("version", &v.to_string())]),
         None => lang.tr("launcher.default_cleared").to_owned(),
@@ -222,7 +226,7 @@ fn set_default(layout: &Layout, lang: Lang, text: &str) -> Result<(), String> {
 }
 
 fn self_update(lang: Lang) -> Result<(), String> {
-    match update::self_update().map_err(|e| e.to_string())? {
+    match update::self_update().map_err(|e| e.describe(lang))? {
         Some(version) => println!(
             "{}",
             lang.tr_with("launcher.updated", &[("version", &version.to_string())])

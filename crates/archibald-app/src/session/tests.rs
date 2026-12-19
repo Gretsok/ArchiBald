@@ -18,6 +18,15 @@ struct Shared {
     down: Option<Failure>,
     commits: usize,
     opened: usize,
+    /// Panne de chaque relevé (`pulse`) tant qu'elle est présente.
+    pulse_down: Option<Failure>,
+    /// Ouvertures en lecture seule, et mises à jour demandées (avec la copie éventuelle).
+    read_only_opened: usize,
+    upgraded: Vec<Option<std::path::PathBuf>>,
+    /// Une base d'équipe, ses paramètres, et les droits de qui l'ouvre.
+    shared: bool,
+    info: archibald_store::ProjectInfo,
+    maintainer: bool,
 }
 
 #[derive(Clone)]
@@ -32,6 +41,16 @@ impl FakeDb {
             down: None,
             commits: 0,
             opened: 0,
+            pulse_down: None,
+            read_only_opened: 0,
+            upgraded: Vec::new(),
+            shared: false,
+            info: archibald_store::ProjectInfo {
+                format: archibald_store::FORMAT,
+                pin: None,
+                pin_offered: false,
+            },
+            maintainer: true,
         })))
     }
 
@@ -60,13 +79,16 @@ impl FakeDb {
     }
 
     fn session(&self) -> Session {
+        self.session_from(Start::Open(Location::Sqlite("x".into())))
+    }
+
+    fn session_from(&self, start: Start) -> Session {
         let timing = Timing {
             poll: Duration::from_millis(15),
             busy_retry: Duration::from_millis(5),
             busy_patience: Duration::from_millis(200),
             failure_retry: Duration::from_secs(60),
         };
-        let start = Start::Open(Location::Sqlite("x".into()));
         let mut opening = Opening::start(
             start,
             Arc::new(self.clone()),
@@ -94,9 +116,37 @@ impl Connector for FakeDb {
     fn create(&self, location: &Location, _: &Project) -> Result<Opened, Failure> {
         self.open(location)
     }
+    fn open_read_only(&self, location: &Location) -> Result<Opened, Failure> {
+        self.with(|s| s.read_only_opened += 1);
+        self.open(location)
+    }
+    fn upgrade(
+        &self,
+        location: &Location,
+        backup: Option<&std::path::Path>,
+    ) -> Result<Opened, Failure> {
+        self.with(|s| s.upgraded.push(backup.map(std::path::Path::to_path_buf)));
+        self.open(location)
+    }
 }
 
 impl Backend for FakeDb {
+    fn is_shared(&self) -> bool {
+        self.with(|s| s.shared)
+    }
+    fn info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
+        Ok(self.with(|s| s.info.clone()))
+    }
+    fn is_maintainer(&mut self) -> Result<bool, Failure> {
+        Ok(self.with(|s| s.maintainer))
+    }
+    fn answer_pin(&mut self, pin: Option<archibald_store::Pin>) -> Result<(), Failure> {
+        self.with(|s| {
+            s.info.pin = pin;
+            s.info.pin_offered = true;
+        });
+        Ok(())
+    }
     fn load(&mut self) -> Result<Snapshot, Failure> {
         Ok(self.with(|s| Snapshot {
             project: s.project.clone(),
@@ -104,10 +154,13 @@ impl Backend for FakeDb {
         }))
     }
     fn pulse(&mut self) -> Result<Pulse, Failure> {
-        Ok(self.with(|s| Pulse {
-            revision: FakeDb::revision(s),
-            transactions: 0,
-        }))
+        self.with(|s| match &s.pulse_down {
+            Some(failure) => Err(failure.clone()),
+            None => Ok(Pulse {
+                revision: FakeDb::revision(s),
+                transactions: 0,
+            }),
+        })
     }
     fn transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
         Ok(Vec::new())
@@ -198,6 +251,142 @@ fn until(session: &mut Session, may_reload: bool, mut done: impl FnMut(&Session)
         std::thread::sleep(Duration::from_millis(1));
     }
     panic!("timeout");
+}
+
+// --- Versions de l'application ---
+
+/// Une version plus récente a mis le projet à jour pendant qu'il était ouvert ici : il passe en
+/// lecture seule, sans rien perdre de ce qui était écrit, et ne plante pas.
+#[test]
+fn a_project_updated_by_a_newer_version_becomes_read_only() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    add(&mut session, "Paiement");
+    until(&mut session, true, |s| s.pending() == 0);
+    assert_eq!(session.read_only(), None);
+    db.with(|s| s.pulse_down = Some(failure(FailureKind::NewerSchema)));
+    until(&mut session, true, |s| s.read_only().is_some());
+    assert_eq!(session.read_only(), Some(ReadOnly::Newer { lost: 0 }));
+    assert_eq!(session.status(), SyncStatus::Saved);
+    // Plus rien n'est envoyé à la base.
+    add(&mut session, "Refusé");
+    session.undo();
+    assert_eq!(session.pending(), 0);
+    assert_eq!(db.names(), ["Paiement"]);
+    assert_eq!(names(session.project()), ["Paiement"]);
+}
+
+/// Ce qui n'était pas encore écrit quand la version plus récente est passée ne le sera jamais :
+/// on le dit, au lieu de réessayer sans fin.
+#[test]
+fn unwritten_changes_are_counted_as_lost_when_a_newer_version_took_over() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    db.with(|s| s.down = Some(failure(FailureKind::NewerSchema)));
+    add(&mut session, "Perdu");
+    until(&mut session, true, |s| s.read_only().is_some());
+    assert_eq!(session.read_only(), Some(ReadOnly::Newer { lost: 1 }));
+    assert_eq!(session.pending(), 0);
+    assert_eq!(session.status(), SyncStatus::Saved);
+}
+
+#[test]
+fn a_project_opened_read_only_is_never_written() {
+    let db = FakeDb::new();
+    let mut session = db.session_from(Start::ReadOnly(Location::Sqlite("x".into())));
+    assert_eq!(session.read_only(), Some(ReadOnly::Outdated));
+    add(&mut session, "Refusé");
+    assert_eq!(session.pending(), 0);
+    assert!(names(session.project()).is_empty());
+    db.with(|s| {
+        assert_eq!(s.read_only_opened, 1);
+        assert_eq!(s.commits, 0);
+    });
+}
+
+#[test]
+fn an_upgrade_keeps_the_copy_asked_for_then_opens_for_writing() {
+    let db = FakeDb::new();
+    let copy = std::path::PathBuf::from("avant.archibald");
+    let mut session = db.session_from(Start::Upgrade(
+        Location::Sqlite("x".into()),
+        Some(copy.clone()),
+    ));
+    assert_eq!(session.read_only(), None);
+    db.with(|s| assert_eq!(s.upgraded, [Some(copy)]));
+    add(&mut session, "Paiement");
+    until(&mut session, true, |s| s.pending() == 0);
+    assert_eq!(db.names(), ["Paiement"]);
+}
+
+fn offered(session: &mut Session) -> bool {
+    // Assez longtemps pour que le fil ait parlé s'il devait le faire.
+    for _ in 0..50 {
+        session.poll(true);
+        if session
+            .take_events()
+            .iter()
+            .any(|e| matches!(e, Event::OfferPin(_)))
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+/// À la première ouverture d'une base d'équipe par son responsable, on propose de la figer sur
+/// cette version ; la réponse, quelle qu'elle soit, est gardée pour ne plus la poser.
+#[test]
+fn a_shared_project_is_offered_a_pin_once_by_its_maintainer() {
+    let db = FakeDb::new();
+    db.with(|s| s.shared = true);
+    let mut session = db.session();
+    assert!(offered(&mut session));
+    let pin: archibald_store::Pin = "0.1".parse().unwrap();
+    session.answer_pin(Some(pin));
+    until(&mut session, true, |_| db.with(|s| s.info.pin_offered));
+    db.with(|s| assert_eq!(s.info.pin, Some(pin)));
+    drop(session);
+
+    let mut again = db.session();
+    assert!(!offered(&mut again));
+}
+
+#[test]
+fn no_pin_is_offered_to_a_member_a_local_file_or_a_pinned_project() {
+    let member = FakeDb::new();
+    member.with(|s| {
+        s.shared = true;
+        s.maintainer = false;
+    });
+    assert!(!offered(&mut member.session()));
+
+    let local = FakeDb::new();
+    assert!(!offered(&mut local.session()));
+
+    let pinned = FakeDb::new();
+    pinned.with(|s| {
+        s.shared = true;
+        s.info.pin = Some("0.1".parse().unwrap());
+    });
+    assert!(!offered(&mut pinned.session()));
+
+    let reading = FakeDb::new();
+    reading.with(|s| s.shared = true);
+    let mut session = reading.session_from(Start::ReadOnly(Location::Sqlite("x".into())));
+    assert!(!offered(&mut session));
+}
+
+#[test]
+fn declining_the_pin_is_remembered_too() {
+    let db = FakeDb::new();
+    db.with(|s| s.shared = true);
+    let mut session = db.session();
+    assert!(offered(&mut session));
+    session.answer_pin(None);
+    until(&mut session, true, |_| db.with(|s| s.info.pin_offered));
+    db.with(|s| assert_eq!(s.info.pin, None));
 }
 
 #[test]
@@ -673,4 +862,59 @@ fn an_export_written_before_a_change_is_not_shown() {
         ..spec
     };
     assert_eq!(session.exported(english), None, "another language");
+}
+
+// --- Versions de l'application, sur une vraie base ---
+
+impl Disk {
+    fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join("p.archibald")
+    }
+
+    /// Ce que ferait une autre version : changer le numéro du format.
+    fn set_format(&self, format: i64) {
+        let conn = rusqlite::Connection::open(self.path()).unwrap();
+        if format < archibald_store::FORMAT {
+            conn.execute_batch("DROP TABLE archibald_meta").unwrap();
+        }
+        conn.execute("UPDATE schema_version SET version = ?1", [format])
+            .unwrap();
+    }
+}
+
+#[test]
+fn an_old_project_is_refused_then_read_or_upgraded_with_a_copy() {
+    let disk = Disk::new();
+    disk.set_format(3);
+    let location = disk.location();
+    let refused = Stores.open(&location).err().unwrap();
+    assert_eq!(refused.kind, FailureKind::OutdatedSchema);
+
+    let (_, snapshot) = Stores.open_read_only(&location).unwrap();
+    assert_eq!(snapshot.project.name(), "Boutique");
+    assert_eq!(Store::inspect(&location).unwrap().format, 3);
+
+    // Une copie impossible (le fichier existe) arrête tout.
+    let taken = disk.dir.path().join("pris.archibald");
+    std::fs::write(&taken, "").unwrap();
+    let failed = Stores.upgrade(&location, Some(&taken)).err().unwrap();
+    assert_eq!(failed.kind, FailureKind::BackupFailed);
+    assert_eq!(Store::inspect(&location).unwrap().format, 3);
+
+    let copy = disk.dir.path().join("avant.archibald");
+    Stores.upgrade(&location, Some(&copy)).unwrap();
+    assert_eq!(
+        Store::inspect(&location).unwrap().format,
+        archibald_store::FORMAT
+    );
+    assert_eq!(Store::inspect(&Location::Sqlite(copy)).unwrap().format, 3);
+}
+
+#[test]
+fn a_real_project_upgraded_elsewhere_turns_read_only() {
+    let disk = Disk::new();
+    let mut session = disk.session();
+    disk.set_format(archibald_store::FORMAT + 1);
+    until(&mut session, true, |s| s.read_only().is_some());
+    assert_eq!(session.read_only(), Some(ReadOnly::Newer { lost: 0 }));
 }

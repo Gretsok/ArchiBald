@@ -41,3 +41,15 @@ Usage: archibald-launcher <command>
 
 Under the names archibald, archibald-cli and archibald-mcp, the launcher starts the version that
 fits the project. +0.3.2 as first argument, or ARCHIBALD_VERSION, asks for a precise version."""
+
+[versions]
+io = "file system error: {reason}"
+network = "GitHub cannot be reached ({reason}). Check the connection, then try again."
+answer = "unexpected answer from GitHub: {reason}"
+checksum = "the download does not match its published SHA-256 checksum: it was not installed."
+no_archive = "version {version} has no archive for this system."
+archive = "invalid archive: {reason}"
+manifest = "invalid version manifest: {reason}"
+already_installed = "version {version} is already installed."
+unexpected_version = "the archive holds version {found}, not {expected}."
+no_home = "this system gives no folder for ArchiBald's data."

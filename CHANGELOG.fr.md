@@ -8,6 +8,22 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ### Ajouts
 
+- **Un projet n'est mis à jour que si vous le décidez.** Ouvrir un projet enregistré par une
+  version plus ancienne demande d'abord : le mettre à jour, en gardant si vous voulez une copie à
+  l'ancien format, ou seulement le lire. Un projet ainsi lu peut être mis à jour plus tard depuis
+  le bandeau en haut de la fenêtre.
+- **Lecture seule quand une version plus récente prend la main.** Si un membre de l'équipe met à
+  jour un projet partagé avec une version plus récente d'ArchiBald, votre fenêtre passe en lecture
+  seule au lieu d'échouer à enregistrer, et indique combien de modifications n'ont pas pu être
+  gardées.
+- **Proposition de figer un projet partagé.** La première fois que son responsable ouvre un projet
+  PostgreSQL, l'application propose de le figer sur la version utilisée, pour que toute l'équipe y
+  reste.
+- **Les nouvelles versions, annoncées discrètement.** Démarré par le lanceur, ArchiBald cherche une
+  nouvelle version une fois par jour et la propose en bas de l'accueil ; elle s'installe en fond.
+  « Réglages > Versions d'ArchiBald… » liste les versions installées et publiées, les installe ou
+  les retire, choisit celle par défaut et coupe la recherche quotidienne. « Connecter une IA »
+  confie désormais à l'IA le serveur du lanceur, qui choisit la bonne version pour chaque projet.
 - **Figer un projet sur une version d'ArchiBald.** `archibald-cli pin mon-projet.archibald 0.3`
   garde toute l'équipe sur la même version : les versions plus récentes ne sont plus proposées à
   qui l'ouvre, les correctifs le restent. Seul le responsable du projet peut changer ce réglage.
@@ -40,9 +56,8 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
   « Métadonnées héritées » (avec le système d'où vient chacune), « Métadonnées propres » et
   « Métadonnées transmises au contenu », qui remplace « Champs définis ici » et précise que chaque
   système contenu devra les renseigner.
-- **Les projets enregistrés par cette version ne s'ouvrent plus dans la 0.1.0.** Ils sont mis à
-  jour automatiquement à leur première ouverture ; gardez-en une copie si vous pourriez revenir à
-  la 0.1.0.
+- **Les projets mis à jour par cette version ne s'ouvrent plus dans la 0.1.0.** La mise à jour
+  n'est faite que si vous l'acceptez, et peut garder une copie que la 0.1.0 ouvre toujours.
 
 ## [0.1.0] - 2026-12-18
 

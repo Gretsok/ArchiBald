@@ -222,6 +222,11 @@ impl Store {
             })
     }
 
+    /// Une base d'équipe (PostgreSQL), plutôt qu'un fichier à soi.
+    pub fn is_shared(&self) -> bool {
+        self.conn.dialect() != Dialect::Sqlite
+    }
+
     /// Format et paramètres du projet ouvert.
     pub fn info(&mut self) -> std::result::Result<ProjectInfo, StoreError> {
         self.read(|conn| conn.transaction(TxMode::Read, read_info))
@@ -249,6 +254,25 @@ impl Store {
         if self.conn.dialect() == Dialect::Sqlite {
             return Ok(true);
         }
+        self.owns_tables()
+    }
+
+    /// Ce projet, quel que soit son format, peut-il être mis à jour par qui l'ouvre ? À demander
+    /// avant de proposer la mise à jour. SQLite : si le fichier n'est pas en lecture seule.
+    pub fn may_upgrade(location: &Location) -> std::result::Result<bool, StoreError> {
+        match location {
+            Location::Sqlite(path) => {
+                let metadata = std::fs::metadata(path).map_err(|_| StoreError::NotAProject)?;
+                Ok(!metadata.permissions().readonly())
+            }
+            Location::Postgres(cfg) => {
+                let mut store = Self::over(Conn::connect_postgres(cfg, true)?);
+                store.owns_tables()
+            }
+        }
+    }
+
+    fn owns_tables(&mut self) -> std::result::Result<bool, StoreError> {
         self.read(|c| {
             // `pg_has_role` rend un booléen : converti en entier, seul type numérique lu ici.
             let rows = c.query(

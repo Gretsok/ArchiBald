@@ -23,9 +23,7 @@ use std::process::{Command, ExitCode};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Demande une version précise, comme `+0.3.2` en premier argument.
 pub const VERSION_VARIABLE: &str = "ARCHIBALD_VERSION";
-/// Donné à la version démarrée : le dossier du lanceur, où elle trouve `archibald-mcp` à confier à
-/// une IA et `archibald` pour rouvrir un projet dans une autre version.
-pub const LAUNCHER_VARIABLE: &str = "ARCHIBALD_LAUNCHER";
+pub use archibald_versions::LAUNCHER_VARIABLE;
 /// Mot de passe d'une base PostgreSQL, comme pour la CLI et le serveur MCP.
 const PASSWORD_VARIABLE: &str = "ARCHIBALD_PGPASSWORD";
 /// Code de sortie quand la version voulue n'est pas installée (CLI et serveur MCP).
@@ -204,11 +202,10 @@ impl Launcher {
         let release = match client.releases() {
             Ok(releases) => pick_release(&releases, need).cloned(),
             Err(e) => {
-                self.message(
-                    &self
-                        .lang
-                        .tr_with("launcher.check_failed", &[("reason", &e.to_string())]),
-                );
+                self.message(&self.lang.tr_with(
+                    "launcher.check_failed",
+                    &[("reason", &e.describe(self.lang))],
+                ));
                 return false;
             }
         };
@@ -231,7 +228,7 @@ impl Launcher {
             Err(e) => {
                 self.message(&self.lang.tr_with(
                     "launcher.install_failed",
-                    &[("version", &version), ("reason", &e.to_string())],
+                    &[("version", &version), ("reason", &e.describe(self.lang))],
                 ));
                 false
             }
@@ -282,7 +279,7 @@ impl Launcher {
                     return ExitCode::from(EXIT_MISSING);
                 }
                 Err(e) => {
-                    self.message(&e.to_string());
+                    self.message(&e.describe(self.lang));
                     return ExitCode::FAILURE;
                 }
             }
@@ -315,7 +312,7 @@ impl Launcher {
                 return ExitCode::FAILURE;
             }
             Ok(_) => {}
-            Err(e) => return failed(e.to_string()),
+            Err(e) => return failed(e.describe(self.lang)),
         }
         let mut command = Command::new(&path);
         command.args(&args);

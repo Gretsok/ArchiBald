@@ -256,11 +256,13 @@ dependencies = [
  "archibald-export",
  "archibald-i18n",
  "archibald-store",
+ "archibald-versions",
  "directories",
  "eframe",
  "egui",
  "egui_kittest",
  "rfd",
+ "rusqlite",
  "serde",
  "serde_json",
  "sys-locale",
@@ -376,6 +378,7 @@ dependencies = [
 name = "archibald-versions"
 version = "0.1.0"
 dependencies = [
+ "archibald-i18n",
  "directories",
  "flate2",
  "semver",

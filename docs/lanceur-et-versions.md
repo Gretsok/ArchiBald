@@ -106,12 +106,15 @@ lanceur avec ce projet.
 
 - Le lanceur vérifie au plus une fois par jour, dans un fil de fond de l'application, la liste des
   versions publiées (API GitHub). Réglage pour le couper.
-- Au démarrage, seul le **dernier correctif** de chaque mineure installée est proposé, avec un
-  bandeau discret.
-- Une nouvelle **mineure** est proposée seulement si le projet ouvert n'est pas figé.
-- **Réglages → Versions** : toutes les versions publiées, installées ou non ; installer,
-  désinstaller, choisir la version par défaut. Pour chacune, ce qu'elle ouvre encore parmi les
-  projets récents.
+- La plus récente des propositions (le **dernier correctif** d'une mineure installée, ou une
+  nouvelle **mineure** de la même majeure) est annoncée en pied d'accueil, avec « Installer » et
+  « Plus tard ». Jamais de majeure ni de préversion : elles se choisissent dans la fenêtre des
+  versions. L'annonce est faite hors de tout projet ; un projet figé reste ouvert par le lanceur
+  dans la version de son équipe, quelle que soit la version installée.
+- **Réglages → Versions d'ArchiBald** : versions installées (retirer, choisir celle par défaut),
+  versions publiées pas encore installées (installer, notes de version), recherche quotidienne.
+  La version qui tourne ne se retire pas ; retirer celle par défaut rend la main à la plus récente.
+  Plus tard : pour chacune, ce qu'elle ouvre encore parmi les projets récents.
 - Installer : télécharger l'archive de la plateforme, la vérifier par `SHA256SUMS`, l'extraire dans
   un dossier temporaire, puis la renommer en `versions/<X.Y.Z>/`. Une installation interrompue ne
   laisse jamais de version à moitié installée.

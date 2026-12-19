@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+archibald-i18n.workspace = true
 directories.workspace = true
 flate2.workspace = true
 semver.workspace = true
