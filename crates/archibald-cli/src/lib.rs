@@ -254,6 +254,7 @@ fn store_message(lang: Lang, e: &StoreError, location: &Location) -> Failure {
         StoreError::NotAProject => lang.tr_with("export.cli_not_a_project", &[("path", &path)]),
         StoreError::AlreadyExists => lang.tr_with("export.cli_new_exists", &[("path", &path)]),
         StoreError::NewerSchema { .. } => lang.tr("export.cli_newer_schema").to_owned(),
+        StoreError::OutdatedSchema { .. } => lang.tr("export.cli_outdated_schema").to_owned(),
         other => source::redact(&other.to_string(), location),
     }
 }
@@ -351,9 +352,11 @@ pub(crate) fn open(common: &Common, env: &Env, access: Access) -> Result<Opened,
             snapshot,
             lang,
         }),
-        Err(e @ (StoreError::NotAProject | StoreError::NewerSchema { .. })) => {
-            Err(store_message(lang, &e, &location))
-        }
+        Err(
+            e @ (StoreError::NotAProject
+            | StoreError::NewerSchema { .. }
+            | StoreError::OutdatedSchema { .. }),
+        ) => Err(store_message(lang, &e, &location)),
         Err(e) => Err(lang.tr_with(
             "export.cli_open_failed",
             &[("reason", &store_message(lang, &e, &location))],

@@ -68,7 +68,7 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 
 ## 5 · Lanceur et versions (conception : `docs/lanceur-et-versions.md`)
 - [x] Conception décidée avec l'utilisateur (19 décembre)
-- [ ] **1** `store` : table `archibald_meta` figée, `FORMAT`, verrou de migration, format relu à la synchronisation, droits du responsable
+- [~] **1** `store` : table `archibald_meta` figée, `FORMAT`, mise à jour sur demande et sauvegarde, format relu à la synchronisation et à l'écriture, droits du responsable (`member_grants`) ; en attendant l'étape 4, l'application met encore à jour sans demander ; tests PostgreSQL à faire passer en CI
 - [ ] **2** `archibald-versions` : numéros, choix de version, liste GitHub, téléchargement vérifié, installation atomique
 - [ ] **3** `archibald-launcher` : `archibald`, `archibald-cli`, `archibald-mcp` ; `exec` ou enfant ; premier démarrage ; mise à jour de lui-même par ses propres versions
 - [ ] **4** `app` : Réglages → Versions, bandeaux, fenêtre de migration, proposition de figer, relance, « Connecter une IA » par le lanceur

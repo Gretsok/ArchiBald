@@ -29,13 +29,12 @@ Elles valent pour l'application ; le lanceur a les siennes (voir « Deux famille
 
 ## Format des données
 
-Chaque version de l'application déclare `FORMAT`, l'entier le plus élevé qu'elle sait lire et
-écrire. On l'augmente à chaque migration de schéma **et** à chaque changement de sens sans migration.
-La base enregistre le format qu'elle exige ; une version dont `FORMAT` est plus petit ne l'ouvre
-pas en écriture et dit laquelle l'ouvrira.
-
-Le numéro de schéma (`schema_version`) reste un détail interne du store ; le format est le contrat
-entre versions.
+Le format est le numéro de schéma (`schema_version`, `archibald_store::FORMAT`) : la table existe
+depuis la première version et toutes la savent lire. On ajoute une migration à chaque changement de
+schéma **et** à chaque changement de sens sans changement de schéma ; elle ne fait alors que monter
+le numéro. Un projet d'un format plus ancien s'ouvre en lecture seule, ou en écriture après mise à
+jour acceptée ; d'un format plus récent, il ne s'ouvre pas, mais ses paramètres se lisent
+(`Store::inspect`) pour dire quelle version l'ouvrira.
 
 ## La table des paramètres du projet
 
@@ -45,11 +44,10 @@ CREATE TABLE archibald_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 **Ce format ne changera jamais** : toutes les versions, passées et futures, et le lanceur, la lisent
 avant toute migration, en lecture seule. On ajoute des clés, on n'en retire ni n'en renomme aucune.
-Un test fige la requête de lecture.
+La lecture contrôle que la table est exactement celle-ci (une table déguisée est refusée).
 
 | Clé | Valeur | Rôle |
 |---|---|---|
-| `format` | entier | Format exigé par les données |
 | `pin` | `0.3`, `1.2`… ou absent | Version figée : majeure et mineure ; les correctifs restent libres |
 | `pin_offered` | `1` ou absent | Proposition de figer déjà faite (base non SQLite) |
 
@@ -70,7 +68,7 @@ droits d'administrateur). La version est choisie dans cet ordre :
 
 1. `+0.3.2` en premier argument, ou la variable `ARCHIBALD_VERSION` ;
 2. le projet passé en argument : sa clé `pin` (dernier correctif installé de cette mineure), sinon
-   la plus ancienne version installée dont `FORMAT` couvre `format` ;
+   la plus ancienne version installée dont le format est au moins celui du projet ;
 3. la version par défaut de l'utilisateur (la plus récente installée, sauf choix contraire).
 
 Si la version voulue manque, le lanceur le dit (boîte de dialogue pour l'application, message
@@ -112,10 +110,11 @@ Toujours demandé (choix de l'utilisateur) :
 - **Garder une copie** : SQLite, copie du fichier ; PostgreSQL, export du projet entier vers un
   fichier SQLite choisi par l'utilisateur (le store connaît les deux moteurs).
 - PostgreSQL : le message ajoute que tous les membres de l'équipe devront passer à cette version.
-- La migration tient un verrou (`pg_advisory_xact_lock`) : deux postes ne migrent jamais ensemble.
-- Un poste resté ouvert sur l'ancienne version relit `format` à chaque synchronisation ; s'il a
-  augmenté, il passe en lecture seule avec un bandeau « Ce projet a été mis à jour pour la 0.5 » et
-  un bouton qui le rouvre par le lanceur. Il ne plante jamais.
+- La migration tient le verrou de `sync_state` : deux postes ne migrent jamais ensemble, et le
+  second n'a plus rien à faire.
+- Un poste resté ouvert sur l'ancienne version relit le format à chaque synchronisation et avant
+  chaque écriture ; s'il a augmenté, il passe en lecture seule avec un bandeau « Ce projet a été
+  mis à jour pour la 0.5 » et un bouton qui le rouvre par le lanceur. Il ne plante jamais.
 
 ## Qui a le droit
 

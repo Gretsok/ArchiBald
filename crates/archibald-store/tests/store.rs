@@ -3,7 +3,7 @@
 
 use archibald_core::*;
 use archibald_store::{
-    Location, PostgresConfig, Revision, Signature, Store, StoreError, TransactionId,
+    FORMAT, Location, Pin, PostgresConfig, Revision, Signature, Store, StoreError, TransactionId,
     TransactionStatus,
 };
 use std::fs;
@@ -1695,4 +1695,214 @@ fn postgres_errors_say_what_the_server_refused() {
     };
     // « db error » seul ne dit pas quoi corriger : le motif donné par le serveur doit suivre.
     assert!(error.to_string().contains("password"), "{error}");
+}
+
+// --- Versions : paramètres du projet, format, migrations, droits ---
+
+fn pin(text: &str) -> Pin {
+    text.parse().unwrap()
+}
+
+#[test]
+fn a_new_project_is_at_the_current_format_and_not_pinned() {
+    each_backend(|env| {
+        create(env, &sample().project);
+        let info = Store::inspect(&env.location).unwrap();
+        assert_eq!(info.format, FORMAT);
+        assert_eq!(info.pin, None);
+        assert!(!info.pin_offered);
+    });
+}
+
+#[test]
+fn pin_is_stored_in_the_project() {
+    each_backend(|env| {
+        let mut store = create(env, &sample().project);
+        store.set_pin(Some(pin("0.3"))).unwrap();
+        store.mark_pin_offered().unwrap();
+        let info = Store::inspect(&env.location).unwrap();
+        assert_eq!(info.pin, Some(pin("0.3")));
+        assert!(info.pin_offered);
+        // Un autre poste le voit aussi par sa propre connexion.
+        let (mut other, _) = Store::open(&env.location).unwrap();
+        assert_eq!(other.info().unwrap().pin, Some(pin("0.3")));
+        store.set_pin(None).unwrap();
+        let info = Store::inspect(&env.location).unwrap();
+        assert_eq!(info.pin, None);
+        assert!(info.pin_offered, "la proposition reste faite");
+        let (mut reader, _) = Store::open_read_only(&env.location).unwrap();
+        assert!(matches!(
+            reader.set_pin(Some(pin("1.0"))),
+            Err(StoreError::ReadOnly)
+        ));
+        assert!(matches!(
+            reader.mark_pin_offered(),
+            Err(StoreError::ReadOnly)
+        ));
+    });
+}
+
+#[test]
+fn pins_are_major_and_minor_only() {
+    assert_eq!(pin("0.3"), Pin { major: 0, minor: 3 });
+    assert_eq!(pin("12.40").to_string(), "12.40");
+    for bad in ["", "1", "1.2.3", "a.b", "1.", ".2", "-1.2", "1.2 ", "01.2"] {
+        assert!(bad.parse::<Pin>().is_err(), "{bad:?}");
+    }
+}
+
+/// Une version plus ancienne doit pouvoir lire les paramètres d'un projet qu'elle ne sait plus
+/// ouvrir : c'est ce qui lui permet de dire quelle version l'ouvrira.
+#[test]
+fn inspect_reads_projects_from_newer_versions() {
+    each_backend(|env| {
+        let mut store = create(env, &sample().project);
+        store.set_pin(Some(pin("7.2"))).unwrap();
+        drop(store);
+        env.raw(
+            "UPDATE schema_version SET version = 99; \
+             CREATE TABLE future_things (id TEXT NOT NULL PRIMARY KEY); \
+             INSERT INTO archibald_meta (key, value) VALUES ('future_key', 'x');",
+        );
+        assert!(matches!(
+            Store::open(&env.location),
+            Err(StoreError::NewerSchema { found: 99 })
+        ));
+        let info = Store::inspect(&env.location).unwrap();
+        assert_eq!(info.format, 99);
+        assert_eq!(info.pin, Some(pin("7.2")));
+    });
+}
+
+#[test]
+fn inspect_refuses_a_disguised_settings_table() {
+    let env = Env::sqlite();
+    create(&env, &sample().project);
+    env.raw(
+        "DROP TABLE archibald_meta; \
+         CREATE TABLE archibald_meta (key TEXT, value TEXT, extra TEXT);",
+    );
+    assert!(matches!(
+        Store::inspect(&env.location),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[test]
+fn inspect_of_nothing_is_not_a_project() {
+    let env = Env::sqlite();
+    assert!(matches!(
+        Store::inspect(&env.location),
+        Err(StoreError::NotAProject)
+    ));
+    fs::write(sqlite_path(&env), b"pas une base").unwrap();
+    assert!(matches!(
+        Store::inspect(&env.location),
+        Err(StoreError::NotAProject)
+    ));
+}
+
+/// Un poste resté ouvert pendant qu'un autre met le projet à jour ne doit plus rien écrire.
+#[test]
+fn an_open_store_notices_that_another_version_upgraded_the_project() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        env.raw("UPDATE schema_version SET version = 99");
+        assert!(matches!(
+            store.pulse(),
+            Err(StoreError::NewerSchema { found: 99 })
+        ));
+        let mut renamed = s.project.system(s.a).unwrap().clone();
+        renamed.name = "autre".into();
+        let cs = ChangeSet(vec![Change::updated(
+            s.project.system(s.a).unwrap().clone(),
+            renamed,
+        )]);
+        assert!(matches!(
+            store.commit(&cs),
+            Err(StoreError::NewerSchema { found: 99 })
+        ));
+    });
+}
+
+#[test]
+fn the_creator_is_maintainer_and_a_reader_is_not() {
+    each_backend(|env| {
+        let mut store = create(env, &sample().project);
+        assert!(store.is_maintainer().unwrap());
+        let (mut reader, _) = Store::open_read_only(&env.location).unwrap();
+        assert!(!reader.is_maintainer().unwrap());
+    });
+}
+
+#[test]
+fn backup_is_a_sqlite_copy_that_opens_on_its_own() {
+    each_backend(|env| {
+        let s = sample();
+        let mut store = create(env, &s.project);
+        let mut renamed = s.project.system(s.a).unwrap().clone();
+        renamed.name = "renommé".into();
+        let cs = ChangeSet(vec![Change::updated(
+            s.project.system(s.a).unwrap().clone(),
+            renamed,
+        )]);
+        store.commit(&cs).unwrap();
+        store.set_pin(Some(pin("0.4"))).unwrap();
+        let expected = store.load().unwrap().project;
+        let history = store.history(None, 100).unwrap().len();
+        drop(store);
+
+        let copy = env.dir.path().join("copie.archibald");
+        Store::backup(&env.location, &copy).unwrap();
+        let backup = Location::Sqlite(copy.clone());
+        let (mut opened, snapshot) = Store::open_read_only(&backup).unwrap();
+        assert_eq!(snapshot.project, expected);
+        assert_eq!(opened.history(None, 100).unwrap().len(), history);
+        assert_eq!(Store::inspect(&backup).unwrap().pin, Some(pin("0.4")));
+        // Jamais par-dessus un fichier existant.
+        assert!(matches!(
+            Store::backup(&env.location, &copy),
+            Err(StoreError::AlreadyExists)
+        ));
+    });
+}
+
+/// Sur PostgreSQL, un membre de l'équipe a les droits de `member_grants` : il écrit dans le
+/// projet, mais ne peut ni le figer ni le mettre à jour.
+#[test]
+fn postgres_members_write_data_but_not_settings() {
+    let Some(env) = Env::postgres() else {
+        eprintln!("ARCHIBALD_TEST_POSTGRES absent : test ignoré");
+        return;
+    };
+    let s = sample();
+    create(&env, &s.project);
+    let Some(pg) = &env.pg else { unreachable!() };
+    let role = format!("membre_{}", &pg.name[pg.name.len() - 8..]);
+    env.raw(&format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'membre'; {}",
+        archibald_store::member_grants(&role)
+    ));
+    let Location::Postgres(mut cfg) = env.location.clone() else {
+        unreachable!()
+    };
+    cfg.user = role.clone();
+    cfg.password = "membre".into();
+    let member = Location::Postgres(cfg);
+    let (mut store, _) = Store::open(&member).unwrap();
+    assert!(!store.is_maintainer().unwrap());
+    let mut renamed = s.project.system(s.a).unwrap().clone();
+    renamed.name = "par un membre".into();
+    let cs = ChangeSet(vec![Change::updated(
+        s.project.system(s.a).unwrap().clone(),
+        renamed,
+    )]);
+    store.commit(&cs).unwrap();
+    assert!(store.set_pin(Some(pin("0.1"))).is_err());
+    drop(store);
+    // Le rôle vit au niveau du serveur, pas dans la base temporaire : le retirer, après ses droits.
+    env.raw(&format!("DROP OWNED BY {role}"));
+    let mut c = pg.admin.connect(postgres::NoTls).unwrap();
+    c.batch_execute(&format!("DROP ROLE {role}")).unwrap();
 }

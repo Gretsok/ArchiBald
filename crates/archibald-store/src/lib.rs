@@ -8,10 +8,18 @@
 //! n'exige pas d'être à jour ; les autres écritures refusent une version périmée.
 
 mod log;
+mod meta;
 mod rebase;
 mod repo;
 mod schema;
 mod sql;
+
+pub use meta::{InvalidPin, Pin, ProjectInfo, member_grants};
+
+/// Format des données que cette version lit et écrit. Un projet d'un format plus ancien s'ouvre
+/// en lecture seule, ou en écriture après [`Store::upgrade`] ; d'un format plus récent, il ne
+/// s'ouvre pas, mais [`Store::inspect`] le lit quand même.
+pub const FORMAT: i64 = schema::CURRENT_VERSION;
 
 pub use log::{
     CommitId, LoggedCommit, Pulse, Signature, Transaction, TransactionId, TransactionSnapshot,
@@ -185,6 +193,12 @@ pub enum StoreError {
     NotAProject,
     #[error("this project was created by a newer version of ArchiBald (schema {found})")]
     NewerSchema { found: i64 },
+    /// Le projet est d'un format plus ancien : il faut le mettre à jour ([`Store::upgrade`]) avant
+    /// d'y écrire, ce que l'utilisateur doit accepter.
+    #[error(
+        "this project was created by an older version of ArchiBald and must be updated (schema {found})"
+    )]
+    OutdatedSchema { found: i64 },
     /// Une écriture visait une entité supprimée entre-temps par un autre poste (ou dont le parent
     /// l'a été), ou violait une règle d'unicité : rien n'a été écrit, il faut recharger.
     #[error("conflict with a concurrent change: {0}")]
@@ -366,22 +380,61 @@ impl Store {
         })
     }
 
-    /// Ouvre un projet existant, en migrant son schéma si besoin. Ne crée jamais de fichier.
+    /// Ouvre un projet existant pour y écrire. Ne crée jamais de fichier et ne migre jamais : un
+    /// projet d'un format plus ancien est refusé ([`StoreError::OutdatedSchema`]).
     pub fn open(location: &Location) -> Result<(Self, Snapshot), StoreError> {
         let (mut conn, version) = Self::connect(location, false)?;
+        if version < schema::CURRENT_VERSION {
+            return Err(StoreError::OutdatedSchema { found: version });
+        }
         // Après le contrôle : un fichier étranger ne doit pas être modifié.
         if conn.dialect() == Dialect::Sqlite {
             conn.tune_sqlite()?;
         }
-        if version < schema::CURRENT_VERSION {
-            conn.transaction(TxMode::Write, |c| {
-                repo::lock_revision(c)?;
-                schema::migrate(c)
-            })?;
-        }
         let mut store = Self::over(conn);
         let snapshot = store.load()?;
         Ok((store, snapshot))
+    }
+
+    /// Met le projet au format de cette version ; ne fait rien s'il y est déjà. Après, les versions
+    /// plus anciennes ne peuvent plus l'ouvrir : à ne faire qu'avec l'accord de l'utilisateur, et
+    /// après lui avoir proposé [`Store::backup`].
+    ///
+    /// Deux postes qui mettent à jour en même temps passent l'un après l'autre (verrou de
+    /// `sync_state`) ; le second n'a plus rien à faire. PostgreSQL : il faut être propriétaire des
+    /// tables ([`Store::is_maintainer`]), sinon le serveur refuse.
+    pub fn upgrade(location: &Location) -> Result<(), StoreError> {
+        let (mut conn, version) = Self::connect(location, false)?;
+        if version >= schema::CURRENT_VERSION {
+            return Ok(());
+        }
+        if conn.dialect() == Dialect::Sqlite {
+            conn.tune_sqlite()?;
+        }
+        conn.transaction(TxMode::Write, |c| {
+            repo::lock_revision(c)?;
+            // Relu sous le verrou : un autre poste a pu finir la mise à jour pendant l'attente.
+            schema::migrate(c)
+        })
+    }
+
+    /// Copie le projet, à son format actuel, dans un nouveau fichier SQLite `dest` : la sauvegarde
+    /// à garder avant une mise à jour. Le projet n'est pas modifié. `dest` ne doit pas exister.
+    pub fn backup(location: &Location, dest: &Path) -> Result<(), StoreError> {
+        if dest.exists() {
+            return Err(StoreError::AlreadyExists);
+        }
+        let (mut source, version) = Self::connect(location, true)?;
+        match source.dialect() {
+            Dialect::Sqlite => {
+                let target = dest.to_str().ok_or_else(|| {
+                    StoreError::InvalidLocation("backup path is not valid UTF-8".into())
+                })?;
+                source.execute("VACUUM INTO ?", &[target.into()])?;
+                Ok(())
+            }
+            Dialect::Postgres => backup_postgres(&mut source, version, dest),
+        }
     }
 
     /// Ouvre un projet existant pour le lire seulement : ni migration, ni changement de mode du
@@ -462,8 +515,12 @@ impl Store {
     }
 
     /// Lecture légère, appelée régulièrement pour savoir si la version locale est périmée.
+    /// [`StoreError::NewerSchema`] si une version plus récente a mis le projet à jour entre-temps.
     pub fn revision(&mut self) -> Result<Revision, StoreError> {
-        self.read(repo::read_revision)
+        self.read(|c| {
+            schema::check_version(c)?;
+            repo::read_revision(c)
+        })
     }
 
     /// Comme [`Store::commit`], mais refuse (`StoreError::Stale`) sans rien écrire si la révision
@@ -504,6 +561,9 @@ impl Store {
         self.conn
             .transaction(TxMode::Write, |c| {
                 let current = repo::lock_revision(c)?;
+                // Une version plus récente a pu mettre le projet à jour depuis l'ouverture : ce
+                // qu'on écrirait n'aurait plus le sens qu'elle lui donne.
+                schema::check_version(c)?;
                 f(c, current)
             })
             .map_err(into_conflict)
@@ -545,6 +605,58 @@ impl Store {
         self.main = Some(main);
         Ok(commit)
     }
+}
+
+/// Recrée dans `dest` le schéma de `version`, puis y copie chaque table, d'un seul instantané.
+fn backup_postgres(source: &mut Conn, version: i64, dest: &Path) -> Result<(), StoreError> {
+    let mut options = std::fs::OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(|_| StoreError::AlreadyExists)?;
+    let attempt = (|| -> Result<(), StoreError> {
+        let mut target = Conn::open_sqlite(dest, FileAccess::Create)?;
+        // Clés étrangères laissées inactives pendant la copie : l'ordre des tables n'importe pas,
+        // et la source les respecte déjà.
+        source.transaction(TxMode::Read, |src| {
+            target.transaction(TxMode::Write, |dst| {
+                let count = usize::try_from(version).unwrap_or(0);
+                for script in &schema::MIGRATIONS[..count] {
+                    dst.batch(script)?;
+                }
+                let tables = dst.query(
+                    "SELECT name FROM sqlite_master                      WHERE type = 'table' AND name <> 'schema_version' ORDER BY name",
+                    &[],
+                )?;
+                for table in tables {
+                    copy_table(src, dst, &table.text(0)?)?;
+                }
+                Ok(())
+            })
+        })?;
+        target.tune_sqlite()
+    })();
+    if attempt.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    attempt
+}
+
+fn copy_table(src: &mut Conn, dst: &mut Conn, table: &str) -> Result<(), StoreError> {
+    // Noms tirés de notre propre schéma, jamais de la source.
+    let columns = dst
+        .query(&format!("PRAGMA table_info({table})"), &[])?
+        .iter()
+        .map(|r| r.text(1))
+        .collect::<Result<Vec<_>, _>>()?;
+    let list = columns.join(", ");
+    let marks = vec!["?"; columns.len()].join(", ");
+    let insert = format!("INSERT INTO {table} ({list}) VALUES ({marks})");
+    for row in src.query(&format!("SELECT {list} FROM {table}"), &[])? {
+        dst.execute(&insert, row.values())?;
+    }
+    Ok(())
 }
 
 fn into_conflict(e: StoreError) -> StoreError {
@@ -628,7 +740,7 @@ mod tests {
 
     /// Base réellement créée en V1 (sans historique), puis ouverte par le code courant.
     #[test]
-    fn v1_database_is_migrated_to_v2() {
+    fn v1_database_is_upgraded_on_request() {
         use archibald_core::{Change, Position, System};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("v1.archibald");
@@ -657,9 +769,27 @@ mod tests {
         assert!(matches!(unknown, Err(StoreError::TransactionNotFound)));
         assert!(std::fs::read(&path).unwrap() == bytes);
 
+        // En écriture, jamais sans mise à jour acceptée.
+        assert!(matches!(
+            Store::open(&location),
+            Err(StoreError::OutdatedSchema { found: 1 })
+        ));
+        assert!(std::fs::read(&path).unwrap() == bytes);
+        let info = Store::inspect(&location).unwrap();
+        assert_eq!((info.format, info.pin, info.pin_offered), (1, None, false));
+        // La sauvegarde garde l'ancien format, et la mise à jour ne touche pas à la sauvegarde.
+        let backup = dir.path().join("v1-copie.archibald");
+        Store::backup(&location, &backup).unwrap();
+        Store::upgrade(&location).unwrap();
+        Store::upgrade(&location).unwrap();
+        let backup = Location::Sqlite(backup);
+        assert_eq!(Store::inspect(&backup).unwrap().format, 1);
+        assert_eq!(Store::open_read_only(&backup).unwrap().1.project, project);
+
         let (mut store, snapshot) = Store::open(&location).unwrap();
         assert_eq!(snapshot.project, project);
         assert_eq!(snapshot.revision.number, 0);
+        assert_eq!(store.info().unwrap().format, crate::FORMAT);
         let pulse = store.pulse().unwrap();
         assert_eq!(pulse.transactions, 0);
         assert!(store.history(None, 10).unwrap().is_empty());
@@ -724,6 +854,7 @@ mod tests {
         let (_, snapshot) = Store::open_read_only(&location).unwrap();
         assert_eq!(snapshot.project, expected);
         assert!(std::fs::read(&path).unwrap() == bytes);
+        Store::upgrade(&location).unwrap();
         let (_, snapshot) = Store::open(&location).unwrap();
         assert_eq!(snapshot.project, expected);
     }

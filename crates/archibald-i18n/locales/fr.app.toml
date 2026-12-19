@@ -395,6 +395,7 @@ already_exists = "Un projet existe déjà à cet endroit. Ouvrez-le, ou choisiss
 not_a_project = "Il n'y a pas de projet ArchiBald à cet endroit."
 missing = "Le fichier du projet a été déplacé ou supprimé. Remettez-le à sa place, puis réessayez."
 newer_schema = "Ce projet vient d'une version plus récente. Mettez ArchiBald à jour pour l'ouvrir."
+outdated_schema = "Ce projet vient d'une version plus ancienne : il doit être mis à jour avant d'être modifié."
 corrupt = "Ce projet est endommagé. Restaurez une copie de sauvegarde."
 conflict = "Le projet a changé ailleurs et vos changements ne s'y appliquent plus. Revenez à la version enregistrée."
 transaction_closed = "Cette transaction a été appliquée ou abandonnée ailleurs."

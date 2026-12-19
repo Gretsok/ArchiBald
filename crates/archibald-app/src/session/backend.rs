@@ -15,6 +15,8 @@ pub enum FailureKind {
     /// Le fichier du projet ouvert n'est plus là.
     Missing,
     NewerSchema,
+    /// Le projet vient d'une version plus ancienne et doit être mis à jour.
+    OutdatedSchema,
     Corrupt,
     /// L'élément a été modifié ou supprimé ailleurs : réessayer ne suffira pas.
     Conflict,
@@ -50,6 +52,7 @@ impl Failure {
             FailureKind::NotAProject => "failure.not_a_project",
             FailureKind::Missing => "failure.missing",
             FailureKind::NewerSchema => "failure.newer_schema",
+            FailureKind::OutdatedSchema => "failure.outdated_schema",
             FailureKind::Corrupt => "failure.corrupt",
             FailureKind::Conflict | FailureKind::Stale => "failure.conflict",
             FailureKind::TransactionClosed => "failure.transaction_closed",
@@ -66,6 +69,7 @@ impl From<StoreError> for Failure {
             StoreError::AlreadyExists => FailureKind::AlreadyExists,
             StoreError::NotAProject => FailureKind::NotAProject,
             StoreError::NewerSchema { .. } => FailureKind::NewerSchema,
+            StoreError::OutdatedSchema { .. } => FailureKind::OutdatedSchema,
             StoreError::Conflict(_) => FailureKind::Conflict,
             StoreError::Stale { .. } | StoreError::TransactionStale { .. } => FailureKind::Stale,
             StoreError::TransactionClosed | StoreError::TransactionNotFound => {
@@ -213,6 +217,9 @@ impl Connector for Stores {
     }
 
     fn open(&self, location: &Location) -> Result<Opened, Failure> {
+        // En attendant la fenêtre qui demande l'accord (tasks.md, section 5, étape 4), l'application
+        // met à jour le projet comme avant.
+        Store::upgrade(location)?;
         let (store, snapshot) = Store::open(location)?;
         Ok((Box::new(store), snapshot))
     }
