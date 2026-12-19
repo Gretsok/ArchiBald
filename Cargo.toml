@@ -16,9 +16,11 @@ archibald-i18n = { path = "crates/archibald-i18n" }
 archibald-store = { path = "crates/archibald-store" }
 archibald-export = { path = "crates/archibald-export" }
 archibald-canvas = { path = "crates/archibald-canvas" }
+archibald-versions = { path = "crates/archibald-versions" }
 
 clap = { version = "4.6", features = ["derive"] }
 directories = "6"
+flate2 = "1"
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu", "x11"] }
 egui = "0.38.1"
 # Partager un périphérique graphique entre les tests (voir tests/common/gpu.rs).
@@ -32,13 +34,18 @@ proptest = "1.12"
 rfd = "0.18"
 rmcp = { version = "3.15", default-features = false, features = ["server", "transport-io"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt"] }
 toml = "1"
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 uuid = { version = "1", features = ["v7", "serde"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

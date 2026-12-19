@@ -67,9 +67,14 @@ Les vrais binaires vivent dans `versions/<X.Y.Z>/` du dossier de données de l'u
 droits d'administrateur). La version est choisie dans cet ordre :
 
 1. `+0.3.2` en premier argument, ou la variable `ARCHIBALD_VERSION` ;
-2. le projet passé en argument : sa clé `pin` (dernier correctif installé de cette mineure), sinon
-   la plus ancienne version installée dont le format est au moins celui du projet ;
+2. le projet passé en argument : sa clé `pin` (dernier correctif installé de cette mineure) ;
+   sinon la version par défaut si son format est au moins celui du projet (elle proposera la mise
+   à jour s'il est plus ancien) ; sinon la plus récente qui sait l'ouvrir ;
 3. la version par défaut de l'utilisateur (la plus récente installée, sauf choix contraire).
+
+Une préversion n'est jamais choisie d'elle-même : seulement nommée, ou version par défaut. Chaque
+version installée a un manifeste `versions/<X.Y.Z>/version.toml` (`version`, `format`,
+`min_launcher`) ; `ARCHIBALD_HOME` remplace le dossier de données.
 
 Si la version voulue manque, le lanceur le dit (boîte de dialogue pour l'application, message
 d'erreur pour la CLI et le serveur MCP) et l'application propose de l'installer.
@@ -170,7 +175,7 @@ code du store, partage la CI et `xtask`. Mais il est **publié à part**, avec s
 | Étape | Crate | Contenu |
 |---|---|---|
 | 1 | `store` | `archibald_meta`, `FORMAT`, lecture figée, verrou de migration, relecture du format à la synchronisation, droits |
-| 2 | `archibald-versions` (nouvelle) | Numéros, choix de version, liste GitHub, téléchargement vérifié, installation atomique, dossiers |
+| 2 | `archibald-versions` (nouvelle) | Choix de version, propositions, liste GitHub, téléchargement vérifié, installation atomique, manifeste |
 | 3 | `archibald-launcher` (nouvelle) | Les trois noms, `exec` / enfant, erreurs, premier démarrage, mise à jour de lui-même |
 | 4 | `app` | Réglages → Versions, bandeaux, fenêtre de migration, proposition de figer, relance, « Connecter une IA » |
 | 5 | `cli` | `grants`, `pin`, `versions` |

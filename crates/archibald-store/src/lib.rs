@@ -433,7 +433,7 @@ impl Store {
                 source.execute("VACUUM INTO ?", &[target.into()])?;
                 Ok(())
             }
-            Dialect::Postgres => backup_postgres(&mut source, version, dest),
+            Dialect::Postgres => copy_to_sqlite(&mut source, version, dest),
         }
     }
 
@@ -608,7 +608,8 @@ impl Store {
 }
 
 /// Recrée dans `dest` le schéma de `version`, puis y copie chaque table, d'un seul instantané.
-fn backup_postgres(source: &mut Conn, version: i64, dest: &Path) -> Result<(), StoreError> {
+/// Sert pour PostgreSQL ; marche depuis n'importe quel moteur.
+fn copy_to_sqlite(source: &mut Conn, version: i64, dest: &Path) -> Result<(), StoreError> {
     let mut options = std::fs::OpenOptions::new();
     options
         .write(true)
@@ -617,8 +618,10 @@ fn backup_postgres(source: &mut Conn, version: i64, dest: &Path) -> Result<(), S
         .map_err(|_| StoreError::AlreadyExists)?;
     let attempt = (|| -> Result<(), StoreError> {
         let mut target = Conn::open_sqlite(dest, FileAccess::Create)?;
-        // Clés étrangères laissées inactives pendant la copie : l'ordre des tables n'importe pas,
-        // et la source les respecte déjà.
+        // Clés étrangères coupées pendant la copie (elles sont actives par défaut dans notre
+        // SQLite) : l'ordre des tables n'importe plus, et la source les respecte déjà. Hors de
+        // toute transaction, sans quoi SQLite ignore ce réglage.
+        target.batch("PRAGMA foreign_keys = OFF")?;
         source.transaction(TxMode::Read, |src| {
             target.transaction(TxMode::Write, |dst| {
                 let count = usize::try_from(version).unwrap_or(0);
@@ -857,6 +860,29 @@ mod tests {
         Store::upgrade(&location).unwrap();
         let (_, snapshot) = Store::open(&location).unwrap();
         assert_eq!(snapshot.project, expected);
+    }
+
+    /// La copie table par table (sauvegarde d'un projet PostgreSQL), essayée depuis SQLite : les
+    /// tables arrivent par ordre alphabétique, les classes avant les systèmes qu'elles citent.
+    #[test]
+    fn table_copy_ignores_the_order_of_tables() {
+        use archibald_core::{Change, Class, Position, System};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.archibald");
+        let mut project = Project::new("source");
+        let sys = System::new(Some(project.root()), "S", Position::default());
+        let class = Class::new(sys.id, "C", Position::default());
+        project.apply(&ChangeSet(vec![
+            Change::created(sys),
+            Change::created(class),
+        ]));
+        let location = Location::Sqlite(path);
+        Store::create(&location, &project).unwrap();
+        let (mut source, version) = Store::connect(&location, true).unwrap();
+        let copy = dir.path().join("copie.archibald");
+        copy_to_sqlite(&mut source, version, &copy).unwrap();
+        let (_, snapshot) = Store::open_read_only(&Location::Sqlite(copy)).unwrap();
+        assert_eq!(snapshot.project, project);
     }
 
     #[test]
