@@ -1,0 +1,37 @@
+# Le lanceur : choisit et démarre la bonne version d'ArchiBald.
+[launcher]
+title = "ArchiBald"
+missing_exact = "Il faut ArchiBald {version}, qui n'est pas installé."
+missing_line = "Ce projet est figé sur ArchiBald {line}, qui n'est pas installé."
+missing_format = "Ce projet a été enregistré par une version d'ArchiBald plus récente que toutes celles installées."
+missing_any = "Aucune version d'ArchiBald n'est encore installée."
+install_hint = "Pour l'installer : archibald-launcher install {version}"
+install_question = "Installer ArchiBald {version} maintenant ? Il sera téléchargé depuis GitHub et vérifié avant d'être installé."
+install_failed = "ArchiBald {version} n'a pas pu être installé : {reason}"
+installed_ok = "ArchiBald {version} est installé."
+check_failed = "Les versions publiées n'ont pas pu être lues : {reason}"
+no_release = "Aucune version publiée d'ArchiBald ne convient à ce système."
+invalid_version = "Version invalide : {version}"
+start_failed = "ArchiBald {version} n'a pas pu démarrer : {reason}"
+installed_none = "Aucune version d'ArchiBald n'est installée."
+installed_line = "{version} (format des données {format}){default}"
+default_marker = " — par défaut"
+prerelease_marker = " (préversion)"
+uninstalled = "ArchiBald {version} est retiré."
+default_set = "Version par défaut : {version}."
+default_cleared = "Version par défaut : la plus récente installée."
+updated = "Le lanceur est passé à la version {version}."
+up_to_date = "Le lanceur est à jour ({version})."
+usage = """
+Usage : archibald-launcher <commande>
+
+  list               versions installées
+  available          versions publiées
+  install <version>  installer une version : 0.3.2, 0.3 (dernier correctif) ou latest
+  uninstall <version>
+  default <version>  version démarrée par défaut (none : la plus récente installée)
+  self-update        mettre le lanceur à jour
+  version            version du lanceur
+
+Sous les noms archibald, archibald-cli et archibald-mcp, le lanceur démarre la version qui convient
+au projet. +0.3.2 en premier argument, ou ARCHIBALD_VERSION, demande une version précise."""

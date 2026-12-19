@@ -8,16 +8,18 @@ mod choose;
 mod github;
 mod install;
 mod release;
+mod settings;
 
 pub use choose::{
     Choice, Installed, Line, Need, Offer, OfferKind, Project, Request, choose, offers,
 };
 pub use github::{Client, REPOSITORY};
-pub use install::{HOME_VARIABLE, Layout, MANIFEST, Manifest, verify_sha256};
+pub use install::{HOME_VARIABLE, Layout, MANIFEST, Manifest, extract_archive, verify_sha256};
 pub use release::{
     ArchiveKind, Asset, CHECKSUMS, Family, Platform, Release, expected_sha256, parse_releases,
 };
 pub use semver::Version;
+pub use settings::Settings;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

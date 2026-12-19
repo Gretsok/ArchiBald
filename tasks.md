@@ -70,7 +70,7 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] Conception décidée avec l'utilisateur (19 décembre)
 - [x] **1** `store` : table `archibald_meta` figée, `FORMAT`, mise à jour sur demande et sauvegarde, format relu à la synchronisation et à l'écriture, droits du responsable (`member_grants`) ; en attendant l'étape 4, l'application met encore à jour sans demander
 - [x] **2** `archibald-versions` : choix de version, propositions (correctifs, mineures hors projet figé), liste GitHub des deux familles, téléchargement vérifié par `SHA256SUMS` (essayé sur la vraie 0.1.0), installation atomique, manifeste `version.toml`
-- [ ] **3** `archibald-launcher` : `archibald`, `archibald-cli`, `archibald-mcp` ; `exec` ou enfant ; premier démarrage ; mise à jour de lui-même par ses propres versions
+- [~] **3** `archibald-launcher` (version 0.1.0) : `archibald`, `archibald-cli`, `archibald-mcp` ; `exec` ou enfant ; gestion des versions ; premier démarrage ; mise à jour de lui-même. Essayé pour de vrai : CLI et serveur MCP (stdio) au travers du lanceur, projet figé refusé, `+X.Y.Z`. Reste à voir : la boîte de dialogue de l'application, l'installation et la mise à jour du lanceur depuis une vraie version publiée (étape 6)
 - [ ] **4** `app` : Réglages → Versions, bandeaux, fenêtre de migration, proposition de figer, relance, « Connecter une IA » par le lanceur
 - [ ] **5** `cli` : `grants`, `pin`, `versions`
 - [ ] **6** `xtask` et publication : correctif sans changement de format, deux familles (`v…` et `launcher-v…`, « Latest » au lanceur), README

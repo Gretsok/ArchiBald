@@ -143,10 +143,7 @@ impl Layout {
         expected: Option<&Version>,
     ) -> Result<Manifest, Error> {
         fs::create_dir(staging)?;
-        match kind {
-            ArchiveKind::Zip => extract_zip(archive, staging)?,
-            ArchiveKind::TarGz => extract_tar_gz(archive, staging)?,
-        }
+        extract_archive(archive, kind, staging)?;
         let content = staging.join(ARCHIVE_ROOT);
         let text = fs::read_to_string(content.join(MANIFEST))
             .map_err(|_| Error::Archive(format!("no {ARCHIVE_ROOT}/{MANIFEST}")))?;
@@ -238,6 +235,15 @@ fn set_mode(path: &Path, mode: Option<u32>) -> Result<(), Error> {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: Option<u32>) -> Result<(), Error> {
     Ok(())
+}
+
+/// Extrait une archive publiée dans `dest` (dossier existant), en refusant tout ce qui en
+/// sortirait : chemins qui remontent, liens, contenu démesuré.
+pub fn extract_archive(archive: &[u8], kind: ArchiveKind, dest: &Path) -> Result<(), Error> {
+    match kind {
+        ArchiveKind::Zip => extract_zip(archive, dest),
+        ArchiveKind::TarGz => extract_tar_gz(archive, dest),
+    }
 }
 
 fn extract_zip(archive: &[u8], dest: &Path) -> Result<(), Error> {

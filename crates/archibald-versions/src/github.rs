@@ -8,7 +8,7 @@ use crate::release::{
 };
 use std::time::Duration;
 use ureq::Agent;
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 /// Dépôt où sont publiées les deux familles.
 pub const REPOSITORY: &str = "Gretsok/ArchiBald";
@@ -34,13 +34,14 @@ impl Default for Client {
 
 impl Client {
     pub fn new() -> Self {
-        // Le TLS du système, comme pour PostgreSQL : pas de seconde pile cryptographique.
+        // Le TLS et les certificats du système, comme pour PostgreSQL : pas de seconde pile
+        // cryptographique ni de liste de certificats embarquée.
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
+            .build();
         let agent: Agent = Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .build(),
-            )
+            .tls_config(tls)
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(600)))
             // Aucune information sur l'utilisateur : juste le nom du programme.

@@ -63,8 +63,14 @@ Un petit exécutable sans fenêtre, sous trois noms, à la façon de `rustup` :
 | `archibald-cli` | la CLI |
 | `archibald-mcp` | le serveur MCP |
 
-Les vrais binaires vivent dans `versions/<X.Y.Z>/` du dossier de données de l'utilisateur (sans
-droits d'administrateur). La version est choisie dans cet ordre :
+Il est compilé en deux exécutables identiques à un détail près : `archibald-launcher` (console),
+copié sous les noms `archibald-cli` et `archibald-mcp`, et `archibald-launcher-gui` (sans console
+sous Windows), copié sous le nom `archibald`. `archibald-launcher` gère aussi les versions : `list`,
+`available`, `install 0.3.2 | 0.3 | latest`, `uninstall`, `default`, `self-update`.
+
+Les vrais binaires (`archibald`, `archibald-cli`, `archibald-mcp`) vivent dans `versions/<X.Y.Z>/`
+du dossier de données de l'utilisateur (sans droits d'administrateur) ; la version par défaut est
+dans `launcher.toml`, à côté. La version est choisie dans cet ordre :
 
 1. `+0.3.2` en premier argument, ou la variable `ARCHIBALD_VERSION` ;
 2. le projet passé en argument : sa clé `pin` (dernier correctif installé de cette mineure) ;
@@ -76,8 +82,12 @@ Une préversion n'est jamais choisie d'elle-même : seulement nommée, ou versio
 version installée a un manifeste `versions/<X.Y.Z>/version.toml` (`version`, `format`,
 `min_launcher`) ; `ARCHIBALD_HOME` remplace le dossier de données.
 
-Si la version voulue manque, le lanceur le dit (boîte de dialogue pour l'application, message
-d'erreur pour la CLI et le serveur MCP) et l'application propose de l'installer.
+Si la version voulue manque : pour l'application, le lanceur propose de l'installer (boîte de
+dialogue), puis la démarre ; pour la CLI et le serveur MCP, il écrit ce qui manque et la commande
+qui l'installe, et sort avec le code 3. Le projet est le premier argument qui en est un (fichier ou
+adresse PostgreSQL, mot de passe dans `ARCHIBALD_PGPASSWORD`) ; s'il est illisible, le lanceur fait
+comme sans projet et laisse la version démarrée le dire. La version démarrée reçoit le dossier du
+lanceur dans `ARCHIBALD_LAUNCHER`.
 
 Sous Unix, le lanceur remplace son processus (`exec`) ; sous Windows, il démarre l'enfant avec les
 mêmes flux d'entrée et de sortie et rend son code de sortie : le serveur MCP parle par stdio et ne

@@ -1,0 +1,145 @@
+use super::*;
+use crate::manage::parse_spec;
+use crate::update::{clean_leftovers_in, replace_files};
+use archibald_core::Project as Model;
+use archibald_store::Pin;
+use std::fs;
+
+fn v(s: &str) -> Version {
+    Version::parse(s).unwrap()
+}
+
+fn os(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+#[test]
+fn the_name_says_what_to_start() {
+    assert_eq!(Tool::from_exe("archibald"), Tool::App);
+    assert_eq!(Tool::from_exe("ArchiBald"), Tool::App);
+    assert_eq!(Tool::from_exe("archibald-cli"), Tool::Cli);
+    assert_eq!(Tool::from_exe("ARCHIBALD-MCP"), Tool::Mcp);
+    assert_eq!(Tool::from_exe("archibald-launcher"), Tool::Manage);
+    assert_eq!(Tool::from_exe("archibald-launcher-gui"), Tool::Manage);
+    assert_eq!(Tool::Manage.binary(), None);
+    let cli = Tool::Cli.binary().unwrap();
+    assert!(cli.starts_with("archibald-cli"));
+}
+
+#[test]
+fn a_leading_plus_names_the_version() {
+    let (version, rest) = split_explicit(os(&["+0.3.2", "p.archibald"]), None).unwrap();
+    assert_eq!(version, Some(v("0.3.2")));
+    assert_eq!(rest, os(&["p.archibald"]));
+    // La variable n'est lue qu'en l'absence de `+…`.
+    let (version, rest) = split_explicit(os(&["p.archibald"]), Some("0.5.0".into())).unwrap();
+    assert_eq!(version, Some(v("0.5.0")));
+    assert_eq!(rest, os(&["p.archibald"]));
+    let (version, _) = split_explicit(os(&["+1.0.0"]), Some("0.5.0".into())).unwrap();
+    assert_eq!(version, Some(v("1.0.0")));
+    assert_eq!(
+        split_explicit(os(&[]), Some(String::new())).unwrap().0,
+        None
+    );
+    assert_eq!(
+        split_explicit(os(&["+0.3"]), None),
+        Err(InvalidVersion("0.3".into()))
+    );
+    assert!(split_explicit(os(&[]), Some("abc".into())).is_err());
+}
+
+#[test]
+fn finds_the_project_among_the_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.archibald");
+    let location = Location::Sqlite(path.clone());
+    let (mut store, _) = Store::create(&location, &Model::new("p")).unwrap();
+    store.set_pin(Some(Pin { major: 0, minor: 3 })).unwrap();
+    drop(store);
+    // Un fichier existant qui n'est pas un projet, avant le projet : ignoré.
+    let other = dir.path().join("sortie.md");
+    fs::write(&other, "x").unwrap();
+    let args = vec![
+        OsString::from("export"),
+        other.into_os_string(),
+        path.into_os_string(),
+    ];
+    let project = project_of(&args, None).unwrap();
+    assert_eq!(project.format, archibald_store::FORMAT);
+    assert_eq!(project.pin, Some(Line { major: 0, minor: 3 }));
+    assert_eq!(project_of(&os(&["--help", "absent.archibald"]), None), None);
+    // Base injoignable : comme sans projet, sans attendre.
+    assert_eq!(project_of(&os(&["postgres://u@[::1]:1/d"]), None), None);
+}
+
+fn release(family: Family, version: &str) -> Release {
+    Release {
+        family,
+        version: v(version),
+        prerelease: !v(version).pre.is_empty(),
+        notes: String::new(),
+        page: String::new(),
+        assets: Vec::new(),
+    }
+}
+
+#[test]
+fn picks_the_release_that_fills_the_gap() {
+    let releases = vec![
+        release(Family::Launcher, "9.0.0"),
+        release(Family::App, "0.4.0-beta.1"),
+        release(Family::App, "0.3.4"),
+        release(Family::App, "0.3.3"),
+        release(Family::App, "0.2.0"),
+    ];
+    let pick = |need| pick_release(&releases, &need).map(|r| r.version.to_string());
+    assert_eq!(pick(Need::Exact(v("0.3.3"))).as_deref(), Some("0.3.3"));
+    assert_eq!(
+        pick(Need::Exact(v("0.4.0-beta.1"))).as_deref(),
+        Some("0.4.0-beta.1")
+    );
+    assert_eq!(
+        pick(Need::Exact(v("9.0.0"))),
+        None,
+        "le lanceur n'est pas l'application"
+    );
+    assert_eq!(
+        pick(Need::Line(Line { major: 0, minor: 3 })).as_deref(),
+        Some("0.3.4")
+    );
+    assert_eq!(pick(Need::Line(Line { major: 0, minor: 1 })), None);
+    assert_eq!(pick(Need::Any).as_deref(), Some("0.3.4"));
+    assert_eq!(pick(Need::Format(9)).as_deref(), Some("0.3.4"));
+}
+
+#[test]
+fn install_accepts_latest_a_version_or_a_line() {
+    assert_eq!(parse_spec("latest"), Some(Need::Any));
+    assert_eq!(parse_spec("0.3.2"), Some(Need::Exact(v("0.3.2"))));
+    assert_eq!(
+        parse_spec("0.3"),
+        Some(Need::Line(Line { major: 0, minor: 3 }))
+    );
+    assert_eq!(parse_spec("0."), None);
+    assert_eq!(parse_spec("dernière"), None);
+}
+
+#[test]
+fn replacing_files_keeps_the_old_ones_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let new = dir.path().join("nouveau");
+    let here = dir.path().join("ici");
+    fs::create_dir_all(&new).unwrap();
+    fs::create_dir_all(&here).unwrap();
+    fs::write(new.join("archibald"), "2").unwrap();
+    fs::write(new.join("archibald-cli"), "2").unwrap();
+    fs::write(here.join("archibald"), "1").unwrap();
+    replace_files(&new, &here).unwrap();
+    assert_eq!(fs::read_to_string(here.join("archibald")).unwrap(), "2");
+    assert_eq!(fs::read_to_string(here.join("archibald-cli")).unwrap(), "2");
+    assert_eq!(fs::read_to_string(here.join("archibald.old")).unwrap(), "1");
+    fs::write(here.join("autre.old"), "x").unwrap();
+    clean_leftovers_in(&here);
+    assert!(!here.join("archibald.old").exists());
+    assert!(here.join("autre.old").exists(), "seulement les nôtres");
+}
