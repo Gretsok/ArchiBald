@@ -3,12 +3,18 @@
 //! booléens sont des `BIGINT` 0/1.
 
 use crate::StoreError;
+use crate::meta::meta_table;
 use crate::sql::{Conn, Dialect, Result, Value};
 use rusqlite::ErrorCode;
 
 /// Migrations dans l'ordre : l'indice + 1 est le numéro de version. Chaque script doit laisser
 /// `schema_version.version` égal à son numéro (le premier crée la table et la ligne).
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3];
+///
+/// Ce numéro est le **format** des données ([`crate::FORMAT`]) : tout changement que des versions
+/// plus anciennes comprendraient mal ajoute une migration, même s'il ne touche à aucune table (une
+/// nouvelle valeur dans une colonne `TEXT`, une règle qui change le sens d'un champ) ; elle ne fait
+/// alors que monter le numéro. Un correctif n'en ajoute jamais.
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
 
 pub(crate) const CURRENT_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -208,6 +214,15 @@ ALTER TABLE metadata_fields ADD COLUMN scope TEXT NOT NULL DEFAULT 'descendants'
 
 UPDATE schema_version SET version = 3;
 ";
+
+/// Paramètres du projet (`meta.rs`) : une table dont la définition ne changera plus jamais.
+const V4: &str = concat!(
+    meta_table!(),
+    ";
+
+UPDATE schema_version SET version = 4;
+"
+);
 
 /// La base contient-elle un projet ArchiBald (table `schema_version`) ?
 pub(crate) fn project_exists(conn: &mut Conn) -> Result<bool> {

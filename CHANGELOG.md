@@ -8,6 +8,27 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ### Added
 
+- **Projects are updated only when you say so.** Opening a project saved by an older version now
+  asks first: update it, keeping a copy at the old format if you like, or just read it. A project
+  read this way can be updated later from the banner at the top of the window.
+- **Read-only when a newer version takes over.** If a team member updates a shared project with a
+  newer version of ArchiBald, your window switches to read-only instead of failing to save, and
+  tells you how many unsaved changes could not be kept.
+- **Offer to pin a shared project.** The first time its maintainer opens a PostgreSQL project, the
+  app offers to pin it to the version in use, so the whole team stays on it.
+- **New versions, announced quietly.** Started from the launcher, ArchiBald looks once a day for a
+  new version and offers it at the bottom of the home screen; it installs in the background.
+  "Settings > ArchiBald versions…" lists the installed and published versions, installs or removes
+  them, chooses the default one, and turns the daily check off. "Connect an AI" now hands the AI
+  the launcher's server, which picks the right version for each project.
+- **Pin a project to a version of ArchiBald.** `archibald-cli pin my-project.archibald 0.3` keeps
+  every member of a team on the same version: newer versions are no longer offered to whoever
+  opens it, patches still are. Only the maintainer of the project can change it.
+- **Update a project explicitly.** A project saved by an older version is now read as it is, and
+  updated only on request: `archibald-cli upgrade my-project.archibald --backup copy.archibald`
+  keeps a copy at the old format, for the members still on the older version.
+- **Team rights on PostgreSQL.** `archibald-cli grants <role>` prints the rights that let a team
+  member read and change the project without updating or pinning it.
 - **Own metadata.** A system, the project included, can now have metadata of its own: fields it
   fills in for itself and does not pass down to the systems inside it. They appear in the
   inspector, on the system's card and in the exports, and AI assistants can create them too.
@@ -28,8 +49,8 @@ Every change that matters to ArchiBald users, newest first. The format follows
 - **Clearer metadata names in the inspector.** A system now shows "Inherited metadata" (with the
   system each one comes from), "Own metadata" and "Metadata passed down", which replaces "Fields
   defined here" and says that every system inside it is asked to fill them in.
-- **Projects saved by this version no longer open in 0.1.0.** They are upgraded automatically the
-  first time they are opened; keep a copy if you may need to go back to 0.1.0.
+- **Projects updated by this version no longer open in 0.1.0.** The update is only made when you
+  accept it, and can keep a copy that 0.1.0 still opens.
 
 ## [0.1.0] - 2026-12-18
 

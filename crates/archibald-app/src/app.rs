@@ -5,13 +5,14 @@ use crate::{
     ai_link, dialog,
     files::{Files, SystemFiles},
     motion,
+    screens::home::backup_path,
     screens::{
         editor::{Editor, Env},
         home::{Home, HomeEnv},
     },
     session::{
         Opening, OpeningState,
-        backend::{Connector, Stores},
+        backend::{Connector, FailureKind, Stores},
         worker::{Start, Timing},
     },
     settings::{self, SavedLocation, Settings},
@@ -43,6 +44,11 @@ pub struct Services {
     pub ai_server: Option<PathBuf>,
     /// Nom de l'utilisateur dans l'historique.
     pub author: String,
+    /// Dossier du lanceur qui a démarré l'application, s'il y en a un : de quoi rouvrir un projet
+    /// dans une autre version.
+    pub launcher: Option<PathBuf>,
+    /// Les versions installées par ce lanceur, et celles publiées.
+    pub versions: Option<Arc<dyn crate::versions::Versions>>,
 }
 
 impl Default for Services {
@@ -58,6 +64,9 @@ impl Default for Services {
                 .iter()
                 .find_map(|name| std::env::var(name).ok())
                 .unwrap_or_default(),
+            launcher: crate::versions::launcher_dir(),
+            versions: crate::versions::LauncherVersions::from_env()
+                .map(|v| Arc::new(v) as Arc<dyn crate::versions::Versions>),
         }
     }
 }
@@ -67,6 +76,8 @@ impl Default for Services {
 enum Destination {
     Home,
     Open(Location),
+    /// L'accueil, avec la proposition de mettre ce projet à jour.
+    Upgrade(Location),
     Quit,
 }
 
@@ -85,6 +96,8 @@ pub struct ArchiBald {
     focus_before: Option<Id>,
     restore_focus: Option<Id>,
     had_dialog: bool,
+    updates: crate::versions::Updates,
+    versions_open: bool,
 }
 
 impl ArchiBald {
@@ -98,7 +111,15 @@ impl ArchiBald {
         ctx.all_styles_mut(|style| style.spacing.icon_spacing = 7.0);
         // Ctrl+molette et Ctrl+plus règlent l'échelle du plan ; celle de l'interface a son menu.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let wake: crate::session::worker::Waker = {
+            let ctx = ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+        let mut updates = crate::versions::Updates::new(services.versions.clone(), wake);
+        updates.start((services.now_ms)());
         let mut app = Self {
+            updates,
+            versions_open: false,
             services,
             settings,
             home: Home::default(),
@@ -160,6 +181,9 @@ impl ArchiBald {
         let location = opening.location.clone();
         match opening.poll() {
             OpeningState::Pending(opening) => self.opening = Some(opening),
+            OpeningState::Failed(failure) if failure.kind == FailureKind::OutdatedSchema => {
+                self.home.ask_upgrade(location);
+            }
             OpeningState::Failed(failure) => {
                 self.home.set_failure(failure, location.display_name());
             }
@@ -203,6 +227,7 @@ impl ArchiBald {
         match destination {
             Destination::Home => {}
             Destination::Open(location) => self.start(ctx, Start::Open(location)),
+            Destination::Upgrade(location) => self.home.ask_upgrade(location),
             Destination::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -212,6 +237,7 @@ impl ArchiBald {
 
     fn has_dialog(&self) -> bool {
         self.shortcuts
+            || self.versions_open
             || self.leaving.is_some()
             || match &self.editor {
                 Some(editor) => editor.has_dialog(),
@@ -277,11 +303,75 @@ impl ArchiBald {
                 }
             }
             Action::Stay => self.leaving = None,
+            Action::AskUpgrade(location) => self.leave(ctx, Destination::Upgrade(location)),
+            Action::Upgrade { location, copy } => {
+                let backup = if copy {
+                    let title = lang.tr("upgrade.copy_title");
+                    let suggested = backup_path(&location, lang);
+                    match self.services.files.save_as(title, &suggested, frame) {
+                        Some(path) => Some(path),
+                        None => return,
+                    }
+                } else {
+                    None
+                };
+                self.home.clear_failure();
+                self.start(ctx, Start::Upgrade(location, backup));
+            }
+            Action::OpenReadOnly(location) => {
+                self.home.clear_failure();
+                self.start(ctx, Start::ReadOnly(location));
+            }
+            Action::ReopenWithLauncher => self.reopen_with_launcher(ctx),
+            Action::ShowVersions => {
+                self.versions_open = true;
+                self.updates.outcome = None;
+            }
+            Action::FetchVersions => self.updates.fetch(),
+            Action::InstallVersion(version) => {
+                let release = (self.updates.offer.iter())
+                    .chain(self.updates.published.iter().flatten())
+                    .find(|r| r.version == version)
+                    .cloned();
+                if let Some(release) = release {
+                    self.updates.install(release);
+                }
+            }
+            Action::UninstallVersion(version) => self.updates.uninstall(version),
+            Action::SetDefaultVersion(version) => {
+                self.updates.change_settings(|s| s.default = version);
+            }
+            Action::SetCheckUpdates(check) => {
+                self.updates.change_settings(|s| s.check_updates = check);
+            }
+            Action::DismissUpdate => self.updates.dismiss_offer(),
             // Le reste concerne un projet ouvert, et il n'y en a pas.
             _ => return,
         }
         self.apply_settings(ctx);
         self.save_settings();
+    }
+
+    /// Le projet a été mis à jour par une version plus récente : le lanceur sait laquelle l'ouvre.
+    /// Celle-ci se ferme une fois l'autre démarrée.
+    fn reopen_with_launcher(&mut self, ctx: &Context) {
+        let lang = self.settings.lang();
+        let (Some(dir), Some(editor)) = (&self.services.launcher, &self.editor) else {
+            return;
+        };
+        let Location::Sqlite(path) = &editor.session.location else {
+            return;
+        };
+        match crate::versions::reopen(dir, path) {
+            Ok(()) => self.leave(ctx, Destination::Quit),
+            Err(error) => {
+                let reason = error.to_string();
+                let text = lang.tr_with("notice.reopen_failed", &[("reason", &reason)]);
+                if let Some(editor) = &mut self.editor {
+                    editor.notices().error(text);
+                }
+            }
+        }
     }
 
     fn save_text(&mut self, path: &Path, text: &str, lang: Lang) {
@@ -384,6 +474,7 @@ impl eframe::App for ArchiBald {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let lang = self.settings.lang();
         self.poll_opening();
+        self.updates.poll();
         if let Some(editor) = &mut self.editor {
             editor.sync(ctx, lang);
         }
@@ -429,6 +520,7 @@ impl eframe::App for ArchiBald {
                     now_ms,
                     settings: &self.settings,
                     ai_server: self.services.ai_server.as_deref(),
+                    can_reopen: self.services.launcher.is_some(),
                 };
                 editor.show(ui, &env, &mut actions);
             }
@@ -438,6 +530,7 @@ impl eframe::App for ArchiBald {
                     now_ms,
                     settings: &self.settings,
                     opening: self.opening.as_ref().map(|o| o.location.display_name()),
+                    updates: Some(&self.updates).filter(|u| u.is_available()),
                 };
                 self.home.show(ui, &env, &mut actions);
             }
@@ -448,6 +541,11 @@ impl eframe::App for ArchiBald {
         self.leaving_dialog(&ctx, &mut actions);
         if self.shortcuts {
             self.shortcuts = shortcuts::show(&ctx, lang);
+        }
+        if self.versions_open
+            && crate::versions_dialog::show(&ctx, &self.updates, lang, &mut actions)
+        {
+            self.versions_open = false;
         }
         if !actions.is_empty() {
             ctx.request_repaint();

@@ -3,6 +3,7 @@
 
 mod history;
 mod source;
+mod versions;
 
 use archibald_core::{Project, Severity, SystemId, diagnose};
 use archibald_export::{
@@ -28,6 +29,8 @@ Examples:
   archibald-cli export shop.archibald -o specs.md
   archibald-cli export shop.archibald --system \"Orders/Pricing\" --format json
   archibald-cli check shop.archibald --strict
+  archibald-cli pin shop.archibald 0.3
+  archibald-cli upgrade shop.archibald --backup shop-before.archibald
 
 Exit codes:
   0  success
@@ -63,6 +66,14 @@ enum Command {
     Transaction(history::TxCommand),
     /// Undo a commit of the history by merging its inverse (creates a new commit)
     Revert(history::RevertArgs),
+    /// Show or set the version of ArchiBald the project is pinned to (for every member of a team)
+    Pin(versions::PinArgs),
+    /// Update a project from an older version to this data format; older versions can then no
+    /// longer open it
+    Upgrade(versions::UpgradeArgs),
+    /// Print the PostgreSQL GRANT statements that make a role a team member: it reads and writes
+    /// the project, but cannot update or pin it
+    Grants(versions::GrantsArgs),
 }
 
 #[derive(Args)]
@@ -212,6 +223,9 @@ where
         ),
         Command::Transaction(c) => (c.lang(), history::transaction(c, env, out)),
         Command::Revert(a) => (a.common.lang, history::revert(a, env, out)),
+        Command::Pin(a) => (a.common.lang, versions::pin(a, env, out)),
+        Command::Upgrade(a) => (a.common.lang, versions::upgrade(a, env, out)),
+        Command::Grants(a) => (None, versions::grants(a, out)),
     };
     match result {
         Ok(code) => code,
@@ -248,12 +262,13 @@ impl Opened {
 }
 
 /// Erreur de la base dans la langue de l'utilisateur quand elle a un remède, sinon telle quelle.
-fn store_message(lang: Lang, e: &StoreError, location: &Location) -> Failure {
+pub(crate) fn store_message(lang: Lang, e: &StoreError, location: &Location) -> Failure {
     let path = location.display_name();
     match e {
         StoreError::NotAProject => lang.tr_with("export.cli_not_a_project", &[("path", &path)]),
         StoreError::AlreadyExists => lang.tr_with("export.cli_new_exists", &[("path", &path)]),
         StoreError::NewerSchema { .. } => lang.tr("export.cli_newer_schema").to_owned(),
+        StoreError::OutdatedSchema { .. } => lang.tr("export.cli_outdated_schema").to_owned(),
         other => source::redact(&other.to_string(), location),
     }
 }
@@ -313,7 +328,7 @@ fn new(args: &NewArgs, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     Ok(0)
 }
 
-fn locate(project: &str, env: &Env, lang: Lang) -> Result<Location, Failure> {
+pub(crate) fn locate(project: &str, env: &Env, lang: Lang) -> Result<Location, Failure> {
     source::parse_location(project, env.pg_password.as_deref())
         .map_err(|reason| lang.tr_with("export.cli_bad_url", &[("reason", &reason)]))
 }
@@ -326,11 +341,9 @@ pub(crate) enum Access {
     Write,
 }
 
-/// Ouvre le projet. Les messages d'erreur ne contiennent jamais le mot de passe.
-pub(crate) fn open(common: &Common, env: &Env, access: Access) -> Result<Opened, Failure> {
-    let lang = env.lang(common.lang);
-    let location = locate(&common.project, env, lang)?;
-    if let Location::Sqlite(path) = &location
+/// Un fichier de projet absent ou qui est un dossier : un message qui dit quoi faire.
+pub(crate) fn check_file(location: &Location, lang: Lang) -> Result<(), Failure> {
+    if let Location::Sqlite(path) = location
         && !path.is_file()
     {
         let key = if path.is_dir() {
@@ -340,6 +353,14 @@ pub(crate) fn open(common: &Common, env: &Env, access: Access) -> Result<Opened,
         };
         return Err(lang.tr_with(key, &[("path", &path.display().to_string())]));
     }
+    Ok(())
+}
+
+/// Ouvre le projet. Les messages d'erreur ne contiennent jamais le mot de passe.
+pub(crate) fn open(common: &Common, env: &Env, access: Access) -> Result<Opened, Failure> {
+    let lang = env.lang(common.lang);
+    let location = locate(&common.project, env, lang)?;
+    check_file(&location, lang)?;
     let opened = match access {
         Access::Read => Store::open_read_only(&location),
         Access::Write => Store::open(&location),
@@ -351,9 +372,11 @@ pub(crate) fn open(common: &Common, env: &Env, access: Access) -> Result<Opened,
             snapshot,
             lang,
         }),
-        Err(e @ (StoreError::NotAProject | StoreError::NewerSchema { .. })) => {
-            Err(store_message(lang, &e, &location))
-        }
+        Err(
+            e @ (StoreError::NotAProject
+            | StoreError::NewerSchema { .. }
+            | StoreError::OutdatedSchema { .. }),
+        ) => Err(store_message(lang, &e, &location)),
         Err(e) => Err(lang.tr_with(
             "export.cli_open_failed",
             &[("reason", &store_message(lang, &e, &location))],

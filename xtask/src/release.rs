@@ -1,15 +1,14 @@
 //! Les notes d'une version, telles que la page GitHub de la version les montre : l'anglais puis le
 //! français, et où trouver la marche à suivre pour installer.
 
-use crate::semver::Version;
-
-pub fn notes(version: &Version, english: &str, french: &str, repository: &str) -> String {
+/// `tag` : le tag de la version (`v0.2.0`, `launcher-v0.1.0`), dont le README sert de référence.
+pub fn notes(tag: &str, english: &str, french: &str, repository: &str) -> String {
     let english = unwrap(english);
     let french = unwrap(french);
     format!(
         "## English\n\n{english}\n\n## Français\n\n{french}\n\n---\n\n\
          **Installation** : [English]({repository}#installation) · \
-         [Français]({repository}/blob/v{version}/README.fr.md#installation) — \
+         [Français]({repository}/blob/{tag}/README.fr.md#installation) — \
          SHA-256 : `SHA256SUMS`\n"
     )
 }
@@ -71,7 +70,7 @@ mod tests {
     #[test]
     fn both_languages_then_how_to_install() {
         let text = notes(
-            &"0.2.0".parse().unwrap(),
+            "v0.2.0",
             "### Added\n\n- Dark theme.",
             "### Ajouts\n\n- Thème sombre.",
             "https://github.com/owner/repo",
@@ -97,7 +96,7 @@ mod tests {
                        - **Graph.** Systems inside systems,\n  dependencies between them.\n\
                        - Second item.\n  - Nested item\n    continued.\n\n\
                        ```sh\nkeep this\n  as is\n```\n";
-        let text = notes(&"0.1.0".parse().unwrap(), wrapped, wrapped, "https://x.y/z");
+        let text = notes("v0.1.0", wrapped, wrapped, "https://x.y/z");
         assert!(text.contains(
             "First public version, for everyone.\n\n### Added\n\n\
              - **Graph.** Systems inside systems, dependencies between them.\n\

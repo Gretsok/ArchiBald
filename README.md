@@ -96,14 +96,16 @@ description, a dependency cycle, a required field left blank) without ever stopp
 
 ## Installation
 
-Download the archive for your system from the
-[latest release](https://github.com/Gretsok/ArchiBald/releases/latest):
+Download the **ArchiBald launcher** for your system from the
+[latest release](https://github.com/Gretsok/ArchiBald/releases/latest). On first start, it installs
+ArchiBald, then keeps several versions side by side: each project opens in the version that fits
+it, and a team can pin its project to one version.
 
 | System | Download |
 |---|---|
-| Windows 10 and 11 (64-bit) | [ArchiBald-windows-x86_64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-windows-x86_64.zip) |
-| macOS 11 or later (Apple silicon) | [ArchiBald-macos-arm64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-macos-arm64.zip) |
-| Linux (64-bit) | [ArchiBald-linux-x86_64.tar.gz](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-linux-x86_64.tar.gz) |
+| Windows 10 and 11 (64-bit) | [ArchiBald-Launcher-windows-x86_64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-Launcher-windows-x86_64.zip) |
+| macOS 11 or later (Apple silicon) | [ArchiBald-Launcher-macos-arm64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-Launcher-macos-arm64.zip) |
+| Linux (64-bit) | [ArchiBald-Launcher-linux-x86_64.tar.gz](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-Launcher-linux-x86_64.tar.gz) |
 
 ArchiBald isn't signed by Apple or Microsoft yet, so the first launch needs one extra step.
 
@@ -114,8 +116,10 @@ ArchiBald isn't signed by Apple or Microsoft yet, so the first launch needs one 
   click **Open Anyway**.
 - **Linux**: extract, then run `./archibald`. Needs a graphics driver with Vulkan or OpenGL.
 
-Each archive also holds `archibald-cli` and `archibald-mcp`, the command-line tool and the AI
-server. `SHA256SUMS`, attached to each release, lets you check what you downloaded.
+Next to it, `archibald-cli` and `archibald-mcp` start the command-line tool and the AI server of
+the right version, and `archibald-launcher` manages the installed versions (`archibald-launcher
+help`). `SHA256SUMS`, attached to each release, lets you check what you downloaded; the launcher
+checks what it installs.
 
 ## Getting started
 

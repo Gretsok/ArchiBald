@@ -1,9 +1,11 @@
 //! Frontière avec le magasin, pour pouvoir tester la session avec une base simulée.
 
 use archibald_core::{ChangeSet, Project};
+use std::path::Path;
+
 use archibald_store::{
-    Commit, Location, LoggedCommit, Pulse, Revision, Signature, Snapshot, Store, StoreError,
-    Transaction, TransactionId, TransactionSnapshot,
+    Commit, Location, LoggedCommit, Pin, ProjectInfo, Pulse, Revision, Signature, Snapshot, Store,
+    StoreError, Transaction, TransactionId, TransactionSnapshot,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +17,12 @@ pub enum FailureKind {
     /// Le fichier du projet ouvert n'est plus là.
     Missing,
     NewerSchema,
+    /// Le projet vient d'une version plus ancienne et doit être mis à jour.
+    OutdatedSchema,
+    /// Seul le responsable du projet peut le mettre à jour.
+    NotMaintainer,
+    /// La copie demandée avant une mise à jour n'a pas pu être faite : rien n'a été mis à jour.
+    BackupFailed,
     Corrupt,
     /// L'élément a été modifié ou supprimé ailleurs : réessayer ne suffira pas.
     Conflict,
@@ -50,6 +58,9 @@ impl Failure {
             FailureKind::NotAProject => "failure.not_a_project",
             FailureKind::Missing => "failure.missing",
             FailureKind::NewerSchema => "failure.newer_schema",
+            FailureKind::OutdatedSchema => "failure.outdated_schema",
+            FailureKind::NotMaintainer => "failure.not_maintainer",
+            FailureKind::BackupFailed => "failure.backup_failed",
             FailureKind::Corrupt => "failure.corrupt",
             FailureKind::Conflict | FailureKind::Stale => "failure.conflict",
             FailureKind::TransactionClosed => "failure.transaction_closed",
@@ -66,6 +77,7 @@ impl From<StoreError> for Failure {
             StoreError::AlreadyExists => FailureKind::AlreadyExists,
             StoreError::NotAProject => FailureKind::NotAProject,
             StoreError::NewerSchema { .. } => FailureKind::NewerSchema,
+            StoreError::OutdatedSchema { .. } => FailureKind::OutdatedSchema,
             StoreError::Conflict(_) => FailureKind::Conflict,
             StoreError::Stale { .. } | StoreError::TransactionStale { .. } => FailureKind::Stale,
             StoreError::TransactionClosed | StoreError::TransactionNotFound => {
@@ -135,6 +147,27 @@ pub trait Backend: Send {
         merged: &ChangeSet,
         by: &Signature,
     ) -> Result<Commit, Failure>;
+
+    /// Une base d'équipe. Par défaut non : rien n'est alors proposé.
+    fn is_shared(&self) -> bool {
+        false
+    }
+    fn info(&mut self) -> Result<ProjectInfo, Failure>;
+    fn is_maintainer(&mut self) -> Result<bool, Failure>;
+    /// Fige le projet sur `pin`, ou le laisse libre (`None`), et note que la question est posée.
+    fn answer_pin(&mut self, pin: Option<Pin>) -> Result<(), Failure>;
+}
+
+/// Proposer de figer : une base d'équipe pas encore figée, à qui en est responsable, une fois.
+pub fn offers_pin(backend: &mut dyn Backend) -> Result<bool, Failure> {
+    if !backend.is_shared() {
+        return Ok(false);
+    }
+    let info = backend.info()?;
+    if info.pin_offered || info.pin.is_some() {
+        return Ok(false);
+    }
+    backend.is_maintainer()
 }
 
 pub type Opened = (Box<dyn Backend>, Snapshot);
@@ -142,6 +175,12 @@ pub type Opened = (Box<dyn Backend>, Snapshot);
 pub trait Connector: Send + Sync {
     fn open(&self, location: &Location) -> Result<Opened, Failure>;
     fn create(&self, location: &Location, project: &Project) -> Result<Opened, Failure>;
+    /// Ouvre sans jamais écrire, quel que soit le format : un projet d'une version plus ancienne
+    /// que l'on ne veut pas (ou ne peut pas) mettre à jour.
+    fn open_read_only(&self, location: &Location) -> Result<Opened, Failure>;
+    /// Met à jour un projet d'une version plus ancienne, après en avoir fait la copie `backup`
+    /// (à l'ancien format) si elle est demandée, puis l'ouvre. Une copie impossible arrête tout.
+    fn upgrade(&self, location: &Location, backup: Option<&Path>) -> Result<Opened, Failure>;
 
     /// Faux si la base ouverte n'est plus à sa place. Hors de Windows, un fichier supprimé reste
     /// accessible à qui l'a ouvert : on y écrirait sans erreur, et tout serait perdu.
@@ -199,6 +238,21 @@ impl Backend for Store {
         let Reviewed { id, commits } = reviewed;
         Ok(Store::apply(self, id, commits, expected, merged, by)?)
     }
+    fn is_shared(&self) -> bool {
+        Store::is_shared(self)
+    }
+    fn info(&mut self) -> Result<ProjectInfo, Failure> {
+        Ok(Store::info(self)?)
+    }
+    fn is_maintainer(&mut self) -> Result<bool, Failure> {
+        Ok(Store::is_maintainer(self)?)
+    }
+    fn answer_pin(&mut self, pin: Option<Pin>) -> Result<(), Failure> {
+        if pin.is_some() {
+            self.set_pin(pin)?;
+        }
+        Ok(self.mark_pin_offered()?)
+    }
 }
 
 /// Les vraies bases.
@@ -215,6 +269,28 @@ impl Connector for Stores {
     fn open(&self, location: &Location) -> Result<Opened, Failure> {
         let (store, snapshot) = Store::open(location)?;
         Ok((Box::new(store), snapshot))
+    }
+
+    fn open_read_only(&self, location: &Location) -> Result<Opened, Failure> {
+        let (store, snapshot) = Store::open_read_only(location)?;
+        Ok((Box::new(store), snapshot))
+    }
+
+    fn upgrade(&self, location: &Location, backup: Option<&Path>) -> Result<Opened, Failure> {
+        if !Store::may_upgrade(location)? {
+            return Err(Failure {
+                kind: FailureKind::NotMaintainer,
+                detail: String::new(),
+            });
+        }
+        if let Some(dest) = backup {
+            Store::backup(location, dest).map_err(|e| Failure {
+                kind: FailureKind::BackupFailed,
+                detail: full_message(&e),
+            })?;
+        }
+        Store::upgrade(location)?;
+        self.open(location)
     }
 
     fn create(&self, location: &Location, project: &Project) -> Result<Opened, Failure> {

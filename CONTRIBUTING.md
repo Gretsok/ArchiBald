@@ -187,6 +187,30 @@ règles.
 Pour essayer la compilation et l'empaquetage sans rien publier : onglet *Actions* › *Publication*
 › *Run workflow*, case « à blanc » cochée. Les archives restent téléchargeables depuis l'exécution.
 
+### Le lanceur
+
+Le lanceur (`crates/archibald-launcher`) a son propre numéro, dans son `Cargo.toml`, ses propres
+journaux à côté, et ses tags `launcher-v…`. Une note qui le concerne va dans **ses** journaux. On le
+publie de la même façon, éventuellement dans la même version que l'application :
+
+```sh
+cargo xtask bump launcher minor   # numéro et journaux du lanceur
+cargo xtask notes launcher
+```
+
+Le workflow **Publication** publie chaque paquet dont le tag n'existe pas encore. Le lanceur est
+marqué « Latest » sur GitHub (c'est lui que le README fait télécharger) ; l'application ne l'est
+jamais. Si une version de l'application demande un lanceur plus récent, monter `min_launcher`
+dans `[workspace.metadata.archibald]` du `Cargo.toml` racine, et publier ce lanceur avant ou avec
+elle.
+
+### Un correctif ne change jamais le format des données
+
+Les projets d'une ligne figée (0.3) reçoivent ses correctifs sans qu'on leur demande rien : un
+correctif ne doit donc ni changer le schéma ni le sens des données. `cargo xtask bump patch` le
+refuse si `archibald_store::FORMAT` a changé depuis la version précédente ; il faut alors une
+mineure.
+
 ### Correctif urgent
 
 Quand la version publiée a un défaut qui ne peut pas attendre les nouveautés de `develop` :

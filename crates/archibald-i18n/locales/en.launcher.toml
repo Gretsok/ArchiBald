@@ -1,0 +1,55 @@
+# The launcher: picks and starts the right version of ArchiBald.
+[launcher]
+title = "ArchiBald"
+missing_exact = "ArchiBald {version} is needed but not installed."
+missing_line = "This project is pinned to ArchiBald {line}, which is not installed."
+missing_format = "This project was saved by a newer version of ArchiBald than any installed."
+missing_any = "No version of ArchiBald is installed yet."
+install_hint = "To install it: archibald-launcher install {version}"
+install_question = "Install ArchiBald {version} now? It will be downloaded from GitHub and checked before it is installed."
+install_failed = "ArchiBald {version} could not be installed: {reason}"
+installed_ok = "ArchiBald {version} is installed."
+check_failed = "The published versions could not be read: {reason}"
+no_release = "No published version of ArchiBald fits this system."
+invalid_version = "Invalid version: {version}"
+start_failed = "ArchiBald {version} could not be started: {reason}"
+installed_none = "No version of ArchiBald is installed."
+installed_line = "{version} (data format {format}){default}"
+default_marker = " — default"
+prerelease_marker = " (pre-release)"
+uninstalled = "ArchiBald {version} is removed."
+default_set = "Default version: {version}."
+default_cleared = "Default version: the newest installed."
+updated = "The launcher is updated to {version}."
+up_to_date = "The launcher is up to date ({version})."
+too_old = "ArchiBald {version} needs launcher {needed} or newer; this one is {current}. Update it: archibald-launcher self-update"
+not_an_archive = "{path} is not an ArchiBald archive (.zip or .tar.gz)."
+unverified = "No SHA256SUMS next to the archive: it is installed without being checked."
+install_file_failed = "{path} could not be installed: {reason}"
+usage = """
+Usage: archibald-launcher <command>
+
+  list               installed versions
+  available          published versions
+  install <version>  install a version: 0.3.2, 0.3 (newest patch) or latest
+  install-file <archive>
+                     install a downloaded archive (checked against SHA256SUMS beside it)
+  uninstall <version>
+  default <version>  version to start by default (none: the newest installed)
+  self-update        update the launcher
+  version            version of the launcher
+
+Under the names archibald, archibald-cli and archibald-mcp, the launcher starts the version that
+fits the project. +0.3.2 as first argument, or ARCHIBALD_VERSION, asks for a precise version."""
+
+[versions]
+io = "file system error: {reason}"
+network = "GitHub cannot be reached ({reason}). Check the connection, then try again."
+answer = "unexpected answer from GitHub: {reason}"
+checksum = "the download does not match its published SHA-256 checksum: it was not installed."
+no_archive = "version {version} has no archive for this system."
+archive = "invalid archive: {reason}"
+manifest = "invalid version manifest: {reason}"
+already_installed = "version {version} is already installed."
+unexpected_version = "the archive holds version {found}, not {expected}."
+no_home = "this system gives no folder for ArchiBald's data."

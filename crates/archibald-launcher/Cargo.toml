@@ -1,0 +1,23 @@
+[package]
+name = "archibald-launcher"
+description = "Lanceur : démarre, pour chaque projet, la version d'ArchiBald qui lui convient"
+# Publié à part (tags launcher-v…), avec son propre numéro : voir docs/lanceur-et-versions.md.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+archibald-i18n.workspace = true
+archibald-store.workspace = true
+archibald-versions.workspace = true
+rfd.workspace = true
+sys-locale = "0.3"
+
+[dev-dependencies]
+archibald-core.workspace = true
+tempfile.workspace = true

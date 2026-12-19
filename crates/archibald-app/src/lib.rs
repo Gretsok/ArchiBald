@@ -33,6 +33,8 @@ mod title_block;
 mod top_bar;
 mod type_field;
 pub mod types;
+pub mod versions;
+mod versions_dialog;
 mod widgets;
 
 use app::{ArchiBald, Services};

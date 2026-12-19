@@ -39,6 +39,8 @@ pub struct Home {
 enum HomeDialog {
     New(NewProject),
     Remote(Remote),
+    /// Le projet vient d'une version plus ancienne : le mettre à jour, ou le lire tel quel.
+    Upgrade(Location),
 }
 
 #[derive(Default)]
@@ -127,6 +129,8 @@ pub struct HomeEnv<'a> {
     pub settings: &'a Settings,
     /// Emplacement en cours d'ouverture.
     pub opening: Option<String>,
+    /// Les versions, quand un lanceur a démarré l'application.
+    pub updates: Option<&'a crate::versions::Updates>,
 }
 
 impl Home {
@@ -149,6 +153,16 @@ impl Home {
 
     pub fn set_failure(&mut self, failure: Failure, location: String) {
         self.failure = Some((failure, location));
+    }
+
+    pub fn ask_upgrade(&mut self, location: Location) {
+        self.failure = None;
+        self.dialog = Some(HomeDialog::Upgrade(location));
+    }
+
+    /// Un nouvel essai commence : l'échec précédent ne le concerne plus.
+    pub fn clear_failure(&mut self) {
+        self.failure = None;
     }
 
     /// Projet ouvert : plus rien ne doit rester, surtout pas un mot de passe.
@@ -299,12 +313,15 @@ impl Home {
             ui.with_layout(layout, |ui| {
                 let version = concat!("ArchiBald ", env!("CARGO_PKG_VERSION"));
                 ui.label(widgets::small(ui, version));
+                if let Some(updates) = env.updates {
+                    crate::versions_dialog::footer_line(ui, updates, env.lang, out);
+                }
                 let layout = egui::Layout::right_to_left(egui::Align::Center);
                 ui.with_layout(layout, |ui| {
                     let preferences = env.lang.tr("app.preferences");
                     let button = widgets::button(ui, Look::Quiet, Some(Icon::More), preferences);
                     widgets::show_menu(&button, |ui| {
-                        preferences_menu(ui, env.lang, env.settings, out);
+                        preferences_menu(ui, env.lang, env.settings, env.updates.is_some(), out);
                         let help = keys(env.lang, "keys.help");
                         let title = env.lang.tr("shortcuts.title");
                         if widgets::menu_item(ui, title, Some(&help), true) {
@@ -335,6 +352,14 @@ impl Home {
                 let title = lang.tr("remote.title");
                 dialog::show(ctx, "remote", title, close, 500.0, |ui, opened| {
                     ui.add_enabled_ui(!busy, |ui| remote.show(ui, lang, opened, busy, out));
+                    failure.inspect(|f| show_failure(ui, lang, f, None));
+                })
+                .1
+            }
+            Some(HomeDialog::Upgrade(location)) => {
+                let title = lang.tr("upgrade.title");
+                dialog::show(ctx, "upgrade", title, close, 520.0, |ui, opened| {
+                    ui.add_enabled_ui(!busy, |ui| upgrade(ui, lang, location, opened, out));
                     failure.inspect(|f| show_failure(ui, lang, f, None));
                 })
                 .1
@@ -512,6 +537,75 @@ fn input(
     let response = widgets::text_input(ui, id, edit).labelled_by(label);
     let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     (response, enter)
+}
+
+/// Fenêtre « Mettre ce projet à jour ? ». Jamais sans accord : après, les versions plus anciennes
+/// ne peuvent plus l'ouvrir.
+fn upgrade(
+    ui: &mut Ui,
+    lang: Lang,
+    location: &Location,
+    JustOpened(just_opened): JustOpened,
+    out: &mut Vec<Action>,
+) {
+    let name = upgrade_name(location);
+    ui.add(Label::new(lang.tr_with("upgrade.text", &[("name", &name)])).wrap());
+    if let Location::Postgres(_) = location {
+        ui.add_space(6.0);
+        widgets::alert(ui, lang.tr("upgrade.team"));
+    }
+    ui.add_space(6.0);
+    widgets::hint(ui, lang.tr("upgrade.copy_help"));
+    dialog::buttons(ui, |ui| {
+        let copy = widgets::button(ui, Look::Accent, None, lang.tr("upgrade.with_copy"));
+        if just_opened {
+            copy.request_focus();
+        }
+        if copy.clicked() {
+            out.push(Action::Upgrade {
+                location: location.clone(),
+                copy: true,
+            });
+        }
+        if widgets::button(ui, Look::Outline, None, lang.tr("upgrade.without_copy")).clicked() {
+            out.push(Action::Upgrade {
+                location: location.clone(),
+                copy: false,
+            });
+        }
+    });
+    // À part : les deux boutons de mise à jour prennent déjà la largeur de la fenêtre.
+    ui.add_space(6.0);
+    let row = vec2(ui.available_width(), widgets::CONTROL + 8.0);
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.allocate_ui_with_layout(row, layout, |ui| {
+        if widgets::button(ui, Look::Quiet, None, lang.tr("upgrade.read_only")).clicked() {
+            out.push(Action::OpenReadOnly(location.clone()));
+        }
+    });
+}
+
+/// Le nom sous lequel l'utilisateur connaît le projet : son fichier, ou sa base.
+fn upgrade_name(location: &Location) -> String {
+    match location {
+        Location::Sqlite(path) => path.file_stem().map_or_else(
+            || path.display().to_string(),
+            |s| s.to_string_lossy().into_owned(),
+        ),
+        Location::Postgres(config) => config.database.clone(),
+    }
+}
+
+/// Où proposer de garder la copie d'avant une mise à jour : à côté du fichier, ou dans les
+/// documents pour une base distante. Le nom dit de quand elle date.
+pub fn backup_path(location: &Location, lang: Lang) -> PathBuf {
+    let name = upgrade_name(location);
+    let stem = file_stem(&lang.tr_with("upgrade.copy_name", &[("name", &name)]));
+    let dir = match location {
+        Location::Sqlite(path) => path.parent().map(PathBuf::from).unwrap_or_default(),
+        Location::Postgres(_) => projects_dir(),
+    };
+    with_project_extension(dir.join(stem))
 }
 
 pub fn show_failure(ui: &mut Ui, lang: Lang, failure: &Failure, location: Option<&str>) {

@@ -1,8 +1,13 @@
 name: Publication
 
-# Une fusion dans main publie la version annoncée par Cargo.toml, si son tag n'existe pas encore :
-# archives Windows, macOS et Linux, sommes SHA-256, et notes tirées de CHANGELOG.md et
-# CHANGELOG.fr.md. À la main (onglet Actions), « à blanc » compile et empaquette sans publier.
+# Une fusion dans main publie ce qui est nouveau des deux paquets du dépôt (voir
+# docs/lanceur-et-versions.md), si leur tag n'existe pas encore :
+# - l'application, version de Cargo.toml, tag `v…` : archives avec leur `version.toml`, que le
+#   lanceur installe ; jamais marquée « Latest » ;
+# - le lanceur, version de crates/archibald-launcher/Cargo.toml, tag `launcher-v…` : ce que
+#   l'utilisateur télécharge, marqué « Latest ».
+# Chacune a ses sommes SHA-256 et ses notes tirées de ses journaux. À la main (onglet Actions),
+# « à blanc » compile et empaquette les deux sans publier.
 on:
   push:
     branches: [main]
@@ -14,7 +19,7 @@ on:
         default: true
 
 # Compilation sans droit d'écriture, sans cache ni action tierce ; seul le travail `publish`, qui
-# n'exécute aucun code du projet, peut écrire la version.
+# n'exécute aucun code du projet, peut écrire les versions.
 permissions:
   contents: read
 
@@ -31,54 +36,76 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      version: ${{ steps.plan.outputs.version }}
+      app_version: ${{ steps.plan.outputs.app_version }}
+      app_publish: ${{ steps.plan.outputs.app_publish }}
+      app_prerelease: ${{ steps.plan.outputs.app_prerelease }}
+      launcher_version: ${{ steps.plan.outputs.launcher_version }}
+      launcher_publish: ${{ steps.plan.outputs.launcher_publish }}
+      launcher_prerelease: ${{ steps.plan.outputs.launcher_prerelease }}
       build: ${{ steps.plan.outputs.build }}
-      publish: ${{ steps.plan.outputs.publish }}
-      prerelease: ${{ steps.plan.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Version à publier
+      - name: Versions à publier
         id: plan
         env:
           DRY_RUN: ${{ inputs.dry_run == true }}
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          version=$(cargo xtask version)
-          cargo xtask check --release
-          exists=false
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then exists=true; fi
-          publish=false
-          build=false
-          if [ "$DRY_RUN" = true ] || [ "$REF" != refs/heads/main ]; then
-            # À blanc, ou lancé depuis une autre branche que main : rien n'est publié.
-            build=true
-          elif [ "$exists" = false ]; then
-            build=true
-            publish=true
+          cargo xtask check
+          mkdir notes
+          dry=false
+          # À blanc, ou lancé depuis une autre branche que main : rien n'est publié.
+          if [ "$DRY_RUN" = true ] || [ "$REF" != refs/heads/main ]; then dry=true; fi
+          build=$dry
+          for package in app launcher; do
+            version=$(cargo xtask version "$package")
+            prefix=v
+            if [ "$package" = launcher ]; then prefix=launcher-v; fi
+            publish=false
+            if [ "$dry" = false ] && ! git rev-parse -q --verify "refs/tags/$prefix$version" >/dev/null; then
+              # Une version nouvelle doit être prête : notes dans les deux langues, format à jour.
+              cargo xtask check "$package" --release
+              publish=true
+              build=true
+            fi
+            prerelease=false
+            case "$version" in *-*) prerelease=true ;; esac
+            {
+              echo "${package}_version=$version"
+              echo "${package}_publish=$publish"
+              echo "${package}_prerelease=$prerelease"
+            } >> "$GITHUB_OUTPUT"
+            # À blanc, une version sans notes encore n'empêche pas d'empaqueter.
+            if cargo xtask notes "$package" > "notes/$package.md"; then
+              { echo "## $package $version (publiée : $publish)"; echo; cat "notes/$package.md"; } >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm "notes/$package.md"
+              echo "## $package $version : pas encore de notes" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          if [ "$build" = false ]; then
+            echo "Les deux tags existent déjà : rien à publier." >> "$GITHUB_STEP_SUMMARY"
           fi
-          prerelease=false
-          case "$version" in *-*) prerelease=true ;; esac
-          {
-            echo "version=$version"
-            echo "build=$build"
-            echo "publish=$publish"
-            echo "prerelease=$prerelease"
-          } >> "$GITHUB_OUTPUT"
-          if [ "$publish" = false ] && [ "$build" = false ]; then
-            echo "Le tag v$version existe déjà : rien à publier." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          cargo xtask notes > notes.md
-          { echo "## ArchiBald $version"; echo; cat notes.md; } >> "$GITHUB_STEP_SUMMARY"
+          # Joint à chaque archive de l'application : ce que le lanceur lit avant de l'installer.
+          cargo xtask manifest > version.toml
+          cat version.toml
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notes
-          path: notes.md
+          path: notes/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifest
+          path: version.toml
           if-no-files-found: error
 
   build:
@@ -103,12 +130,16 @@ jobs:
       run:
         shell: bash
     env:
-      VERSION: ${{ needs.plan.outputs.version }}
+      LAUNCHER_VERSION: ${{ needs.plan.outputs.launcher_version }}
       TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: manifest
 
       - name: Paquets système pour eframe (Linux)
         if: runner.os == 'Linux'
@@ -118,38 +149,57 @@ jobs:
             libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev pkg-config
 
       - name: Compiler en release
-        run: cargo build --release --locked -p archibald-app -p archibald-cli -p archibald-mcp
+        run: >-
+          cargo build --release --locked -p archibald-app -p archibald-cli -p archibald-mcp
+          -p archibald-launcher
 
       - name: Empaqueter
         run: |
           set -euo pipefail
-          mkdir -p dist ArchiBald
-          cp README.md README.fr.md CHANGELOG.md CHANGELOG.fr.md LICENSE ArchiBald/
-          mkdir ArchiBald/licenses
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          # Le même dossier de tête pour les deux familles : le lanceur l'attend.
+          pack() {
+            local name=$1
+            case "$RUNNER_OS" in
+              Windows) 7z a -tzip "dist/$name.zip" ArchiBald ;;
+              Linux) tar -czf "dist/$name.tar.gz" ArchiBald ;;
+              macOS) ditto -c -k --keepParent ArchiBald "dist/$name.zip" ;;
+            esac
+            rm -rf ArchiBald
+          }
+          mkdir -p dist
+
+          # L'application, telle que le lanceur l'installe : les trois outils côte à côte (« Connecter
+          # une IA » y cherche archibald-mcp) et le manifeste. Sans paquet .app sous macOS : c'est le
+          # lanceur qui s'ouvre d'un double clic.
+          mkdir -p ArchiBald/licenses
+          cp version.toml README.md README.fr.md CHANGELOG.md CHANGELOG.fr.md LICENSE ArchiBald/
           cp crates/archibald-canvas/assets/fonts/OFL-*.txt ArchiBald/licenses/
-          case "$RUNNER_OS" in
-            Windows)
-              for bin in archibald archibald-cli archibald-mcp; do
-                cp "target/release/$bin.exe" ArchiBald/
-              done
-              7z a -tzip "dist/ArchiBald-$TARGET.zip" ArchiBald
-              ;;
-            Linux)
-              for bin in archibald archibald-cli archibald-mcp; do
-                cp "target/release/$bin" ArchiBald/
-              done
-              tar -czf "dist/ArchiBald-$TARGET.tar.gz" ArchiBald
-              ;;
-            macOS)
-              # Une application à glisser dans Applications. Les outils restent à côté de
-              # l'exécutable : l'application y cherche archibald-mcp pour « Connecter une IA ».
-              app=ArchiBald/ArchiBald.app
-              mkdir -p "$app/Contents/MacOS"
-              for bin in archibald archibald-cli archibald-mcp; do
-                cp "target/release/$bin" "$app/Contents/MacOS/"
-              done
-              short=${VERSION%%-*}
-              cat > "$app/Contents/Info.plist" <<PLIST
+          for bin in archibald archibald-cli archibald-mcp; do
+            cp "target/release/$bin$exe" ArchiBald/
+          done
+          if [ "$RUNNER_OS" = macOS ]; then
+            codesign --force --sign - ArchiBald/archibald ArchiBald/archibald-cli ArchiBald/archibald-mcp
+          fi
+          pack "ArchiBald-$TARGET"
+
+          # Le lanceur : il prend le nom de l'outil qu'il démarre. archibald (sans console sous
+          # Windows) ouvre l'application ; archibald-cli et archibald-mcp sont des copies de
+          # archibald-launcher, qui gère aussi les versions.
+          mkdir ArchiBald
+          cp README.md README.fr.md LICENSE ArchiBald/
+          cp crates/archibald-launcher/CHANGELOG.md ArchiBald/CHANGELOG-launcher.md
+          cp crates/archibald-launcher/CHANGELOG.fr.md ArchiBald/CHANGELOG-launcher.fr.md
+          dir=ArchiBald
+          if [ "$RUNNER_OS" = macOS ]; then
+            # Une application à glisser dans Applications ; les autres outils sont à côté de
+            # l'exécutable, là où la mise à jour du lanceur les cherche.
+            app=ArchiBald/ArchiBald.app
+            dir="$app/Contents/MacOS"
+            mkdir -p "$dir"
+            short=${LAUNCHER_VERSION%%-*}
+            cat > "$app/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -166,24 +216,29 @@ jobs:
           </dict>
           </plist>
           PLIST
-              plutil -lint "$app/Contents/Info.plist"
-              # Signature ad hoc : sans elle, macOS dit l'application « endommagée ».
-              codesign --force --deep --sign - "$app"
-              ditto -c -k --keepParent ArchiBald "dist/ArchiBald-$TARGET.zip"
-              ;;
-          esac
+            plutil -lint "$app/Contents/Info.plist"
+          fi
+          cp "target/release/archibald-launcher-gui$exe" "$dir/archibald$exe"
+          for bin in archibald-launcher archibald-cli archibald-mcp; do
+            cp "target/release/archibald-launcher$exe" "$dir/$bin$exe"
+          done
+          if [ "$RUNNER_OS" = macOS ]; then
+            # Signature ad hoc : sans elle, macOS dit l'application « endommagée ».
+            codesign --force --deep --sign - "$app"
+          fi
+          pack "ArchiBald-Launcher-$TARGET"
           ls -l dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.target }}
+          name: archives-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
   publish:
     name: Publier
     needs: [plan, build]
-    if: needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.app_publish == 'true' || needs.plan.outputs.launcher_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -191,24 +246,47 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: archives-*
           path: dist
           merge-multiple: true
 
-      - name: Créer le tag et la version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: notes
+
+      - name: Créer les tags et les versions
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.plan.outputs.version }}
-          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          APP_VERSION: ${{ needs.plan.outputs.app_version }}
+          APP_PUBLISH: ${{ needs.plan.outputs.app_publish }}
+          APP_PRERELEASE: ${{ needs.plan.outputs.app_prerelease }}
+          LAUNCHER_VERSION: ${{ needs.plan.outputs.launcher_version }}
+          LAUNCHER_PUBLISH: ${{ needs.plan.outputs.launcher_publish }}
+          LAUNCHER_PRERELEASE: ${{ needs.plan.outputs.launcher_prerelease }}
         run: |
           set -euo pipefail
-          cd dist
-          mv notes.md ../notes.md
-          sha256sum -- * > SHA256SUMS
-          flags=()
-          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); else flags+=(--latest); fi
-          gh release create "v$VERSION" ./* \
-            --target "$GITHUB_SHA" \
-            --title "ArchiBald $VERSION" \
-            --notes-file ../notes.md \
-            "${flags[@]}"
+          mkdir app launcher
+          mv dist/ArchiBald-Launcher-* launcher/
+          mv dist/ArchiBald-* app/
+          # Chaque version a ses propres sommes : le lanceur lit celles de la version qu'il installe.
+          # L'application d'abord : le lanceur, publié ensuite, reste la version « Latest ».
+          if [ "$APP_PUBLISH" = true ]; then
+            flags=(--latest=false)
+            if [ "$APP_PRERELEASE" = true ]; then flags+=(--prerelease); fi
+            (cd app && sha256sum -- * > SHA256SUMS && gh release create "v$APP_VERSION" ./* \
+              --target "$GITHUB_SHA" \
+              --title "ArchiBald $APP_VERSION" \
+              --notes-file ../notes/app.md \
+              "${flags[@]}")
+          fi
+          if [ "$LAUNCHER_PUBLISH" = true ]; then
+            flags=(--latest)
+            if [ "$LAUNCHER_PRERELEASE" = true ]; then flags=(--prerelease --latest=false); fi
+            (cd launcher && sha256sum -- * > SHA256SUMS && gh release create "launcher-v$LAUNCHER_VERSION" ./* \
+              --target "$GITHUB_SHA" \
+              --title "ArchiBald Launcher $LAUNCHER_VERSION" \
+              --notes-file ../notes/launcher.md \
+              "${flags[@]}")
+          fi

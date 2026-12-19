@@ -9,7 +9,7 @@ use crate::diff::ProjectDiff;
 use analysis::{ExportSpec, Exported, Findings, Job, Report};
 use archibald_core::{ChangeSet, Command, CommandError, EntityId, Project, Workspace};
 use archibald_store::{Location, Revision, Transaction, TransactionId, TransactionStatus};
-use backend::{Connector, Failure};
+use backend::{Connector, Failure, FailureKind};
 use std::{
     sync::{
         Arc,
@@ -22,9 +22,20 @@ use worker::{
     Waker,
 };
 
+/// Pourquoi le projet ouvert ne peut pas être modifié ici.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadOnly {
+    /// Il vient d'une version plus ancienne, et l'utilisateur a choisi de ne pas le mettre à jour.
+    Outdated,
+    /// Une version plus récente l'a mis à jour pendant qu'il était ouvert ici ; `lost` étapes
+    /// faites ici n'avaient pas encore été écrites, et ne le seront pas.
+    Newer { lost: u64 },
+}
+
 /// Ouverture en cours dans le fil de la base.
 pub struct Opening {
     pub location: Location,
+    read_only: bool,
     tx: Sender<Request>,
     rx: Receiver<Reply>,
     wake: Waker,
@@ -45,9 +56,11 @@ impl Opening {
         author: String,
     ) -> Self {
         let location = start.location().clone();
+        let read_only = matches!(start, Start::ReadOnly(_));
         let (tx, rx) = worker::spawn(start, connector, timing, wake.clone(), author);
         Self {
             location,
+            read_only,
             tx,
             rx,
             wake,
@@ -87,6 +100,7 @@ impl Opening {
                     reports,
                     findings: None,
                     exported: None,
+                    read_only: self.read_only.then_some(ReadOnly::Outdated),
                 }))
             }
             Ok(Reply::OpenFailed(failure)) => OpeningState::Failed(failure),
@@ -138,6 +152,9 @@ pub struct Session {
     findings: Option<Box<Findings>>,
     /// Dernier export reçu, qui peut ne plus correspondre au projet affiché.
     exported: Option<Box<Exported>>,
+    /// Plus rien n'est envoyé à la base : chaque modification est ignorée. L'interface le dit
+    /// avant d'en arriver là.
+    read_only: Option<ReadOnly>,
 }
 
 /// Le projet affiché vient d'être remplacé.
@@ -161,6 +178,8 @@ pub enum Event {
     Applied,
     Discarded,
     Refused(Asked, Failure),
+    /// Proposer de figer le projet sur cette version : base d'équipe, à son responsable, une fois.
+    OfferPin(archibald_store::Pin),
 }
 
 impl Session {
@@ -250,6 +269,9 @@ impl Session {
     }
 
     pub fn begin(&mut self, title: String) {
+        if self.read_only.is_some() {
+            return;
+        }
         self.move_with(Request::Begin(title));
     }
 
@@ -266,15 +288,46 @@ impl Session {
     }
 
     pub fn apply(&mut self, application: Application) {
+        if self.read_only.is_some() {
+            return;
+        }
         self.move_with(Request::Apply(Box::new(application)));
     }
 
+    /// Fige le projet sur `pin`, ou le laisse libre ; la question ne sera plus posée.
+    pub fn answer_pin(&mut self, pin: Option<archibald_store::Pin>) {
+        let _ = self.tx.send(Request::AnswerPin(pin));
+    }
+
     pub fn discard_transaction(&mut self, id: TransactionId) {
+        if self.read_only.is_some() {
+            return;
+        }
         self.move_with(Request::Discard(id));
     }
 
     pub fn failure(&self) -> Option<&Failure> {
         self.failure.as_ref()
+    }
+
+    pub fn read_only(&self) -> Option<ReadOnly> {
+        self.read_only
+    }
+
+    /// Le format du projet est plus récent que celui de cette version : ce qui reste à écrire ne
+    /// le sera jamais, et réessayer n'y changerait rien.
+    fn outdated_by_newer(&mut self) {
+        if matches!(self.read_only, Some(ReadOnly::Newer { .. })) {
+            return;
+        }
+        let lost = self.pending();
+        self.acked = self.sent;
+        self.failure = None;
+        self.offline = None;
+        self.stale = false;
+        self.read_only = Some(ReadOnly::Newer { lost });
+        // Le fil oublie sa file d'attente ; la relecture qui suit échoue sans conséquence.
+        let _ = self.tx.send(Request::DiscardAndLoad);
     }
 
     pub fn offline(&self) -> Option<&Failure> {
@@ -299,18 +352,27 @@ impl Session {
     }
 
     pub fn execute(&mut self, command: Command) -> Result<ChangeSet, CommandError> {
+        if self.read_only.is_some() {
+            return Ok(ChangeSet(Vec::new()));
+        }
         let changes = self.workspace.execute(command)?;
         self.send(&changes);
         Ok(changes)
     }
 
     pub fn undo(&mut self) {
+        if self.read_only.is_some() {
+            return;
+        }
         if let Some(changes) = self.workspace.undo() {
             self.send(&changes);
         }
     }
 
     pub fn redo(&mut self) {
+        if self.read_only.is_some() {
+            return;
+        }
         if let Some(changes) = self.workspace.redo() {
             self.send(&changes);
         }
@@ -391,6 +453,23 @@ impl Session {
     }
 
     fn receive(&mut self, reply: Reply, may_reload: bool) -> Option<Reloaded> {
+        let newer = |failure: &Failure| failure.kind == FailureKind::NewerSchema;
+        match &reply {
+            Reply::WriteFailed(f)
+            | Reply::LoadFailed(f)
+            | Reply::Refused(_, f)
+            | Reply::Connection(Some(f))
+                if newer(f) =>
+            {
+                if let Reply::Refused(Asked::Move, _) = reply {
+                    self.moving = false;
+                }
+                self.loading = false;
+                self.outdated_by_newer();
+                return None;
+            }
+            _ => {}
+        }
         match reply {
             Reply::Written { seq, at } => {
                 self.acked = self.acked.max(seq);
@@ -431,6 +510,7 @@ impl Session {
                 self.events.push(Event::Refused(asked, failure));
             }
             Reply::Connection(offline) => self.offline = offline,
+            Reply::OfferPin(pin) => self.events.push(Event::OfferPin(pin)),
             Reply::LoadFailed(failure) => {
                 self.loading = false;
                 self.offline = Some(failure);

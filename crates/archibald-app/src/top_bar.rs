@@ -35,6 +35,8 @@ pub struct TopBar<'a> {
     pub lang: Lang,
     pub settings: &'a Settings,
     pub inspector_open: bool,
+    /// Démarrée par un lanceur : les versions se gèrent d'ici.
+    pub versions: bool,
 }
 
 impl TopBar<'_> {
@@ -285,7 +287,7 @@ impl TopBar<'_> {
             out.push(Action::ShowHistory);
         }
         ui.separator();
-        preferences_menu(ui, self.lang, self.settings, out);
+        preferences_menu(ui, self.lang, self.settings, self.versions, out);
         let help = keys(self.lang, "keys.help");
         if widgets::menu_item(ui, tr("shortcuts.title"), Some(&help), true) {
             out.push(Action::ShowShortcuts);
@@ -378,7 +380,13 @@ fn separator(ui: &mut Ui, palette: &Palette) {
 }
 
 /// Thème, langue, taille de l'interface et animations.
-pub fn preferences_menu(ui: &mut Ui, lang: Lang, settings: &Settings, out: &mut Vec<Action>) {
+pub fn preferences_menu(
+    ui: &mut Ui,
+    lang: Lang,
+    settings: &Settings,
+    versions: bool,
+    out: &mut Vec<Action>,
+) {
     ui.menu_button(lang.tr("app.theme"), |ui| {
         for theme in ThemeChoice::ALL {
             let selected = settings.theme == theme;
@@ -415,4 +423,7 @@ pub fn preferences_menu(ui: &mut Ui, lang: Lang, settings: &Settings, out: &mut 
             }
         }
     });
+    if versions && widgets::menu_item(ui, lang.tr("versions.menu"), None, true) {
+        out.push(Action::ShowVersions);
+    }
 }
