@@ -6,6 +6,8 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+## [0.2.0] - 2026-12-19
+
 ### Ajouts
 
 - **Un projet n'est mis à jour que si vous le décidez.** Ouvrir un projet enregistré par une
@@ -51,7 +53,9 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 - **« Déplacer vers… » pose les éléments à côté de ce que contient déjà la destination**, et non
   plus à la place qu'ils avaient dans leur ancien système : ils ne recouvrent plus d'autres
   éléments.
-
+- **ArchiBald s'installe désormais avec son lanceur.** Téléchargez une fois `ArchiBald-Launcher-…`
+  pour votre système : il installe cette version et les suivantes, et ouvre chaque projet avec la
+  version qui lui convient. Les archives `ArchiBald-…` sont les versions qu'installe le lanceur.
 - **Des noms plus clairs pour les métadonnées dans l'inspecteur.** Un système affiche désormais
   « Métadonnées héritées » (avec le système d'où vient chacune), « Métadonnées propres » et
   « Métadonnées transmises au contenu », qui remplace « Champs définis ici » et précise que chaque
@@ -89,5 +93,6 @@ Première version publique.
 - **Clavier et lecteurs d'écran.** Tout se fait au clavier (F1 liste les raccourcis) et chaque
   commande a un nom accessible.
 
-[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...HEAD
+[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0

@@ -6,6 +6,8 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 
 - **Projects are updated only when you say so.** Opening a project saved by an older version now
@@ -45,7 +47,9 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 - **"Move to…" places items beside what the destination already contains**, instead of where they
   were in their former system, so they no longer land on top of other items.
-
+- **ArchiBald is now installed with its launcher.** Download `ArchiBald-Launcher-…` for your system
+  once: it installs this version and the next ones, and opens each project with the version that
+  fits it. The `ArchiBald-…` archives are the versions the launcher installs.
 - **Clearer metadata names in the inspector.** A system now shows "Inherited metadata" (with the
   system each one comes from), "Own metadata" and "Metadata passed down", which replaces "Fields
   defined here" and says that every system inside it is asked to fill them in.
@@ -81,5 +85,6 @@ First public version.
 - **Keyboard and screen readers.** Everything works from the keyboard (F1 lists the shortcuts) and
   every control has an accessible name.
 
-[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0
