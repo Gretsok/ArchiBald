@@ -66,6 +66,15 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] Version 0.1.0 publiée : trois archives et `SHA256SUMS`, liens du README valides, archive Windows téléchargée, somme vérifiée, application lancée
 - [x] `InitialPrompt.txt` retiré ; skill `archibald-flux-de-travail` pour les prochaines sessions
 
+## 5 · Lanceur et versions (conception : `docs/lanceur-et-versions.md`)
+- [x] Conception décidée avec l'utilisateur (19 décembre)
+- [ ] **1** `store` : table `archibald_meta` figée, `FORMAT`, verrou de migration, format relu à la synchronisation, droits du responsable
+- [ ] **2** `archibald-versions` : numéros, choix de version, liste GitHub, téléchargement vérifié, installation atomique
+- [ ] **3** `archibald-launcher` : `archibald`, `archibald-cli`, `archibald-mcp` ; `exec` ou enfant ; premier démarrage ; mise à jour de lui-même par ses propres versions
+- [ ] **4** `app` : Réglages → Versions, bandeaux, fenêtre de migration, proposition de figer, relance, « Connecter une IA » par le lanceur
+- [ ] **5** `cli` : `grants`, `pin`, `versions`
+- [ ] **6** `xtask` et publication : correctif sans changement de format, deux familles (`v…` et `launcher-v…`, « Latest » au lanceur), README
+
 ## Décisions
 | Sujet | Choix | Raison |
 |---|---|---|
@@ -81,3 +90,8 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 | Identité visuelle | « Atelier clair » : cartes blanches, ombres douces, accent vermillon, focus bleu, ressorts courts | Choisie par l'utilisateur parmi trois maquettes |
 | Conflits entre postes | Dernier écrit gagne, par champ | Pas d'édition simultanée du même champ attendue |
 | Couper (Ctrl+X) | Les éléments attendent, estompés, et se déplacent au collage avec leurs liens ; un second collage copie | Choix de l'utilisateur ; Échap annule |
+| Versions côte à côte | Un lanceur choisit la version de chaque projet (façon rustup) | Un projet d'équipe peut figer sa version ; « nouvelle installation pour une majeure » devient inutile |
+| Correctifs | Jamais de changement de schéma ni de sens des données | Toujours sûrs à proposer, même sur un projet figé |
+| Migration d'un projet | Toujours demandée, avec copie possible | Choix de l'utilisateur |
+| Droits sur un projet partagé | Ceux de PostgreSQL : le propriétaire du schéma migre et fige | L'application seule ne peut rien interdire |
+| Dépôt du lanceur | Crate du même workspace, publiée à part (`launcher-v…`, marquée « Latest ») | Même code et même CI ; on télécharge le lanceur, qui installe l'application (façon Unity Hub) |
