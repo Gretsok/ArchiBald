@@ -98,14 +98,16 @@ jamais vous bloquer.
 
 ## Installation
 
-Téléchargez l'archive de votre système depuis la
-[dernière version](https://github.com/Gretsok/ArchiBald/releases/latest) :
+Téléchargez le **lanceur d'ArchiBald** de votre système depuis la
+[dernière version](https://github.com/Gretsok/ArchiBald/releases/latest). Au premier démarrage, il
+installe ArchiBald, puis garde plusieurs versions côte à côte : chaque projet s'ouvre dans la
+version qui lui convient, et une équipe peut figer son projet sur une version.
 
 | Système | Téléchargement |
 |---|---|
-| Windows 10 et 11 (64 bits) | [ArchiBald-windows-x86_64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-windows-x86_64.zip) |
-| macOS 11 ou plus récent (puce Apple) | [ArchiBald-macos-arm64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-macos-arm64.zip) |
-| Linux (64 bits) | [ArchiBald-linux-x86_64.tar.gz](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-linux-x86_64.tar.gz) |
+| Windows 10 et 11 (64 bits) | [ArchiBald-Launcher-windows-x86_64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-Launcher-windows-x86_64.zip) |
+| macOS 11 ou plus récent (puce Apple) | [ArchiBald-Launcher-macos-arm64.zip](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-Launcher-macos-arm64.zip) |
+| Linux (64 bits) | [ArchiBald-Launcher-linux-x86_64.tar.gz](https://github.com/Gretsok/ArchiBald/releases/latest/download/ArchiBald-Launcher-linux-x86_64.tar.gz) |
 
 ArchiBald n'est pas encore signé par Apple ni par Microsoft : le premier lancement demande une
 étape de plus.
@@ -119,9 +121,10 @@ ArchiBald n'est pas encore signé par Apple ni par Microsoft : le premier lancem
 - **Linux** : décompressez, puis lancez `./archibald`. Il faut un pilote graphique avec Vulkan ou
   OpenGL.
 
-Chaque archive contient aussi `archibald-cli` et `archibald-mcp`, l'outil en ligne de commande et
-le serveur pour les IA. Le fichier `SHA256SUMS`, joint à chaque version, permet de vérifier ce que
-vous avez téléchargé.
+À côté, `archibald-cli` et `archibald-mcp` démarrent l'outil en ligne de commande et le serveur
+pour les IA de la bonne version, et `archibald-launcher` gère les versions installées
+(`archibald-launcher help`). Le fichier `SHA256SUMS`, joint à chaque version, permet de vérifier ce
+que vous avez téléchargé ; le lanceur vérifie ce qu'il installe.
 
 ## Premiers pas
 

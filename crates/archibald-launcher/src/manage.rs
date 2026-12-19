@@ -3,8 +3,12 @@
 
 use crate::{VERSION, pick_release, update};
 use archibald_i18n::Lang;
-use archibald_versions::{Client, Family, Layout, Line, Need, Platform, Version};
+use archibald_versions::{
+    ArchiveKind, CHECKSUMS, Client, Family, Layout, Line, Need, Platform, Version, expected_sha256,
+    verify_sha256,
+};
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::ExitCode;
 
 /// Ce que désigne `install` : `latest`, une version exacte, ou une lignée (`0.3`).
@@ -45,6 +49,7 @@ pub fn run(layout: &Layout, lang: Lang, args: Vec<OsString>) -> ExitCode {
         ["list"] => list(layout, lang),
         ["available"] => available(lang),
         ["install", spec] => install(layout, lang, spec),
+        ["install-file", path] => install_file(layout, lang, Path::new(path)),
         ["uninstall", version] => uninstall(layout, lang, version),
         ["default", version] => set_default(layout, lang, version),
         ["self-update"] => self_update(lang),
@@ -116,6 +121,56 @@ fn install(layout: &Layout, lang: Lang, spec: &str) -> Result<(), String> {
         lang.tr_with(
             "launcher.install_failed",
             &[("version", &version), ("reason", &e.to_string())],
+        )
+    })?;
+    println!(
+        "{}",
+        lang.tr_with(
+            "launcher.installed_ok",
+            &[("version", &manifest.version.to_string())]
+        )
+    );
+    Ok(())
+}
+
+/// Le genre d'archive, d'après son nom.
+pub fn archive_kind(path: &Path) -> Option<ArchiveKind> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if name.ends_with(".zip") {
+        Some(ArchiveKind::Zip)
+    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        Some(ArchiveKind::TarGz)
+    } else {
+        None
+    }
+}
+
+/// Installe une archive téléchargée à la main (sans réseau). Si le `SHA256SUMS` de la version est
+/// à côté, l'archive doit lui correspondre ; sinon elle s'installe, avec un avertissement.
+fn install_file(layout: &Layout, lang: Lang, path: &Path) -> Result<(), String> {
+    let shown = path.display().to_string();
+    let kind = archive_kind(path)
+        .ok_or_else(|| lang.tr_with("launcher.not_an_archive", &[("path", &shown)]))?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let sums = path.with_file_name(CHECKSUMS);
+    match std::fs::read_to_string(&sums)
+        .ok()
+        .and_then(|text| expected_sha256(&text, name))
+    {
+        Some(expected) if !verify_sha256(&bytes, &expected) => {
+            return Err(archibald_versions::Error::Checksum.to_string());
+        }
+        Some(_) => {}
+        None => eprintln!("{}", lang.tr("launcher.unverified")),
+    }
+    let manifest = layout.install_archive(&bytes, kind, None).map_err(|e| {
+        lang.tr_with(
+            "launcher.install_file_failed",
+            &[("path", &shown), ("reason", &e.to_string())],
         )
     })?;
     println!(

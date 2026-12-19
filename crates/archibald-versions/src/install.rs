@@ -85,6 +85,13 @@ impl Layout {
         self.versions_dir().join(version.to_string())
     }
 
+    /// Le manifeste d'une version installée.
+    pub fn manifest(&self, version: &Version) -> Result<Manifest, Error> {
+        Manifest::parse(&fs::read_to_string(
+            self.version_dir(version).join(MANIFEST),
+        )?)
+    }
+
     /// Les versions installées, de la plus ancienne à la plus récente. Un dossier sans manifeste
     /// lisible, ou dont le nom ne correspond pas à son manifeste, est ignoré.
     pub fn installed(&self) -> Result<Vec<Installed>, Error> {

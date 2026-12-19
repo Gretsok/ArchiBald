@@ -22,12 +22,18 @@ default_set = "Default version: {version}."
 default_cleared = "Default version: the newest installed."
 updated = "The launcher is updated to {version}."
 up_to_date = "The launcher is up to date ({version})."
+too_old = "ArchiBald {version} needs launcher {needed} or newer; this one is {current}. Update it: archibald-launcher self-update"
+not_an_archive = "{path} is not an ArchiBald archive (.zip or .tar.gz)."
+unverified = "No SHA256SUMS next to the archive: it is installed without being checked."
+install_file_failed = "{path} could not be installed: {reason}"
 usage = """
 Usage: archibald-launcher <command>
 
   list               installed versions
   available          published versions
   install <version>  install a version: 0.3.2, 0.3 (newest patch) or latest
+  install-file <archive>
+                     install a downloaded archive (checked against SHA256SUMS beside it)
   uninstall <version>
   default <version>  version to start by default (none: the newest installed)
   self-update        update the launcher

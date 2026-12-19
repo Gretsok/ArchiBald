@@ -80,7 +80,10 @@ dans `launcher.toml`, à côté. La version est choisie dans cet ordre :
 
 Une préversion n'est jamais choisie d'elle-même : seulement nommée, ou version par défaut. Chaque
 version installée a un manifeste `versions/<X.Y.Z>/version.toml` (`version`, `format`,
-`min_launcher`) ; `ARCHIBALD_HOME` remplace le dossier de données.
+`min_launcher`), écrit à la publication par `cargo xtask manifest` ; le lanceur refuse de démarrer
+une version qui demande un lanceur plus récent que lui, et dit de le mettre à jour.
+`ARCHIBALD_HOME` remplace le dossier de données ; `archibald-launcher install-file <archive>`
+installe une archive téléchargée à la main (vérifiée si son `SHA256SUMS` est à côté).
 
 Si la version voulue manque : pour l'application, le lanceur propose de l'installer (boîte de
 dialogue), puis la démarre ; pour la CLI et le serveur MCP, il écrit ce qui manque et la commande
@@ -189,4 +192,4 @@ code du store, partage la CI et `xtask`. Mais il est **publié à part**, avec s
 | 3 | `archibald-launcher` (nouvelle) | Les trois noms, `exec` / enfant, erreurs, premier démarrage, mise à jour de lui-même |
 | 4 | `app` | Réglages → Versions, bandeaux, fenêtre de migration, proposition de figer, relance, « Connecter une IA » |
 | 5 | `cli` | `grants`, `pin`, `upgrade` (les versions installées : `archibald-launcher`) |
-| 6 | `xtask`, CI | Règle du correctif, deux numéros (`bump app` ou `bump launcher`), deux familles d'archives, « Latest » au lanceur, liens du README |
+| 6 | `xtask`, CI | Règle du correctif, deux numéros (`bump` ou `bump launcher`), `version.toml` des archives (`cargo xtask manifest`), deux familles d'archives, « Latest » au lanceur, liens du README |

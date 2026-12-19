@@ -73,7 +73,7 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [~] **3** `archibald-launcher` (version 0.1.0) : `archibald`, `archibald-cli`, `archibald-mcp` ; `exec` ou enfant ; gestion des versions ; premier démarrage ; mise à jour de lui-même. Essayé pour de vrai : CLI et serveur MCP (stdio) au travers du lanceur, projet figé refusé, `+X.Y.Z`. Reste à voir : la boîte de dialogue de l'application, l'installation et la mise à jour du lanceur depuis une vraie version publiée (étape 6)
 - [ ] **4** `app` : Réglages → Versions, bandeaux, fenêtre de migration, proposition de figer, relance, « Connecter une IA » par le lanceur
 - [x] **5** `cli` : `grants <rôle>` (droits d'un membre sur PostgreSQL), `pin` (voir, figer, défiger ; responsable seulement), `upgrade --backup <fichier> | --no-backup` (mise à jour du format, copie à l'ancien format) ; la gestion des versions installées est dans `archibald-launcher`
-- [ ] **6** `xtask` et publication : correctif sans changement de format, deux familles (`v…` et `launcher-v…`, « Latest » au lanceur), README
+- [~] **6** `xtask` et publication : `cargo xtask <commande> [launcher]` (numéro, journaux et tags du lanceur à part), `bump patch` refusé si le format a changé (`[workspace.metadata.archibald] format`), `cargo xtask manifest` (`version.toml` des archives, `min_launcher`), workflow « Publication » à deux familles (`v…` jamais « Latest », `launcher-v…` « Latest », sommes séparées), règles des branches, README, `archibald-launcher install-file`, refus d'une version qui demande un lanceur plus récent. Reste : un essai à blanc du workflow, puis l'installation et la mise à jour du lanceur depuis les vraies versions publiées
 
 ## Décisions
 | Sujet | Choix | Raison |

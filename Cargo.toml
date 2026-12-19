@@ -10,6 +10,12 @@ license = "MIT"
 repository = "https://github.com/Gretsok/ArchiBald"
 publish = false
 
+# Publication de l'application (cargo xtask) : format des données de la dernière version publiée
+# (un correctif ne doit jamais le changer), et lanceur le plus ancien qui sait la démarrer.
+[workspace.metadata.archibald]
+format = 3
+min_launcher = "0.1.0"
+
 [workspace.dependencies]
 archibald-core = { path = "crates/archibald-core" }
 archibald-i18n = { path = "crates/archibald-i18n" }

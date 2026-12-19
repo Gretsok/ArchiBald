@@ -301,6 +301,22 @@ impl Launcher {
             ));
             ExitCode::FAILURE
         };
+        // Une version plus récente que ce lanceur peut attendre de lui ce qu'il ne sait pas faire.
+        match self.layout.manifest(version) {
+            Ok(manifest) if !launcher_suffices(&manifest.min_launcher) => {
+                self.message(&self.lang.tr_with(
+                    "launcher.too_old",
+                    &[
+                        ("version", &version.to_string()),
+                        ("needed", &manifest.min_launcher.to_string()),
+                        ("current", VERSION),
+                    ],
+                ));
+                return ExitCode::FAILURE;
+            }
+            Ok(_) => {}
+            Err(e) => return failed(e.to_string()),
+        }
         let mut command = Command::new(&path);
         command.args(&args);
         if let Some(dir) = launcher_dir() {
@@ -311,6 +327,11 @@ impl Launcher {
             Err(e) => failed(e.to_string()),
         }
     }
+}
+
+/// Ce lanceur est-il au moins de la version `needed` ?
+pub fn launcher_suffices(needed: &Version) -> bool {
+    Version::parse(VERSION).is_ok_and(|own| own >= *needed)
 }
 
 /// Dossier du lanceur en cours d'exécution.

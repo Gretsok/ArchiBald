@@ -8,6 +8,14 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ### Added
 
+- **Pin a project to a version of ArchiBald.** `archibald-cli pin my-project.archibald 0.3` keeps
+  every member of a team on the same version: newer versions are no longer offered to whoever
+  opens it, patches still are. Only the maintainer of the project can change it.
+- **Update a project explicitly.** A project saved by an older version is now read as it is, and
+  updated only on request: `archibald-cli upgrade my-project.archibald --backup copy.archibald`
+  keeps a copy at the old format, for the members still on the older version.
+- **Team rights on PostgreSQL.** `archibald-cli grants <role>` prints the rights that let a team
+  member read and change the project without updating or pinning it.
 - **Own metadata.** A system, the project included, can now have metadata of its own: fields it
   fills in for itself and does not pass down to the systems inside it. They appear in the
   inspector, on the system's card and in the exports, and AI assistants can create them too.

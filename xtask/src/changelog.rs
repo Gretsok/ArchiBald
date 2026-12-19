@@ -110,7 +110,8 @@ impl Changelog {
         })
     }
 
-    pub fn render(&self, flavor: Flavor, repository: &str) -> String {
+    /// `tag_prefix` : `v` pour l'application, `launcher-v` pour le lanceur.
+    pub fn render(&self, flavor: Flavor, repository: &str, tag_prefix: &str) -> String {
         let mut out = String::new();
         let mut block = |text: &str| {
             if !text.is_empty() {
@@ -129,7 +130,7 @@ impl Changelog {
         let mut later = flavor.unreleased.to_owned();
         let mut later_ref = "HEAD".to_owned();
         for release in &self.releases {
-            let tag = format!("v{}", release.version);
+            let tag = format!("{tag_prefix}{}", release.version);
             links.push(format!(
                 "[{later}]: {repository}/compare/{tag}...{later_ref}"
             ));
@@ -137,7 +138,10 @@ impl Changelog {
             later_ref = tag;
         }
         links.push(match self.releases.last() {
-            Some(first) => format!("[{later}]: {repository}/releases/tag/v{}", first.version),
+            Some(first) => format!(
+                "[{later}]: {repository}/releases/tag/{tag_prefix}{}",
+                first.version
+            ),
             None => format!("[{later}]: {repository}/commits/HEAD"),
         });
         block(&links.join("\n"));
@@ -273,7 +277,7 @@ First release.
     #[test]
     fn writes_back_with_fresh_links() {
         let log = Changelog::parse(SAMPLE, ENGLISH).unwrap();
-        let text = log.render(ENGLISH, REPO);
+        let text = log.render(ENGLISH, REPO, "v");
         assert!(text.starts_with("# Changelog\n\nAll notable changes.\n\n## [Unreleased]\n"));
         assert!(text.ends_with(
             "[Unreleased]: https://github.com/owner/repo/compare/v0.2.0...HEAD\n\
@@ -285,7 +289,7 @@ First release.
         assert_eq!(
             Changelog::parse(&text, ENGLISH)
                 .unwrap()
-                .render(ENGLISH, REPO),
+                .render(ENGLISH, REPO, "v"),
             text
         );
     }
@@ -299,7 +303,7 @@ First release.
             log.notes(&v("0.3.0")).unwrap(),
             "### Added\n\n- Dark theme."
         );
-        let text = log.render(ENGLISH, REPO);
+        let text = log.render(ENGLISH, REPO, "v");
         assert!(text.contains("## [Unreleased]\n\n## [0.3.0] - 2026-12-24\n\n### Added\n"));
         assert!(text.contains("[0.3.0]: https://github.com/owner/repo/compare/v0.2.0...v0.3.0"));
     }
@@ -328,7 +332,7 @@ First release.
         let log = Changelog::parse(french, FRENCH).unwrap();
         assert_eq!(log.notes(&v("0.1.0")).unwrap(), "Première version.");
         assert!(
-            log.render(FRENCH, REPO)
+            log.render(FRENCH, REPO, "v")
                 .contains("[Non publié]: https://github.com/owner/repo/compare/v0.1.0...HEAD")
         );
         assert!(Changelog::parse(french, ENGLISH).is_err());
@@ -340,7 +344,7 @@ First release.
             Changelog::parse("# Changelog\n\n## [Unreleased]\n\n- Start.\n", ENGLISH).unwrap();
         assert!(log.latest().is_none());
         assert!(
-            log.render(ENGLISH, REPO)
+            log.render(ENGLISH, REPO, "v")
                 .ends_with("[Unreleased]: https://github.com/owner/repo/commits/HEAD\n")
         );
     }

@@ -143,3 +143,26 @@ fn replacing_files_keeps_the_old_ones_aside() {
     assert!(!here.join("archibald.old").exists());
     assert!(here.join("autre.old").exists(), "seulement les nôtres");
 }
+
+#[test]
+fn archives_are_known_by_their_name() {
+    use crate::manage::archive_kind;
+    use archibald_versions::ArchiveKind;
+    use std::path::Path;
+    assert_eq!(
+        archive_kind(Path::new("a/ArchiBald-windows-x86_64.zip")),
+        Some(ArchiveKind::Zip)
+    );
+    assert_eq!(
+        archive_kind(Path::new("ArchiBald-linux-x86_64.TAR.GZ")),
+        Some(ArchiveKind::TarGz)
+    );
+    assert_eq!(archive_kind(Path::new("notes.txt")), None);
+}
+
+#[test]
+fn a_version_may_ask_for_a_newer_launcher() {
+    assert!(launcher_suffices(&v("0.0.1")));
+    assert!(launcher_suffices(&Version::parse(VERSION).unwrap()));
+    assert!(!launcher_suffices(&v("999.0.0")));
+}

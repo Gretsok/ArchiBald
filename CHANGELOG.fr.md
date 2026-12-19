@@ -8,6 +8,15 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ### Ajouts
 
+- **Figer un projet sur une version d'ArchiBald.** `archibald-cli pin mon-projet.archibald 0.3`
+  garde toute l'équipe sur la même version : les versions plus récentes ne sont plus proposées à
+  qui l'ouvre, les correctifs le restent. Seul le responsable du projet peut changer ce réglage.
+- **Mettre un projet à jour sur demande.** Un projet enregistré par une version plus ancienne est
+  désormais lu tel quel, et mis à jour seulement sur demande : `archibald-cli upgrade
+  mon-projet.archibald --backup copie.archibald` garde une copie à l'ancien format, pour les
+  membres restés sur l'ancienne version.
+- **Droits d'équipe sur PostgreSQL.** `archibald-cli grants <rôle>` écrit les droits qui
+  permettent à un membre de lire et modifier le projet sans pouvoir le mettre à jour ni le figer.
 - **Des métadonnées propres.** Un système, projet compris, peut maintenant avoir ses propres
   métadonnées : des champs qu'il renseigne pour lui seul, sans les transmettre aux systèmes qu'il
   contient. Elles figurent dans l'inspecteur, sur la carte du système et dans les exports, et les
