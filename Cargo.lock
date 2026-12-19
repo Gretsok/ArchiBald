@@ -288,6 +288,7 @@ dependencies = [
  "archibald-i18n",
  "archibald-store",
  "clap",
+ "rusqlite",
  "serde_json",
  "tempfile",
  "uuid",

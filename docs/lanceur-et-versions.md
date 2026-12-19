@@ -188,5 +188,5 @@ code du store, partage la CI et `xtask`. Mais il est **publié à part**, avec s
 | 2 | `archibald-versions` (nouvelle) | Choix de version, propositions, liste GitHub, téléchargement vérifié, installation atomique, manifeste |
 | 3 | `archibald-launcher` (nouvelle) | Les trois noms, `exec` / enfant, erreurs, premier démarrage, mise à jour de lui-même |
 | 4 | `app` | Réglages → Versions, bandeaux, fenêtre de migration, proposition de figer, relance, « Connecter une IA » |
-| 5 | `cli` | `grants`, `pin`, `versions` |
+| 5 | `cli` | `grants`, `pin`, `upgrade` (les versions installées : `archibald-launcher`) |
 | 6 | `xtask`, CI | Règle du correctif, deux numéros (`bump app` ou `bump launcher`), deux familles d'archives, « Latest » au lanceur, liens du README |
