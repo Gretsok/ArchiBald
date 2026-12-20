@@ -517,7 +517,8 @@ impl CanvasState {
         camera.zoom_at(t.view, anchor, zoom);
     }
 
-    /// Molette : zoom vers le curseur. Pavé tactile : deux doigts déplacent, pincer zoome.
+    /// Molette : zoom vers le curseur. Pavé tactile : deux doigts déplacent, pincer zoome. Le réglage
+    /// [`crate::WheelMode`] corrige la supposition quand elle se trompe.
     fn handle_scroll(&mut self, t: &Turn<'_, '_>, pointer: Pos2) {
         let (wheel, scroll, pinch, shift) = t.ui.input(|i| {
             for event in &i.events {
@@ -542,7 +543,7 @@ impl CanvasState {
         if pinch != 1.0 {
             camera.zoom_at(t.view, pointer, camera.zoom * pinch);
         } else if scroll != Vec2::ZERO {
-            if wheel && !shift {
+            if t.input.wheel.zooms(wheel, shift) {
                 let factor = (scroll.y / 220.0).exp();
                 camera.zoom_at(t.view, pointer, camera.zoom * factor);
             } else {

@@ -6,6 +6,13 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Choose what the mouse wheel does.** On a Mac, a mouse with smooth scrolling (Magic Mouse,
+  Logitech mice) looks like a trackpad, so its wheel panned the graph instead of zooming.
+  "Settings > Mouse wheel" sets it to "Zooms", "Pans the graph" or "Automatic", as before. Shift
+  still pans and pinching still zooms.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

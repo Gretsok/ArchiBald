@@ -28,7 +28,7 @@ use crate::{
     widgets::{self, Look},
 };
 use archibald_canvas::{
-    CanvasEvent, CanvasInput, CanvasState, Selection,
+    CanvasEvent, CanvasInput, CanvasState, Selection, WheelMode,
     theme::{Palette, motion::QUICK},
 };
 use archibald_core::{
@@ -106,6 +106,8 @@ pub struct Editor {
     reveal_after_move: Option<EntityId>,
     /// Animations du graphe, d'après les réglages.
     motion: bool,
+    /// Ce que fait la molette, d'après les réglages.
+    wheel: WheelMode,
 }
 
 impl Editor {
@@ -135,6 +137,7 @@ impl Editor {
             reveal_after_move: None,
             lost_undo: false,
             motion: true,
+            wheel: WheelMode::Auto,
         }
     }
 
@@ -338,6 +341,7 @@ impl Editor {
             ui.set_opacity(1.0);
         }
         self.motion = env.settings.motion.is_on();
+        self.wheel = env.settings.wheel.mode();
         let full = ui.max_rect();
         let palette = Palette::of(ui.ctx());
         ui.painter().rect_filled(full, 0.0, palette.panel);
@@ -469,6 +473,7 @@ impl Editor {
             flagged: &findings.flagged,
             marks: &findings.marks,
             motion: self.motion,
+            wheel: self.wheel,
         };
         let builder = UiBuilder::new().id_salt("canvas").max_rect(rect);
         let events = ui
@@ -1137,6 +1142,7 @@ impl Editor {
             flagged: &findings.flagged,
             marks: &findings.marks,
             motion: self.motion,
+            wheel: self.wheel,
         };
         let events = if system {
             self.canvas.create_system(&input)
