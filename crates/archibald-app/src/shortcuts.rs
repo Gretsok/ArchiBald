@@ -57,13 +57,8 @@ pub fn read(ctx: &Context, place: Place) -> Vec<Action> {
 }
 
 /// Nom traduit d'une combinaison (`Ctrl+Maj+Z`), avec la touche Commande sur Mac.
-pub fn keys(lang: Lang, key: &'static str) -> String {
-    let text = lang.tr(key);
-    if cfg!(target_os = "macos") {
-        text.replace("Ctrl", "Cmd")
-    } else {
-        text.to_owned()
-    }
+pub fn keys(ctx: &egui::Context, lang: Lang, key: &'static str) -> String {
+    archibald_canvas::command_key(ctx.os(), lang.tr(key))
 }
 
 const PROJECT: [(&str, &str); 9] = [
@@ -128,7 +123,7 @@ pub fn show(ctx: &Context, lang: Lang) -> bool {
                 .spacing([16.0, 4.0])
                 .show(ui, |ui| {
                     for (shortcut, text) in lines {
-                        let shortcut = keys(lang, shortcut);
+                        let shortcut = keys(ui.ctx(), lang, shortcut);
                         ui.horizontal(|ui| keycaps(ui, &shortcut))
                             .response
                             .widget_info(|| WidgetInfo::labeled(Role::Label, true, &shortcut));

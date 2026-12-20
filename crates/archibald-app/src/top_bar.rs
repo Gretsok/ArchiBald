@@ -190,7 +190,10 @@ impl TopBar<'_> {
         let tr = |key| self.lang.tr(key);
         let mut main = |ui: &mut Ui, look, icon, name, shortcut, action| {
             let response = widgets::button_with(ui, look, Some(icon), tr(name), compact);
-            if response.on_hover_text(keys(self.lang, shortcut)).clicked() {
+            if response
+                .on_hover_text(keys(ui.ctx(), self.lang, shortcut))
+                .clicked()
+            {
                 out.push(action);
             }
         };
@@ -239,7 +242,7 @@ impl TopBar<'_> {
                 Action::Pick(PickerPurpose::Search),
             ),
         ] {
-            let name = format!("{} ({})", tr(name), keys(self.lang, shortcut));
+            let name = format!("{} ({})", tr(name), keys(ui.ctx(), self.lang, shortcut));
             let response = ui
                 .add_enabled_ui(enabled, |ui| widgets::icon_button(ui, icon, &name))
                 .inner;
@@ -250,7 +253,10 @@ impl TopBar<'_> {
         separator(ui, palette);
         let mut main = |ui: &mut Ui, look, icon, name, shortcut, action| {
             let response = widgets::button_with(ui, look, Some(icon), tr(name), compact);
-            if response.on_hover_text(keys(self.lang, shortcut)).clicked() {
+            if response
+                .on_hover_text(keys(ui.ctx(), self.lang, shortcut))
+                .clicked()
+            {
                 out.push(action);
             }
         };
@@ -288,12 +294,12 @@ impl TopBar<'_> {
         }
         ui.separator();
         preferences_menu(ui, self.lang, self.settings, self.versions, out);
-        let help = keys(self.lang, "keys.help");
+        let help = keys(ui.ctx(), self.lang, "keys.help");
         if widgets::menu_item(ui, tr("shortcuts.title"), Some(&help), true) {
             out.push(Action::ShowShortcuts);
         }
         ui.separator();
-        let open = keys(self.lang, "keys.open");
+        let open = keys(ui.ctx(), self.lang, "keys.open");
         if widgets::menu_item(ui, tr("bar.open_other"), Some(&open), true) {
             out.push(Action::AskOpenProject);
         }

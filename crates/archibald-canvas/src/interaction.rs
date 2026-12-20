@@ -1001,7 +1001,8 @@ impl CanvasState {
                         _ => "canvas.cut_hint_many",
                     };
                     let n = count.to_string();
-                    let text = crate::menu::with_command_key(input.lang.tr_with(key, &[("n", &n)]));
+                    let text =
+                        crate::command_key(ui.ctx().os(), input.lang.tr_with(key, &[("n", &n)]));
                     let rect = pencil.hint(&text, false);
                     crate::accessibility::announce(ui, "hint", rect, &text);
                 }
