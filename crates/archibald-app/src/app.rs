@@ -260,6 +260,7 @@ impl ArchiBald {
             Action::SetLang(lang) => self.settings.lang = lang,
             Action::SetUiScale(scale) => self.settings.ui_scale = scale,
             Action::SetMotion(motion) => self.settings.motion = motion,
+            Action::SetWheel(wheel) => self.settings.wheel = wheel,
             Action::CloseProject => self.leave(ctx, Destination::Home),
             Action::AskNewProject => self.home.ask_new_project(),
             Action::AskRemote(location) => self.home.ask_remote(match location {

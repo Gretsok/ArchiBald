@@ -157,6 +157,36 @@ pub struct CanvasInput<'a> {
     /// Animations décoratives (apparitions, ressorts, pointillés qui avancent). Faux : tout se
     /// pose directement à sa place, pour qui préfère moins de mouvement.
     pub motion: bool,
+    /// Ce que fait la molette de la souris.
+    pub wheel: WheelMode,
+}
+
+/// Ce que fait un défilement sans touche (Maj déplace toujours, pincer zoome toujours).
+///
+/// La source d'un défilement se devine mal : sur macOS, une souris à défilement fluide (Magic
+/// Mouse, souris Logitech) se présente comme un pavé tactile, et sous Windows rien ne la dit.
+/// D'où le choix laissé à l'utilisateur quand la supposition se trompe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WheelMode {
+    /// Une molette zoome, un pavé tactile déplace le graphe.
+    #[default]
+    Auto,
+    /// Tout défilement zoome vers le curseur.
+    Zoom,
+    /// Tout défilement déplace le graphe.
+    Pan,
+}
+
+impl WheelMode {
+    /// Le défilement zoome-t-il, d'après la source devinée et la touche Maj ?
+    pub fn zooms(self, wheel: bool, shift: bool) -> bool {
+        !shift
+            && match self {
+                Self::Auto => wheel,
+                Self::Zoom => true,
+                Self::Pan => false,
+            }
+    }
 }
 
 /// Sort d'un élément dans la transaction relue.

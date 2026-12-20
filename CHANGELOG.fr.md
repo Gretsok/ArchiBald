@@ -6,6 +6,13 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+### Ajouts
+
+- **Choisir ce que fait la molette de la souris.** Sur Mac, une souris à défilement fluide (Magic
+  Mouse, souris Logitech) passe pour un pavé tactile : sa molette déplaçait le graphe au lieu de
+  zoomer. « Réglages > Molette de la souris » la règle sur « Zoome », « Déplace le graphe » ou
+  « Automatique », comme avant. Maj déplace toujours, pincer zoome toujours.
+
 ## [0.2.0] - 2026-12-19
 
 ### Ajouts

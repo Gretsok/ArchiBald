@@ -4,7 +4,7 @@
 mod gpu;
 
 use archibald_canvas::{
-    CanvasEvent, CanvasInput, CanvasState, ChangeMark,
+    CanvasEvent, CanvasInput, CanvasState, ChangeMark, WheelMode,
     theme::{self, Palette},
 };
 use archibald_core::*;
@@ -277,6 +277,7 @@ pub struct Host {
     pub typed: String,
     /// Animations décoratives : fausses par défaut, pour des captures stables.
     pub motion: bool,
+    pub wheel: WheelMode,
 }
 
 impl Host {
@@ -292,6 +293,7 @@ impl Host {
             neighbours: false,
             typed: String::new(),
             motion: false,
+            wheel: WheelMode::Auto,
         }
     }
 
@@ -312,6 +314,7 @@ impl Host {
             flagged: &self.flagged,
             marks: &self.marks,
             motion: self.motion,
+            wheel: self.wheel,
         };
         let events = self.canvas.show(ui, &input);
         for event in &events {

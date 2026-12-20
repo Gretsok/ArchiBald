@@ -2,7 +2,7 @@
 
 mod common;
 
-use archibald_canvas::{CanvasEvent, DraggedNodes};
+use archibald_canvas::{CanvasEvent, DraggedNodes, WheelMode};
 use archibald_core::*;
 use common::{Host, Shop, TestApp, harness};
 use egui::{
@@ -279,6 +279,68 @@ fn the_wheel_zooms_around_the_pointer() {
     t.h.run_steps(30);
     assert!(t.h.state().canvas.zoom(t.root) < 0.9);
     assert!(t.at(A).distance(at) < 1.5);
+}
+
+/// Un défilement de la molette (ou d'un pavé tactile) au-dessus du nœud A.
+fn scroll(t: &mut Small, unit: egui::MouseWheelUnit, source: egui::MouseWheelSource) {
+    let at = t.at(A);
+    t.h.hover_at(at);
+    t.h.run();
+    let delta = match unit {
+        egui::MouseWheelUnit::Line => vec2(0.0, -2.0),
+        _ => vec2(0.0, -60.0),
+    };
+    t.h.event(Event::MouseWheel {
+        unit,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source,
+        modifiers: Modifiers::NONE,
+    });
+    t.h.run_steps(30);
+}
+
+/// Sur macOS, une souris à défilement fluide (Magic Mouse, souris Logitech) est vue comme un pavé
+/// tactile : en automatique elle déplace le graphe. Réglée sur « zoomer », elle zoome.
+#[test]
+fn a_smooth_mouse_zooms_when_the_wheel_is_set_to_zoom() {
+    let mut t = small(false);
+    let (at, zoom) = (t.at(A), t.h.state().canvas.zoom(t.root));
+    scroll(
+        &mut t,
+        egui::MouseWheelUnit::Point,
+        egui::MouseWheelSource::Trackpad,
+    );
+    assert_eq!(t.h.state().canvas.zoom(t.root), zoom, "automatic: it pans");
+    assert!(t.at(A).distance(at) > 10.0, "automatic: it pans");
+
+    let mut t = small(false);
+    t.h.state_mut().wheel = WheelMode::Zoom;
+    t.h.run();
+    let (at, zoom) = (t.at(A), t.h.state().canvas.zoom(t.root));
+    scroll(
+        &mut t,
+        egui::MouseWheelUnit::Point,
+        egui::MouseWheelSource::Trackpad,
+    );
+    assert!(t.h.state().canvas.zoom(t.root) < zoom * 0.99);
+    assert!(t.at(A).distance(at) < 1.5, "zooms around the pointer");
+}
+
+/// Réglée sur « déplacer », même une vraie molette déplace le graphe.
+#[test]
+fn the_wheel_can_be_set_to_pan() {
+    let mut t = small(false);
+    t.h.state_mut().wheel = WheelMode::Pan;
+    t.h.run();
+    let (at, zoom) = (t.at(A), t.h.state().canvas.zoom(t.root));
+    scroll(
+        &mut t,
+        egui::MouseWheelUnit::Line,
+        egui::MouseWheelSource::Wheel,
+    );
+    assert_eq!(t.h.state().canvas.zoom(t.root), zoom);
+    assert!(t.at(A).distance(at) > 10.0);
 }
 
 #[test]

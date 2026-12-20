@@ -2,7 +2,7 @@
 
 mod common;
 
-use archibald_app::settings::{Motion, Settings};
+use archibald_app::settings::{Motion, Settings, Wheel};
 use archibald_core::{
     Command, Entity, EntityId, MetadataContent, NodeId, Passing, Project, System, TypeRef,
     Workspace,
@@ -398,6 +398,20 @@ fn reduced_motion_is_kept_and_windows_open_at_once() {
     let steps = app.harness.run();
     assert!(steps <= 3, "no transition: {steps} images");
     assert!(app.has("Raccourcis clavier"));
+}
+
+/// Une souris à défilement fluide passe pour un pavé tactile : le réglage force le zoom, et il est
+/// gardé au prochain lancement.
+#[test]
+fn wheel_choice_is_kept() {
+    let mut app = App::home(Options::default());
+    assert_eq!(app.harness.state().settings().wheel, Wheel::Auto);
+    app.click("Réglages");
+    app.click("Molette de la souris");
+    app.choose("Zoome");
+    assert_eq!(app.harness.state().settings().wheel, Wheel::Zoom);
+    let saved = Settings::load(&app.dir.path().join("settings.toml"));
+    assert_eq!(saved.wheel, Wheel::Zoom);
 }
 
 /// Les animations accompagnent un changement puis s'arrêtent : au repos, plus aucune image.

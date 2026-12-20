@@ -67,6 +67,36 @@ impl Motion {
     }
 }
 
+/// Ce que fait la molette de la souris sur le graphe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Wheel {
+    #[default]
+    Auto,
+    Zoom,
+    Pan,
+}
+
+impl Wheel {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Zoom, Self::Pan];
+
+    pub fn mode(self) -> archibald_canvas::WheelMode {
+        match self {
+            Self::Auto => archibald_canvas::WheelMode::Auto,
+            Self::Zoom => archibald_canvas::WheelMode::Zoom,
+            Self::Pan => archibald_canvas::WheelMode::Pan,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Auto => "app.wheel_auto",
+            Self::Zoom => "app.wheel_zoom",
+            Self::Pan => "app.wheel_pan",
+        }
+    }
+}
+
 /// Emplacement d'un projet récent. Le mot de passe d'une base distante n'y figure jamais : le type
 /// ne peut pas le contenir.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +182,7 @@ pub struct Settings {
     /// Taille de l'interface, en pour cent.
     pub ui_scale: u16,
     pub motion: Motion,
+    pub wheel: Wheel,
     /// Taille intérieure de la fenêtre, en points.
     pub window: Option<[f32; 2]>,
     pub inspector_width: f32,
@@ -165,6 +196,7 @@ impl Default for Settings {
             lang: None,
             ui_scale: 100,
             motion: Motion::default(),
+            wheel: Wheel::default(),
             window: None,
             inspector_width: 344.0,
             recents: Vec::new(),
@@ -271,6 +303,7 @@ mod tests {
             lang: Some(Lang::En),
             ui_scale: 150,
             motion: Motion::Reduced,
+            wheel: Wheel::Zoom,
             window: Some([1200.0, 800.0]),
             ..Settings::default()
         };

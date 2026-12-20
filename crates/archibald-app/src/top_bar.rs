@@ -5,7 +5,7 @@ use crate::{
     action::{Action, PickerPurpose},
     icons::Icon,
     session::Session,
-    settings::{Motion, Settings, ThemeChoice, UI_SCALES, system_lang},
+    settings::{Motion, Settings, ThemeChoice, UI_SCALES, Wheel, system_lang},
     shortcuts::keys,
     widgets::{self, Look},
 };
@@ -420,6 +420,14 @@ pub fn preferences_menu(
             let selected = settings.motion == motion;
             if widgets::menu_choice(ui, lang.tr(motion.label_key()), selected) {
                 out.push(Action::SetMotion(motion));
+            }
+        }
+    });
+    ui.menu_button(lang.tr("app.wheel"), |ui| {
+        for wheel in Wheel::ALL {
+            let selected = settings.wheel == wheel;
+            if widgets::menu_choice(ui, lang.tr(wheel.label_key()), selected) {
+                out.push(Action::SetWheel(wheel));
             }
         }
     });

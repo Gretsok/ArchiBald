@@ -3,7 +3,7 @@
 
 use crate::{
     draft::FieldKey,
-    settings::{Motion, ThemeChoice},
+    settings::{Motion, ThemeChoice, Wheel},
 };
 use archibald_canvas::Selection;
 use archibald_core::{Command, EntityId, NodeId, SystemId};
@@ -77,6 +77,7 @@ pub enum Action {
     SetLang(Option<Lang>),
     SetUiScale(u16),
     SetMotion(Motion),
+    SetWheel(Wheel),
     CloseProject,
     AskNewProject,
     AskOpenProject,
