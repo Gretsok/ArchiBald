@@ -868,7 +868,8 @@ fn cut_nodes_wait_then_move_where_they_are_pasted() {
     assert!(Fragment::from_text(&text).is_some_and(|f| f.cut));
     assert!(t.events().is_empty(), "couper ne supprime rien");
     assert!(t.label("Classe Classe").ends_with(", coupé"));
-    assert!(t.h.query_by_label_contains("Ctrl+V").is_some(), "l'invite");
+    let paste = archibald_canvas::command_key(t.h.ctx.os(), "Ctrl+V");
+    assert!(t.h.query_by_label_contains(&paste).is_some(), "l'invite");
 
     // Dans B, la classe arrive en personne : son identifiant ne change pas.
     t.select(t.b);

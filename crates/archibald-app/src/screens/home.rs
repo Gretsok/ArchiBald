@@ -245,13 +245,16 @@ impl Home {
                 ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
                 let new = widgets::button(ui, Look::Accent, Some(Icon::Plus), tr("home.new"));
                 if new
-                    .on_hover_text(keys(env.lang, "keys.new_project"))
+                    .on_hover_text(keys(ui.ctx(), env.lang, "keys.new_project"))
                     .clicked()
                 {
                     out.push(Action::AskNewProject);
                 }
                 let open = widgets::button(ui, Look::Outline, Some(Icon::Folder), tr("home.open"));
-                if open.on_hover_text(keys(env.lang, "keys.open")).clicked() {
+                if open
+                    .on_hover_text(keys(ui.ctx(), env.lang, "keys.open"))
+                    .clicked()
+                {
                     out.push(Action::AskOpenProject);
                 }
                 let remote = tr("home.remote");
@@ -322,7 +325,7 @@ impl Home {
                     let button = widgets::button(ui, Look::Quiet, Some(Icon::More), preferences);
                     widgets::show_menu(&button, |ui| {
                         preferences_menu(ui, env.lang, env.settings, env.updates.is_some(), out);
-                        let help = keys(env.lang, "keys.help");
+                        let help = keys(ui.ctx(), env.lang, "keys.help");
                         let title = env.lang.tr("shortcuts.title");
                         if widgets::menu_item(ui, title, Some(&help), true) {
                             out.push(Action::ShowShortcuts);

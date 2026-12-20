@@ -38,6 +38,7 @@ use text::{Advances, AtlasWatch, FontMeasure, NodeText};
 use theme::Palette;
 
 pub use clipboard::{DraggedNodes, move_into};
+pub use menu::command_key;
 
 /// Ce que l'utilisateur a demandé pendant cette image.
 #[derive(Clone, Debug, PartialEq)]

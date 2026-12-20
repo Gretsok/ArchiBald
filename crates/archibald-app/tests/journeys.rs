@@ -92,9 +92,11 @@ fn renaming_is_one_undo_step_and_escape_restores() {
     app.key(Key::Escape);
     system(app.project(), "Encaissement");
 
-    app.click("Annuler (Ctrl+Z)");
+    // Le nom du bouton suit le système vu par egui, comme dans l'application.
+    let os = app.harness.ctx.os();
+    app.click(&archibald_canvas::command_key(os, "Annuler (Ctrl+Z)"));
     system(app.project(), "Paiement");
-    app.click("Rétablir (Ctrl+Y)");
+    app.click(&archibald_canvas::command_key(os, "Rétablir (Ctrl+Y)"));
     system(app.project(), "Encaissement");
 }
 

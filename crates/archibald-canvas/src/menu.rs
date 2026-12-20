@@ -9,7 +9,7 @@ use crate::{
 use archibald_core::{ClassId, Command, DependencyId, EntityId, NodeId, SystemId};
 use egui::{
     Align, Button, Layout, Popup, PopupKind, Pos2, Rect, RichText, ScrollArea, SetOpenCommand,
-    UiBuilder, containers::menu::menu_style, vec2,
+    UiBuilder, containers::menu::menu_style, os::OperatingSystem, vec2,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,9 +44,13 @@ enum Choice {
 }
 
 /// Raccourci affiché : la touche Commande remplace Ctrl sur Mac.
-pub(crate) fn with_command_key(text: impl Into<String>) -> String {
+///
+/// Le système vient du contexte egui (`ctx.os()`), pas de la cible de compilation : l'application
+/// réelle y trouve celui de la machine, et les tests un système fixe, pour que les noms AccessKit
+/// et les captures soient les mêmes partout.
+pub fn command_key(os: OperatingSystem, text: impl Into<String>) -> String {
     let text = text.into();
-    match cfg!(target_os = "macos") {
+    match os == OperatingSystem::Mac {
         true => text.replace("Ctrl", "Cmd"),
         false => text,
     }
@@ -179,7 +183,7 @@ impl CanvasState {
             Target::Background(at) => {
                 menu.entry("canvas.menu_new_system", "S", || Choice::NewSystem(at));
                 menu.entry("canvas.menu_new_class", "C", || Choice::NewClass(at));
-                let paste = with_command_key(input.lang.tr("canvas.key_paste"));
+                let paste = command_key(menu.ui.ctx().os(), input.lang.tr("canvas.key_paste"));
                 menu.ui.add_enabled_ui(self.can_paste(), |ui| {
                     let text = input.lang.tr("canvas.menu_paste");
                     if ui.add(Button::new(text).shortcut_text(paste)).clicked() {
@@ -204,9 +208,9 @@ impl CanvasState {
                     }
                     menu.ui.separator();
                 }
-                let copy = with_command_key(input.lang.tr("canvas.key_copy"));
+                let copy = command_key(menu.ui.ctx().os(), input.lang.tr("canvas.key_copy"));
                 menu.entry("canvas.menu_copy", &copy, || Choice::Copy);
-                let cut = with_command_key(input.lang.tr("canvas.key_cut"));
+                let cut = command_key(menu.ui.ctx().os(), input.lang.tr("canvas.key_cut"));
                 menu.entry("canvas.menu_cut", &cut, || Choice::Cut);
                 menu.ui.separator();
                 let text = if several {
@@ -379,5 +383,18 @@ impl Entries<'_, '_> {
         self.entry("canvas.menu_add_attribute", "", attribute);
         let method = || Choice::Events(add_method(input, id));
         self.entry("canvas.menu_add_method", "", method);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_key_replaces_ctrl_on_mac_only() {
+        assert_eq!(command_key(OperatingSystem::Mac, "Ctrl+Maj+Z"), "Cmd+Maj+Z");
+        for os in [OperatingSystem::Windows, OperatingSystem::Nix] {
+            assert_eq!(command_key(os, "Ctrl+Maj+Z"), "Ctrl+Maj+Z");
+        }
     }
 }
