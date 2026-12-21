@@ -22,6 +22,7 @@ fn describing_a_huge_removal_stays_fast() {
                 name: format!("m{m}"),
                 description: String::new(),
                 order: m,
+                comment: String::new(),
             };
             for order in 0..2 {
                 removed.push(Entity::Parameter(Parameter {
@@ -31,12 +32,14 @@ fn describing_a_huge_removal_stays_fast() {
                     description: String::new(),
                     spec: TypeSpec::default(),
                     order,
+                    comment: String::new(),
                 }));
             }
             removed.push(Entity::ReturnValue(ReturnValue {
                 method: method.id,
                 description: String::new(),
                 spec: TypeSpec::default(),
+                comment: String::new(),
             }));
             removed.push(method.into());
         }

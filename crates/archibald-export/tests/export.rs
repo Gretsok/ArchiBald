@@ -25,6 +25,16 @@ fn system(
         description: description.into(),
         strict_dependencies: false,
         position: Position::new(x, y),
+        kind: archibald_core::SystemKind::Standard,
+        comment: String::new(),
+        links: Vec::new(),
+        target: None,
+        input: String::new(),
+        output: String::new(),
+        schedule: String::new(),
+        recurrence: String::new(),
+        http_method: archibald_core::HttpMethod::Unspecified,
+        route: String::new(),
     }
 }
 
@@ -37,6 +47,9 @@ fn class(n: u128, system: SystemId, name: &str, x: f32, y: f32) -> Class {
         attributes_exhaustive: false,
         methods_exhaustive: false,
         position: Position::new(x, y),
+        kind: archibald_core::ClassKind::Class,
+        comment: String::new(),
+        links: Vec::new(),
     }
 }
 
@@ -48,6 +61,7 @@ fn attribute(n: u128, class: ClassId, name: &str, order: i32, spec: TypeSpec) ->
         description: String::new(),
         spec,
         order,
+        comment: String::new(),
     }
 }
 
@@ -214,6 +228,7 @@ fn rich() -> Rich {
         name: "calculer".into(),
         description: "Total du panier.".into(),
         order: 0,
+        comment: String::new(),
     };
     let rate = Parameter {
         id: ParameterId(uuid(401)),
@@ -222,6 +237,7 @@ fn rich() -> Rich {
         description: "TVA applicable.".into(),
         spec: spec(external("f32"), Passing::Copy),
         order: 1,
+        comment: String::new(),
     };
     let items = Parameter {
         id: ParameterId(uuid(402)),
@@ -230,11 +246,13 @@ fn rich() -> Rich {
         description: String::new(),
         spec: spec(TypeRef::Class(product.id), Passing::Reference),
         order: 0,
+        comment: String::new(),
     };
     let result = ReturnValue {
         method: compute.id,
         description: "Montant TTC.".into(),
         spec: spec(TypeRef::Class(money.id), Passing::Unspecified),
+        comment: String::new(),
     };
 
     let mut entities: Vec<Entity> = vec![

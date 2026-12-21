@@ -153,6 +153,7 @@ pub(crate) fn add_attribute(input: &CanvasInput<'_>, class: ClassId) -> Vec<Canv
         description: String::new(),
         spec: TypeSpec::default(),
         order: existing.last().map_or(0, |a| a.order.saturating_add(1)),
+        comment: String::new(),
     };
     let id = EntityId::Attribute(attribute.id);
     vec![
@@ -170,6 +171,7 @@ pub(crate) fn add_method(input: &CanvasInput<'_>, class: ClassId) -> Vec<CanvasE
         name: free_name(input.lang.tr("canvas.new_method"), &taken),
         description: String::new(),
         order: existing.last().map_or(0, |m| m.order.saturating_add(1)),
+        comment: String::new(),
     };
     let id = EntityId::Method(method.id);
     vec![

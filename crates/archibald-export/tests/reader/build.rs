@@ -141,6 +141,7 @@ impl Build {
                 description: description.into(),
                 spec,
                 order: self.next as i32,
+                comment: String::new(),
             }
             .into(),
         );
@@ -162,6 +163,7 @@ impl Build {
                 name: name.into(),
                 description: description.into(),
                 order: self.next as i32,
+                comment: String::new(),
             }
             .into(),
         );
@@ -175,6 +177,7 @@ impl Build {
                     description: String::new(),
                     spec: spec.clone(),
                     order: self.next as i32,
+                    comment: String::new(),
                 }
                 .into(),
             );
@@ -185,6 +188,7 @@ impl Build {
                     method,
                     description: String::new(),
                     spec,
+                    comment: String::new(),
                 }
                 .into(),
             );

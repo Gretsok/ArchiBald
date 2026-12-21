@@ -430,6 +430,11 @@ metadata_not_applicable = "Ce champ ne s'applique pas à ce système."
 metadata_mismatch = "Cette valeur ne convient plus à ce champ."
 too_deep = "Les systèmes ne peuvent pas être imbriqués sur plus de 64 niveaux. Placez celui-ci plus haut."
 owner_is_fixed = "Cet élément ne peut pas changer de propriétaire."
+kind_not_allowed = "Ce genre d'Ã©lÃ©ment ne peut pas aller ici."
+invalid_reference = "Une rÃ©fÃ©rence doit viser un systÃ¨me existant, autre que le projet lui-mÃªme ou une autre rÃ©fÃ©rence."
+reference_above_target = "Une rÃ©fÃ©rence ne peut pas se placer plus haut que le systÃ¨me qu'elle vise."
+reference_not_endpoint = "Une rÃ©fÃ©rence ne peut Ãªtre ni le dÃ©part ni l'arrivÃ©e d'une dÃ©pendance. Reliez plutÃ´t le systÃ¨me qu'elle vise."
+type_too_deep = "Les types ne peuvent pas Ãªtre imbriquÃ©s sur plus de 8 niveaux."
 
 [upgrade]
 title = "Mettre ce projet à jour ?"

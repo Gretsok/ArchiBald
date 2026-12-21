@@ -59,6 +59,7 @@ fn returns(project: &Project) -> Vec<Command> {
             ..TypeSpec::default()
         },
         order: 0,
+        comment: String::new(),
     };
     let link = Dependency {
         id: DependencyId::new(),

@@ -482,11 +482,12 @@ impl Editor {
                 self.canvas.show(ui, &input)
             })
             .inner;
-        out.extend(events.into_iter().map(|e| self.action_of(e)));
+        out.extend(events.into_iter().filter_map(|e| self.action_of(e)));
     }
 
-    fn action_of(&self, event: CanvasEvent) -> Action {
-        match event {
+    /// `None` : rien à faire pour l'instant.
+    fn action_of(&self, event: CanvasEvent) -> Option<Action> {
+        Some(match event {
             CanvasEvent::Execute(command) => Action::Execute(command),
             CanvasEvent::OpenSystem(id) if self.session.is_removed(EntityId::System(id)) => {
                 Action::ExplainRemoved
@@ -505,7 +506,9 @@ impl Editor {
                 Action::Focus(FieldKey::new(EntityId::Dependency(id), Slot::Description))
             }
             CanvasEvent::Rename(id) => Action::Focus(FieldKey::new(id, Slot::Name)),
-        }
+            // traité par l'agent app-écrans
+            CanvasEvent::OpenReferenceTarget(_) | CanvasEvent::ShowReferences(_) => return None,
+        })
     }
 
     /// La sélection, sans ce qui n'est montré que pour mémoire.
@@ -1153,8 +1156,8 @@ impl Editor {
             let action = self.action_of(event);
             // Le champ « nom » du nouvel élément attend la prochaine image.
             match action {
-                Action::Execute(command) => self.execute(command, lang),
-                Action::Focus(key) => {
+                Some(Action::Execute(command)) => self.execute(command, lang),
+                Some(Action::Focus(key)) => {
                     self.inspector_open = true;
                     self.focus = Some(key);
                 }
@@ -1316,6 +1319,11 @@ fn error_key(error: &CommandError) -> &'static str {
         CommandError::MetadataNotApplicable => "command.metadata_not_applicable",
         CommandError::MetadataTypeMismatch => "command.metadata_mismatch",
         CommandError::OwnerIsFixed => "command.owner_is_fixed",
+        CommandError::KindNotAllowedHere => "command.kind_not_allowed",
+        CommandError::InvalidReference => "command.invalid_reference",
+        CommandError::ReferenceAboveTarget => "command.reference_above_target",
+        CommandError::ReferenceNotAnEndpoint => "command.reference_not_endpoint",
+        CommandError::TypeTooDeep => "command.type_too_deep",
     }
 }
 

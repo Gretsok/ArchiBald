@@ -1,4 +1,7 @@
-use crate::{EntityId, MetadataContent, MetadataField, MetadataFieldId, Project, SystemId};
+use crate::{
+    ClassKind, ContextLink, ContextLinkId, EntityId, IoDirection, LinkKind, MetadataContent,
+    MetadataField, MetadataFieldId, Project, SystemId, SystemKind,
+};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -26,6 +29,18 @@ pub enum DiagnosticKind {
     UndescribedDependency,
     /// Dépendances circulaires entre systèmes ; `target` est un système du cycle.
     DependencyCycle { systems: Vec<SystemId> },
+    /// Action ou point d'entrée dont ni l'entrée ni la sortie ne sont décrites.
+    MissingIo,
+    /// Tâche sans moment de lancement ni répétition.
+    MissingSchedule,
+    /// Point d'entrée HTTP sans route.
+    MissingRoute,
+    /// Énumération sans variante.
+    EmptyEnumeration,
+    /// Point d'entrée qu'aucune application ne contient.
+    EntryPointOutsideApplication,
+    /// Chemin local absolu ou qui sort du dossier du projet (`..`) ; `target` porte le lien.
+    LinkOutsideProject { link: ContextLinkId },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +62,8 @@ pub fn diagnose(project: &Project) -> Vec<Diagnostic> {
     undescribed_dependencies(project, &mut out);
     dependency_cycles(project, &mut out);
     missing_descriptions(project, &mut out);
+    node_kinds(project, &mut out);
+    links_outside_project(project, &mut out);
     out.sort_by_key(|d| Reverse(d.severity));
     out
 }
@@ -66,11 +83,11 @@ fn warning(target: EntityId, kind: DiagnosticKind) -> Diagnostic {
 fn missing_dependencies(project: &Project, out: &mut Vec<Diagnostic>) {
     // Beaucoup de types relient les mêmes systèmes : un seul calcul par couple.
     let mut satisfied = HashMap::new();
-    for (target, user, used) in project.type_references() {
-        let (Some(user), Some(used)) = (project.class(user), project.class(used)) else {
+    for (target, from, used) in project.type_uses() {
+        let Some(used) = project.class(used) else {
             continue;
         };
-        let (from, to) = (user.system, used.system);
+        let to = used.system;
         let satisfied = satisfied
             .entry((from, to))
             .or_insert_with(|| project.dependency_satisfied(from, to));
@@ -85,7 +102,11 @@ fn missing_dependencies(project: &Project, out: &mut Vec<Diagnostic>) {
 }
 
 fn missing_names(project: &Project, out: &mut Vec<Diagnostic>) {
-    let systems = project.systems().map(|e| (EntityId::System(e.id), &e.name));
+    // Une référence s'affiche sous le nom de sa cible : le sien est facultatif.
+    let systems = project
+        .systems()
+        .filter(|s| s.kind != SystemKind::Reference);
+    let systems = systems.map(|e| (EntityId::System(e.id), &e.name));
     let fields = project.metadata_fields();
     let fields = fields.map(|e| (EntityId::MetadataField(e.id), &e.name));
     let classes = project.classes().map(|e| (EntityId::Class(e.id), &e.name));
@@ -94,8 +115,14 @@ fn missing_names(project: &Project, out: &mut Vec<Diagnostic>) {
     let methods = project.methods().map(|e| (EntityId::Method(e.id), &e.name));
     let parameters = project.parameters();
     let parameters = parameters.map(|e| (EntityId::Parameter(e.id), &e.name));
+    let io = project.all_io_values();
+    let io = io.map(|e| (EntityId::IoValue(e.id), &e.name));
     let named = systems.chain(fields).chain(classes);
-    let named = named.chain(attributes).chain(methods).chain(parameters);
+    let named = named
+        .chain(attributes)
+        .chain(methods)
+        .chain(parameters)
+        .chain(io);
     out.extend(
         named
             .filter(|(_, name)| is_blank(name))
@@ -107,6 +134,7 @@ fn missing_names(project: &Project, out: &mut Vec<Diagnostic>) {
 fn duplicate_names(project: &Project, out: &mut Vec<Diagnostic>) {
     let systems = project
         .systems()
+        .filter(|s| s.kind != SystemKind::Reference)
         .filter_map(|s| Some((s.parent?, EntityId::System(s.id), &s.name)));
     let classes = project
         .classes()
@@ -133,6 +161,13 @@ fn missing_metadata(project: &Project, out: &mut Vec<Diagnostic>) {
     let mut pending: Vec<(SystemId, Rc<Vec<&MetadataField>>)> =
         vec![(project.root(), Rc::default())];
     while let Some((id, required)) = pending.pop() {
+        // Une référence ne porte aucune métadonnée, et ne contient rien.
+        if project
+            .system(id)
+            .is_some_and(|s| s.kind == SystemKind::Reference)
+        {
+            continue;
+        }
         let own = project.own_fields(id).into_iter().filter(|f| f.required);
         for field in required
             .iter()
@@ -166,14 +201,85 @@ fn undescribed_dependencies(project: &Project, out: &mut Vec<Diagnostic>) {
 }
 
 fn missing_descriptions(project: &Project, out: &mut Vec<Diagnostic>) {
-    let vague = project
-        .systems()
-        .filter(|s| s.parent.is_some() && is_blank(&s.description));
+    let vague = project.systems().filter(|s| {
+        s.parent.is_some() && s.kind != SystemKind::Reference && is_blank(&s.description)
+    });
     out.extend(vague.map(|s| Diagnostic {
         severity: Severity::Info,
         target: EntityId::System(s.id),
         kind: DiagnosticKind::MissingDescription,
     }));
+}
+
+fn info(target: EntityId, kind: DiagnosticKind) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Info,
+        target,
+        kind,
+    }
+}
+
+/// Ce que chaque genre de nœud gagne à préciser.
+fn node_kinds(project: &Project, out: &mut Vec<Diagnostic>) {
+    for system in project.systems() {
+        let target = EntityId::System(system.id);
+        let described = |text: &str| !is_blank(text);
+        let has_values = || {
+            [IoDirection::Input, IoDirection::Output]
+                .into_iter()
+                .any(|d| !project.io_values(system.id, d).is_empty())
+        };
+        if system.kind.has_io()
+            && !described(&system.input)
+            && !described(&system.output)
+            && !has_values()
+        {
+            out.push(info(target, DiagnosticKind::MissingIo));
+        }
+        match system.kind {
+            SystemKind::Task if !described(&system.schedule) && !described(&system.recurrence) => {
+                out.push(warning(target, DiagnosticKind::MissingSchedule));
+            }
+            SystemKind::HttpEndpoint if !described(&system.route) => {
+                out.push(warning(target, DiagnosticKind::MissingRoute));
+            }
+            _ => {}
+        }
+        let in_application = || {
+            let mut ancestors = project.ancestors_or_self(system.id).skip(1);
+            ancestors.any(|s| s.kind == SystemKind::Application)
+        };
+        if system.kind.is_entry_point() && !in_application() {
+            out.push(info(target, DiagnosticKind::EntryPointOutsideApplication));
+        }
+    }
+    let empty = project
+        .classes()
+        .filter(|c| c.kind == ClassKind::Enumeration && project.attributes_of(c.id).is_empty());
+    out.extend(empty.map(|c| warning(EntityId::Class(c.id), DiagnosticKind::EmptyEnumeration)));
+}
+
+fn links_outside_project(project: &Project, out: &mut Vec<Diagnostic>) {
+    let systems = project
+        .systems()
+        .map(|s| (EntityId::System(s.id), &s.links));
+    let classes = project.classes().map(|c| (EntityId::Class(c.id), &c.links));
+    for (target, links) in systems.chain(classes) {
+        let outside = links.iter().filter(|l| leaves_project(l));
+        out.extend(
+            outside.map(|l| warning(target, DiagnosticKind::LinkOutsideProject { link: l.id })),
+        );
+    }
+}
+
+/// Chemin local absolu (`/x`, `\\serveur`, `C:`) ou qui remonte au-dessus du dossier du projet.
+fn leaves_project(link: &ContextLink) -> bool {
+    if link.kind != LinkKind::LocalPath {
+        return false;
+    }
+    let path = link.target.trim();
+    let drive = path.as_bytes().get(1) == Some(&b':');
+    path.starts_with(['/', '\\']) || drive || path.split(['/', '\\']).any(|part| part == "..")
 }
 
 fn dependency_cycles(project: &Project, out: &mut Vec<Diagnostic>) {

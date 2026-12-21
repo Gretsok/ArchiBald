@@ -151,6 +151,7 @@ fn texts(entity: &Entity) -> Option<(&str, &str)> {
         Entity::Attribute(e) => (&e.name, &e.description),
         Entity::Method(e) => (&e.name, &e.description),
         Entity::Parameter(e) => (&e.name, &e.description),
+        Entity::IoValue(e) => (&e.name, &e.description),
         Entity::MetadataField(e) => (&e.name, &e.description),
         Entity::Dependency(e) => ("", &e.description),
         Entity::ReturnValue(e) => ("", &e.description),

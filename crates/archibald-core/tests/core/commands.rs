@@ -26,6 +26,7 @@ fn create_requires_existing_owner() {
     let orphan = ReturnValue {
         method,
         description: String::new(),
+        comment: String::new(),
         spec: TypeSpec::default(),
     };
     f.fails(
@@ -781,6 +782,7 @@ fn unsound_entities_are_not_a_project() {
         method: MethodId::new(),
         name: String::new(),
         description: String::new(),
+        comment: String::new(),
         spec: TypeSpec::default(),
         order: 0,
     };
@@ -795,6 +797,7 @@ fn unsound_entities_are_not_a_project() {
         ReturnValue {
             method,
             description: String::new(),
+            comment: String::new(),
             spec: spec(ghost),
         }
         .into(),

@@ -155,6 +155,7 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 description: String::new(),
                 spec,
                 order: next(last),
+                comment: String::new(),
             })
         }
         Slot::NewMethod => {
@@ -170,6 +171,7 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 name,
                 description: String::new(),
                 order: next(last),
+                comment: String::new(),
             })
         }
         Slot::NewParameter => {
@@ -185,6 +187,7 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 description: String::new(),
                 spec,
                 order: next(last),
+                comment: String::new(),
             })
         }
         Slot::NewField | Slot::NewOwnField => {
@@ -241,6 +244,7 @@ fn default_return_value(project: &Project, id: EntityId) -> Option<Entity> {
                 method,
                 description: String::new(),
                 spec: TypeSpec::default(),
+                comment: String::new(),
             })
         }),
         _ => None,

@@ -49,7 +49,10 @@ impl Kind {
             EntityId::Parameter(_) => Self::Parameter,
             EntityId::MetadataField(_) => Self::MetadataField,
             EntityId::Dependency(_) => Self::Dependency,
-            EntityId::MetadataValue(..) | EntityId::ReturnValue(_) => return None,
+            // Les entrées et sorties ne se désignent pas encore par l'IA.
+            EntityId::MetadataValue(..) | EntityId::ReturnValue(_) | EntityId::IoValue(_) => {
+                return None;
+            }
         })
     }
 }
@@ -58,6 +61,7 @@ pub fn kind_label(id: EntityId) -> &'static str {
     match id {
         EntityId::MetadataValue(..) => "metadata value",
         EntityId::ReturnValue(_) => "return value",
+        EntityId::IoValue(_) => "input or output",
         _ => Kind::of(id).map_or("element", Kind::label),
     }
 }
@@ -72,6 +76,7 @@ pub fn uuid_of(id: EntityId) -> Option<Uuid> {
         EntityId::Parameter(i) => i.0,
         EntityId::MetadataField(i) => i.0,
         EntityId::Dependency(i) => i.0,
+        EntityId::IoValue(i) => i.0,
         EntityId::MetadataValue(..) | EntityId::ReturnValue(_) => return None,
     })
 }
@@ -84,6 +89,7 @@ fn name_of(project: &Project, id: EntityId) -> Option<&str> {
         EntityId::Method(i) => &project.method(i)?.name,
         EntityId::Parameter(i) => &project.parameter(i)?.name,
         EntityId::MetadataField(i) => &project.metadata_field(i)?.name,
+        EntityId::IoValue(i) => &project.io_value(i)?.name,
         EntityId::Dependency(_) | EntityId::MetadataValue(..) | EntityId::ReturnValue(_) => {
             return None;
         }
@@ -102,6 +108,7 @@ pub fn owner_of(project: &Project, id: EntityId) -> Option<EntityId> {
         EntityId::MetadataField(i) => EntityId::System(project.metadata_field(i)?.owner),
         EntityId::MetadataValue(s, _) => EntityId::System(s),
         EntityId::Dependency(i) => EntityId::System(project.dependency(i)?.from),
+        EntityId::IoValue(i) => EntityId::System(project.io_value(i)?.owner),
     })
 }
 
@@ -442,6 +449,7 @@ pub mod tests {
             description: String::new(),
             spec: TypeSpec::default(),
             order: 0,
+            comment: String::new(),
         };
         let pay = Method {
             id: MethodId::new(),
@@ -449,6 +457,7 @@ pub mod tests {
             name: "pay".into(),
             description: String::new(),
             order: 0,
+            comment: String::new(),
         };
         let amount = Parameter {
             id: ParameterId::new(),
@@ -457,6 +466,7 @@ pub mod tests {
             description: String::new(),
             spec: TypeSpec::default(),
             order: 0,
+            comment: String::new(),
         };
         let layer = MetadataField {
             id: MetadataFieldId::new(),

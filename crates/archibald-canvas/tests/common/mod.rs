@@ -76,6 +76,7 @@ impl Shop {
                 description: String::new(),
                 spec: TypeSpec { ty, passing },
                 order,
+                comment: String::new(),
             }
             .into(),
         );
@@ -91,6 +92,7 @@ impl Shop {
                 name: name.into(),
                 description: String::new(),
                 order,
+                comment: String::new(),
             }
             .into(),
         );
@@ -106,6 +108,7 @@ impl Shop {
                         passing: Passing::Reference,
                     },
                     order: i as i32,
+                    comment: String::new(),
                 }
                 .into(),
             );
@@ -119,6 +122,7 @@ impl Shop {
                         ty: ret,
                         passing: Passing::Unspecified,
                     },
+                    comment: String::new(),
                 }
                 .into(),
             );
@@ -326,7 +330,9 @@ impl Host {
                         self.graph = parent;
                     }
                 }
-                CanvasEvent::Rename(_) => {}
+                CanvasEvent::Rename(_)
+                | CanvasEvent::OpenReferenceTarget(_)
+                | CanvasEvent::ShowReferences(_) => {}
             }
         }
         self.events.extend(events);

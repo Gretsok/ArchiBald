@@ -34,6 +34,7 @@ fn big() -> (Project, SystemId) {
                     description: "Une description de longueur ordinaire".into(),
                     spec: TypeSpec::default(),
                     order: a,
+                    comment: String::new(),
                 }));
             }
             created.push(Change::created(class));

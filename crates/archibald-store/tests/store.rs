@@ -185,6 +185,7 @@ fn sample() -> Sample {
         description: String::new(),
         spec,
         order,
+        comment: String::new(),
     };
     let att_ext = att(
         c1.id,
@@ -211,6 +212,7 @@ fn sample() -> Sample {
         name: "run".into(),
         description: "d".into(),
         order: 0,
+        comment: String::new(),
     };
     let m2 = Method {
         id: MethodId::new(),
@@ -218,6 +220,7 @@ fn sample() -> Sample {
         name: "stop".into(),
         description: String::new(),
         order: 1,
+        comment: String::new(),
     };
     let m3 = Method {
         id: MethodId::new(),
@@ -225,6 +228,7 @@ fn sample() -> Sample {
         name: "noop".into(),
         description: String::new(),
         order: 0,
+        comment: String::new(),
     };
     let p1 = Parameter {
         id: ParameterId::new(),
@@ -236,6 +240,7 @@ fn sample() -> Sample {
             passing: Passing::Copy,
         },
         order: 0,
+        comment: String::new(),
     };
     let p2 = Parameter {
         id: ParameterId::new(),
@@ -247,6 +252,7 @@ fn sample() -> Sample {
             passing: Passing::Unspecified,
         },
         order: 1,
+        comment: String::new(),
     };
     let r1 = ReturnValue {
         method: m1.id,
@@ -255,6 +261,7 @@ fn sample() -> Sample {
             ty: TypeRef::Class(c1.id),
             passing: Passing::Reference,
         },
+        comment: String::new(),
     };
     let r2 = ReturnValue {
         method: m2.id,
@@ -263,6 +270,7 @@ fn sample() -> Sample {
             ty: TypeRef::External("()".into()),
             passing: Passing::Unspecified,
         },
+        comment: String::new(),
     };
     let ids = (
         a.id,
@@ -367,6 +375,7 @@ fn unicode_and_quotes_survive() {
                 passing: Passing::Copy,
             },
             order: i32::MIN,
+            comment: String::new(),
         };
         p.apply(&ChangeSet(vec![
             Change::created(sys),
@@ -409,6 +418,7 @@ fn incremental_commits_match_expected_state() {
                 passing: Passing::Copy,
             },
             order: 0,
+            comment: String::new(),
         };
         let dep2 = Dependency {
             id: DependencyId::new(),
@@ -741,6 +751,7 @@ fn writes_against_entities_deleted_elsewhere() {
             description: String::new(),
             spec: TypeSpec::default(),
             order: 0,
+            comment: String::new(),
         };
         let r = b.commit(&ChangeSet(vec![Change::created(att)]));
         assert!(matches!(r, Err(StoreError::Conflict(_))), "{r:?}");
@@ -862,6 +873,7 @@ fn type_cycle_in_one_change_set_is_accepted() {
                 passing: Passing::Unspecified,
             },
             order: 0,
+            comment: String::new(),
         };
         // L'attribut de K1 vise K2, créé plus tard dans le même ChangeSet.
         let cs = ChangeSet(vec![

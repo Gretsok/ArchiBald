@@ -101,6 +101,7 @@ impl Ctx<'_> {
                 self.system_path(d.to).unwrap_or_else(|| "?".into())
             ),
             Entity::MetadataField(f) => under(self.system_path(f.owner), &f.name),
+            Entity::IoValue(v) => under(self.system_path(v.owner), &v.name),
             Entity::MetadataValue(v) => {
                 let field = self.projects.iter().find_map(|p| p.metadata_field(v.field));
                 under(
@@ -136,6 +137,7 @@ impl Ctx<'_> {
                 format!("{} → {}", n(d.from), n(d.to))
             }
             Entity::MetadataField(f) => self.name(&f.name),
+            Entity::IoValue(v) => self.name(&v.name),
             Entity::MetadataValue(v) => self
                 .projects
                 .iter()
@@ -157,6 +159,10 @@ impl Ctx<'_> {
             TypeRef::Class(id) => self
                 .class_path(*id)
                 .unwrap_or_else(|| self.t("export.unknown_type").to_owned()),
+            TypeRef::List(item) => format!("List<{}>", self.type_text(item)),
+            TypeRef::Map(key, value) => {
+                format!("Map<{}, {}>", self.type_text(key), self.type_text(value))
+            }
         }
     }
 
@@ -241,6 +247,11 @@ impl Ctx<'_> {
             (Entity::ReturnValue(r), Field::Description) => text(&r.description),
             (Entity::ReturnValue(r), Field::Type) => Some(self.type_text(&r.spec.ty)),
             (Entity::ReturnValue(r), Field::Passing) => Some(self.passing_text(r.spec.passing)),
+            (Entity::IoValue(v), Field::Name) => text(&v.name),
+            (Entity::IoValue(v), Field::Description) => text(&v.description),
+            (Entity::IoValue(v), Field::Type) => Some(self.type_text(&v.spec.ty)),
+            (Entity::IoValue(v), Field::Passing) => Some(self.passing_text(v.spec.passing)),
+            (Entity::IoValue(v), Field::Order) => Some(v.order.to_string()),
             _ => None,
         }
     }
@@ -271,6 +282,16 @@ impl Ctx<'_> {
             Field::MethodsExhaustive => "export.fl_methods_exhaustive",
             Field::Type => "export.fl_type",
             Field::Passing => "export.fl_passing",
+            Field::Comment => "export.fl_comment",
+            Field::Links => "export.fl_links",
+            Field::Target => "export.fl_target",
+            Field::Input => "export.fl_input",
+            Field::Output => "export.fl_output",
+            Field::Schedule => "export.fl_schedule",
+            Field::Recurrence => "export.fl_recurrence",
+            Field::HttpMethod => "export.fl_http_method",
+            Field::Route => "export.fl_route",
+            Field::Direction => "export.fl_direction",
         })
     }
 }
@@ -304,7 +325,7 @@ pub(crate) fn fields_of(e: &Entity) -> &'static [Field] {
         ],
         Entity::MetadataValue(_) => &[Field::Content],
         Entity::Dependency(_) => &[Field::From, Field::To, Field::Description],
-        Entity::Attribute(_) | Entity::Parameter(_) => &[
+        Entity::Attribute(_) | Entity::Parameter(_) | Entity::IoValue(_) => &[
             Field::Name,
             Field::Description,
             Field::Type,
@@ -342,6 +363,7 @@ enum Kind {
     Dependency,
     Field,
     Value,
+    IoValue,
 }
 
 fn kind_of(e: &Entity) -> Kind {
@@ -355,6 +377,7 @@ fn kind_of(e: &Entity) -> Kind {
         Entity::Dependency(_) => Kind::Dependency,
         Entity::MetadataField(_) => Kind::Field,
         Entity::MetadataValue(_) => Kind::Value,
+        Entity::IoValue(_) => Kind::IoValue,
     }
 }
 
@@ -369,6 +392,7 @@ fn kind_label_key(k: Kind) -> &'static str {
         Kind::Dependency => "export.kind_dependency",
         Kind::Field => "export.kind_field",
         Kind::Value => "export.kind_value",
+        Kind::IoValue => "export.kind_io_value",
     }
 }
 
@@ -383,6 +407,7 @@ fn item_keys(k: Kind) -> (&'static str, &'static str) {
         Kind::Dependency => ("export.item_dependency_one", "export.item_dependency_many"),
         Kind::Field => ("export.item_field_one", "export.item_field_many"),
         Kind::Value => ("export.item_value_one", "export.item_value_many"),
+        Kind::IoValue => ("export.item_io_value_one", "export.item_io_value_many"),
     }
 }
 

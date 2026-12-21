@@ -363,6 +363,7 @@ mod tests {
                 description: String::new(),
                 spec: TypeSpec::default(),
                 order: 0,
+                comment: String::new(),
             })]));
         }
         let mut workspace = Workspace::new(project);

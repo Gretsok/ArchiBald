@@ -2,8 +2,11 @@
 //!
 //! Un [`Fragment`] garde les nœuds copiés avec tout ce qu'ils contiennent. Le coller ne force
 //! rien : ce qui n'a plus de sens là où il arrive (une dépendance vers un ancêtre, la valeur d'un
-//! champ qui ne s'y applique pas, un type vers une classe absente) est laissé de côté ou ramené à
-//! un nom. La commande obtenue reste soumise aux règles habituelles de [`Workspace::execute`].
+//! champ qui ne s'y applique pas, un type vers une classe absente, une référence dont la cible
+//! manque) est laissé de côté ou ramené à un nom. Une référence copiée garde sa cible. La commande
+//! obtenue reste soumise aux règles habituelles de [`Workspace::execute`] : un collage qui les
+//! enfreindrait (un système ordinaire dans un système externe, une référence au-dessus de sa
+//! cible) est refusé en entier.
 
 use crate::*;
 use serde::{Deserialize, Serialize};
@@ -16,7 +19,7 @@ const VERSION: u32 = 1;
 const MAX_TEXT: usize = 64 << 20;
 
 /// Des nœuds d'un graphe avec tout ce qu'ils contiennent : sous-systèmes, classes et leurs
-/// membres, champs de métadonnées et valeurs, dépendances qui en partent.
+/// membres, entrées et sorties, champs de métadonnées et valeurs, dépendances qui en partent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fragment {
     /// Racine du projet d'origine.
@@ -93,6 +96,12 @@ impl Fragment {
             }
         }
         for id in &systems {
+            for direction in [IoDirection::Input, IoDirection::Output] {
+                let values = project.io_values(*id, direction).into_iter();
+                values.for_each(|v| add(Some(v.clone().into())));
+            }
+        }
+        for id in &systems {
             let leaving = project.dependencies_touching(*id).filter(|d| d.from == *id);
             leaving.for_each(|d| add(Some(d.clone().into())));
             let values = project.values_of_system(*id);
@@ -102,7 +111,7 @@ impl Fragment {
         let copied: HashSet<_> = classes.into_iter().collect();
         let outside: BTreeMap<_, _> = entities
             .iter()
-            .filter_map(|e| e.type_spec()?.class())
+            .flat_map(|e| e.type_spec().map(TypeSpec::classes).unwrap_or_default())
             .filter(|id| !copied.contains(id))
             .filter_map(|id| Some((id, project.class(id)?.name.clone())))
             .collect();
@@ -240,6 +249,11 @@ fn tops(project: &Project, nodes: &[NodeId]) -> Vec<NodeId> {
         .collect()
 }
 
+/// Un lien copié est un nouveau lien : il garde sa cible, pas son identifiant.
+fn renew_links(links: &mut [ContextLink]) {
+    links.iter_mut().for_each(|l| l.id = ContextLinkId::new());
+}
+
 /// Translation qui amène le coin haut-gauche d'un ensemble de positions en `at`.
 struct Shift {
     x: f32,
@@ -357,6 +371,11 @@ impl<'a> Copier<'a> {
             if self.systems.contains_key(&id) {
                 continue;
             }
+            // Une référence garde sa cible : là où celle-ci manque, elle n'a plus de sens.
+            let target = systems.get(&id).and_then(|s| s.target);
+            if target.is_some_and(|t| self.project.system(t).is_none()) {
+                continue;
+            }
             self.systems.insert(id, SystemId::new());
             order.push(id);
             queue.extend(children.get(&id).into_iter().flatten().copied());
@@ -401,6 +420,7 @@ impl<'a> Copier<'a> {
             };
             let mut system = (*original).clone();
             system.id = self.systems[id];
+            renew_links(&mut system.links);
             match arrivals.get(&NodeId::System(*id)) {
                 Some(name) => {
                     system.parent = Some(self.graph);
@@ -438,6 +458,7 @@ impl<'a> Copier<'a> {
             {
                 let mut class = c.clone();
                 class.id = id;
+                renew_links(&mut class.links);
                 match arrivals.get(&NodeId::Class(c.id)) {
                     Some(name) => {
                         class.system = self.graph;
@@ -494,6 +515,21 @@ impl<'a> Copier<'a> {
         let mut values = HashSet::new();
         for e in entities {
             match e {
+                Entity::IoValue(v) => {
+                    if let Some(owner) = self.systems.get(&v.owner).copied()
+                        && members.insert(EntityId::IoValue(v.id))
+                    {
+                        create(
+                            IoValue {
+                                id: IoValueId::new(),
+                                owner,
+                                spec: self.retype(&v.spec),
+                                ..v.clone()
+                            }
+                            .into(),
+                        );
+                    }
+                }
                 Entity::Attribute(a) => {
                     if let Some(class) = self.classes.get(&a.class).copied()
                         && members.insert(EntityId::Attribute(a.id))
@@ -531,8 +567,8 @@ impl<'a> Copier<'a> {
                         create(
                             ReturnValue {
                                 method,
-                                description: r.description.clone(),
                                 spec: self.retype(&r.spec),
+                                ..r.clone()
                             }
                             .into(),
                         );
@@ -582,9 +618,17 @@ impl<'a> Copier<'a> {
         (outside && !self.project.is_ancestor_or_self(to, self.graph)).then_some(to)
     }
 
-    /// Le type visera la copie de sa classe, l'original s'il est dans le projet, ou son nom.
+    /// Chaque classe du type visera sa copie, l'original s'il est dans le projet, ou son nom.
     fn retype(&self, spec: &TypeSpec) -> TypeSpec {
-        let ty = match &spec.ty {
+        TypeSpec {
+            ty: self.retype_ref(&spec.ty),
+            passing: spec.passing,
+        }
+    }
+
+    /// Récursif : la profondeur d'un type relu est bornée par celle que lit `serde_json`.
+    fn retype_ref(&self, ty: &TypeRef) -> TypeRef {
+        match ty {
             TypeRef::Class(id) => match self.classes.get(id) {
                 Some(copy) => TypeRef::Class(*copy),
                 None if self.project.class(*id).is_some() => TypeRef::Class(*id),
@@ -592,11 +636,12 @@ impl<'a> Copier<'a> {
                     .name_of(*id)
                     .map_or(TypeRef::Unspecified, TypeRef::External),
             },
+            TypeRef::List(item) => TypeRef::List(Box::new(self.retype_ref(item))),
+            TypeRef::Map(key, value) => TypeRef::Map(
+                Box::new(self.retype_ref(key)),
+                Box::new(self.retype_ref(value)),
+            ),
             other => other.clone(),
-        };
-        TypeSpec {
-            ty,
-            passing: spec.passing,
         }
     }
 

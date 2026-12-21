@@ -65,6 +65,12 @@ impl ClassLabels {
                 Some(class) if self.parse(&class.name, from) == *ty => class.name.trim().to_owned(),
                 _ => self.label(*id).to_owned(),
             },
+            TypeRef::List(item) => format!("List<{}>", self.display(project, item, from)),
+            TypeRef::Map(key, value) => format!(
+                "Map<{}, {}>",
+                self.display(project, key, from),
+                self.display(project, value, from)
+            ),
         }
     }
 

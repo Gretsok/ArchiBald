@@ -228,6 +228,7 @@ impl Planner {
             description: new.description.clone(),
             spec: self.spec(typed, &new.ty, new.passing, TypeSpec::default()),
             order: next_order(self.project().attributes_of(class).iter().map(|a| a.order)),
+            comment: String::new(),
         };
         self.create(&new.alias, attribute.into())
     }
@@ -239,6 +240,7 @@ impl Planner {
             name: new.name.clone(),
             description: new.description.clone(),
             order: next_order(self.project().methods_of(class).iter().map(|m| m.order)),
+            comment: String::new(),
         };
         let id = method.id;
         self.create(&new.alias, method.into())?;
@@ -260,6 +262,7 @@ impl Planner {
             description: new.description.clone(),
             spec: self.spec(typed, &new.ty, new.passing, TypeSpec::default()),
             order: next_order(self.project().parameters_of(method).iter().map(|p| p.order)),
+            comment: String::new(),
         };
         self.create(&new.alias, parameter.into())
     }
@@ -271,6 +274,7 @@ impl Planner {
             method,
             description: String::new(),
             spec: TypeSpec::default(),
+            comment: String::new(),
         });
         set(&mut value.description, &new.description);
         let typed = EntityId::ReturnValue(method);

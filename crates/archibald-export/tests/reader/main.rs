@@ -378,6 +378,7 @@ fn both_formats_carry_every_text() {
                 Entity::Attribute(x) => (x.name, x.description),
                 Entity::Method(x) => (x.name, x.description),
                 Entity::Parameter(x) => (x.name, x.description),
+                Entity::IoValue(x) => (x.name, x.description),
                 Entity::MetadataField(x) => (x.name, x.description),
                 Entity::Dependency(x) => (String::new(), x.description),
                 Entity::ReturnValue(x) => (String::new(), x.description),

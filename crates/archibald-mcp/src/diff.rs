@@ -37,6 +37,16 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::MethodsExhaustive => "methods_exhaustive",
         Field::Type => "type",
         Field::Passing => "passing",
+        Field::Comment => "comment",
+        Field::Links => "links",
+        Field::Target => "target",
+        Field::Input => "input",
+        Field::Output => "output",
+        Field::Schedule => "schedule",
+        Field::Recurrence => "recurrence",
+        Field::HttpMethod => "http_method",
+        Field::Route => "route",
+        Field::Direction => "direction",
     }
 }
 
@@ -102,6 +112,12 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
             description,
             order,
             ..
+        })
+        | Entity::IoValue(IoValue {
+            name,
+            description,
+            order,
+            ..
         }) => vec![
             (Field::Name, json!(name)),
             (Field::Description, json!(description)),
@@ -110,11 +126,7 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
         Entity::ReturnValue(e) => vec![(Field::Description, json!(e.description))],
     };
     if let Some(spec) = entity.type_spec() {
-        let ty = match &spec.ty {
-            TypeRef::Unspecified => json!(""),
-            TypeRef::External(text) => json!(text),
-            TypeRef::Class(id) => json!({ "class": path(names, EntityId::Class(*id)) }),
-        };
+        let ty = type_json(names, &spec.ty);
         let passing = match spec.passing {
             Passing::Unspecified => "unspecified",
             Passing::Copy => "copy",
@@ -123,6 +135,19 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
         out.extend([(Field::Type, ty), (Field::Passing, json!(passing))]);
     }
     out
+}
+
+/// Récursif : la profondeur d'un type est bornée ([`archibald_core::MAX_TYPE_DEPTH`]).
+fn type_json(names: Names, ty: &TypeRef) -> Value {
+    match ty {
+        TypeRef::Unspecified => json!(""),
+        TypeRef::External(text) => json!(text),
+        TypeRef::Class(id) => json!({ "class": path(names, EntityId::Class(*id)) }),
+        TypeRef::List(item) => json!({ "list": type_json(names, item) }),
+        TypeRef::Map(key, value) => {
+            json!({ "map": { "key": type_json(names, key), "value": type_json(names, value) } })
+        }
+    }
 }
 
 fn option_label(names: Names, field: MetadataFieldId, option: MetadataOptionId) -> String {

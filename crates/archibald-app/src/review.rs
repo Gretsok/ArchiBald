@@ -285,6 +285,7 @@ fn system_of(project: &Project, id: EntityId) -> Option<SystemId> {
         Entity::MetadataValue(value) => Some(value.system),
         Entity::Dependency(dependency) => Some(dependency.from),
         Entity::Class(class) => Some(class.system),
+        Entity::IoValue(value) => Some(value.owner),
         Entity::Attribute(_)
         | Entity::Method(_)
         | Entity::Parameter(_)
@@ -451,6 +452,7 @@ mod tests {
                     name: format!("m{order}"),
                     description: String::new(),
                     order,
+                    comment: String::new(),
                 });
                 all.extend(methods.map(Entity::from));
                 all.push(class.into());

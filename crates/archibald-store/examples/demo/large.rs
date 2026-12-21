@@ -291,6 +291,7 @@ pub fn create(path: &Path) -> Res<()> {
                 description: String::new(),
                 spec: spec(&mut rng, known),
                 order: i32::try_from(order)?,
+                comment: String::new(),
             };
             ws.execute(Command::Create(attribute.into()))?;
         }
@@ -301,6 +302,7 @@ pub fn create(path: &Path) -> Res<()> {
                 name: format!("{}_{}", ACTIONS[rng.below(ACTIONS.len())], order),
                 description: String::new(),
                 order: i32::try_from(order)?,
+                comment: String::new(),
             };
             let method_id = method.id;
             ws.execute(Command::Create(method.into()))?;
@@ -312,6 +314,7 @@ pub fn create(path: &Path) -> Res<()> {
                     description: String::new(),
                     spec: spec(&mut rng, known),
                     order: i32::try_from(p)?,
+                    comment: String::new(),
                 };
                 ws.execute(Command::Create(parameter.into()))?;
             }
@@ -320,6 +323,7 @@ pub fn create(path: &Path) -> Res<()> {
                     method: method_id,
                     description: String::new(),
                     spec: spec(&mut rng, known),
+                    comment: String::new(),
                 };
                 ws.execute(Command::Create(Entity::ReturnValue(value)))?;
             }

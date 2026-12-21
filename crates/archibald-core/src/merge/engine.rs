@@ -70,10 +70,16 @@ fn with_parents(target: &Project, changes: &Changes, resolutions: &Resolutions) 
     out
 }
 
-/// Ce sans quoi l'entité ne peut pas exister. Un type n'en fait pas partie.
+/// Ce sans quoi l'entité ne peut pas exister. Un type n'en fait pas partie ; la cible d'une
+/// référence, si.
 fn owners(entity: &Entity) -> Vec<EntityId> {
     match entity {
-        Entity::System(e) => e.parent.map(EntityId::System).into_iter().collect(),
+        Entity::System(e) => e
+            .parent
+            .into_iter()
+            .chain(e.target)
+            .map(EntityId::System)
+            .collect(),
         Entity::MetadataField(e) => vec![EntityId::System(e.owner)],
         Entity::MetadataValue(e) => {
             vec![EntityId::System(e.system), EntityId::MetadataField(e.field)]
@@ -84,6 +90,7 @@ fn owners(entity: &Entity) -> Vec<EntityId> {
         Entity::Method(e) => vec![EntityId::Class(e.class)],
         Entity::Parameter(e) => vec![EntityId::Method(e.method)],
         Entity::ReturnValue(e) => vec![EntityId::Method(e.method)],
+        Entity::IoValue(e) => vec![EntityId::System(e.owner)],
     }
 }
 
@@ -104,8 +111,8 @@ struct Engine<'a> {
     dropped: BTreeSet<EntityId>,
     /// Entités emportées par une suppression que l'utilisateur a confirmée.
     cascaded: BTreeSet<EntityId>,
-    /// Types qui visaient une classe dont la suppression a été confirmée.
-    freed: BTreeMap<EntityId, TypeRef>,
+    /// Types qui visaient des classes dont la suppression a été confirmée : classe → nom.
+    freed: BTreeMap<EntityId, BTreeMap<ClassId, String>>,
     /// Dépendance créée en double → celle du projet, qui la remplace.
     duplicates: BTreeMap<DependencyId, DependencyId>,
     conflicts: BTreeMap<EntityId, ConflictKind>,
@@ -143,6 +150,7 @@ impl<'a> Engine<'a> {
             self.check_hierarchy(&result);
             self.check_dependencies(&result);
             self.check_metadata(&result);
+            self.check_kinds(&result);
             if !self.progressed {
                 return result;
             }
@@ -256,10 +264,12 @@ impl<'a> Engine<'a> {
                 result.apply_change(&Change::deleted(entity));
             }
         }
-        for (id, ty) in &self.freed {
+        for (id, classes) in &self.freed {
             if let Some(mut entity) = result.get(*id) {
                 if let Some(spec) = entity.type_spec_mut() {
-                    spec.ty = ty.clone();
+                    for (class, name) in classes {
+                        spec.ty = spec.ty.without_class(*class, name);
+                    }
                 }
                 result.apply_change(&Change::created(entity));
             }
@@ -334,7 +344,9 @@ impl<'a> Engine<'a> {
     }
 
     /// Supprimer une classe a rendu externes les types qui la visaient. Cet effet n'a plus lieu
-    /// d'être si la classe est gardée ou si le projet a changé ce type entre-temps.
+    /// d'être si une classe est gardée ou si le projet a changé ce type entre-temps : le type
+    /// d'origine revient, et une classe vraiment disparue sera libérée par
+    /// [`Engine::check_references`].
     fn without_side_effect(
         &self,
         before: Option<&Entity>,
@@ -345,17 +357,28 @@ impl<'a> Engine<'a> {
         let Some(old) = before.and_then(Entity::type_spec) else {
             return incoming;
         };
-        let Some(class) = old.class().map(EntityId::Class) else {
+        let deleted: Vec<_> = (old.classes().into_iter())
+            .filter_map(|class| {
+                let deletion = self.changes.get(&EntityId::Class(class));
+                let deletion = deletion.filter(|c| c.after.is_none())?;
+                Some((class, class_name(deletion.before.as_ref())?))
+            })
+            .collect();
+        if deleted.is_empty() {
             return incoming;
+        }
+        let freed = (deleted.iter()).fold(old.ty.clone(), |ty, (class, name)| {
+            ty.without_class(*class, name)
+        });
+        let kept = |class: ClassId| {
+            let id = EntityId::Class(class);
+            self.target.get(id).is_some() && !self.deletes(id)
         };
-        let deletion = self.changes.get(&class).filter(|c| c.after.is_none());
-        let name = class_name(deletion.and_then(|c| c.before.as_ref()));
         let obsolete = current.type_spec().is_some_and(|s| s.ty != old.ty)
-            || self.target.get(class).is_some() && !self.deletes(class);
+            || deleted.iter().any(|(class, _)| kept(*class));
         if let Some(new) = incoming.type_spec_mut()
-            && let TypeRef::External(external) = &new.ty
             && obsolete
-            && name == Some(external)
+            && new.ty == freed
         {
             new.ty = old.ty.clone();
         }
@@ -385,15 +408,15 @@ impl<'a> Engine<'a> {
                     self.progressed = true;
                 }
             }
-            let class = entity.type_spec().and_then(TypeSpec::class);
-            let class = class.map(EntityId::Class);
-            if let Some(class) = class.filter(|c| result.get(*c).is_none())
-                && self.loses(id, class)
-            {
-                let gone = self.target.get(class);
-                let name = class_name(gone.as_ref()).cloned().unwrap_or_default();
-                self.freed.insert(id, TypeRef::External(name));
-                self.progressed = true;
+            let classes = entity.type_spec().map(TypeSpec::classes);
+            for class in classes.unwrap_or_default() {
+                let class_id = EntityId::Class(class);
+                if result.get(class_id).is_none() && self.loses(id, class_id) {
+                    let gone = self.target.get(class_id);
+                    let name = class_name(gone.as_ref()).cloned().unwrap_or_default();
+                    self.freed.entry(id).or_default().insert(class, name);
+                    self.progressed = true;
+                }
             }
         }
     }
@@ -570,6 +593,172 @@ impl<'a> Engine<'a> {
                 let guilty = if changed { id } else { field_id };
                 self.blame_one(&[guilty], CommandError::MetadataTypeMismatch);
             }
+        }
+    }
+
+    /// Le genre d'un système a changé dans le résultat.
+    fn kind_changed(&self, result: &Project, id: SystemId) -> bool {
+        let kind = |p: &Project| p.system(id).map(|s| s.kind);
+        self.in_play(EntityId::System(id)) && kind(result) != kind(self.target)
+    }
+
+    /// Le changement donne à ce système une autre valeur que dans le projet pour `field`.
+    fn system_changed<T: PartialEq>(
+        &self,
+        result: &Project,
+        id: SystemId,
+        field: impl Fn(&System) -> T,
+    ) -> bool {
+        let value = |p: &Project| p.system(id).map(&field);
+        self.in_play(EntityId::System(id)) && value(result) != value(self.target)
+    }
+
+    /// Le changement crée cette entité, absente du projet.
+    fn creates(&self, id: EntityId) -> bool {
+        self.in_play(id) && self.target.get(id).is_none()
+    }
+
+    /// Ce que chaque genre admet, et les règles des références.
+    fn check_kinds(&mut self, result: &Project) {
+        use CommandError::*;
+        let is_reference = |id| {
+            result
+                .system(id)
+                .is_some_and(|s| s.kind == SystemKind::Reference)
+        };
+        for system in result.systems() {
+            let id = system.id;
+            let me = EntityId::System(id);
+            let Some(parent) = system.parent.and_then(|p| result.system(p)) else {
+                if system.kind != SystemKind::Standard && self.kind_changed(result, id) {
+                    self.blame(me, ConflictKind::Invalid(RootIsFixed));
+                }
+                continue;
+            };
+            if !parent.kind.accepts_child(system.kind) {
+                let mut guilty = Vec::new();
+                if self.system_changed(result, id, |s| (s.parent, s.kind)) {
+                    guilty.push(me);
+                }
+                if self.kind_changed(result, parent.id) {
+                    guilty.push(EntityId::System(parent.id));
+                }
+                self.blame_one(&guilty, KindNotAllowedHere);
+            }
+            self.check_target(result, system);
+        }
+        for class in result.classes() {
+            let id = EntityId::Class(class.id);
+            let moved = |p: &Project| p.class(class.id).map(|c| c.system);
+            let mine = self.in_play(id) && moved(result) != moved(self.target);
+            self.check_holder(result, id, mine, class.system, SystemKind::accepts_classes);
+        }
+        for value in result.all_io_values() {
+            let id = EntityId::IoValue(value.id);
+            let mine = self.creates(id);
+            self.check_holder(result, id, mine, value.owner, SystemKind::has_io);
+        }
+        for field in result.metadata_fields() {
+            let id = EntityId::MetadataField(field.id);
+            let mine = self.creates(id);
+            let not_reference = |k: SystemKind| k != SystemKind::Reference;
+            self.check_holder(result, id, mine, field.owner, not_reference);
+        }
+        for value in result.metadata_values() {
+            if is_reference(value.system) {
+                let id = EntityId::MetadataValue(value.system, value.field);
+                let old = self.target.metadata_value(value.system, value.field);
+                let mut guilty = Vec::new();
+                if self.in_play(id) && old != Some(value) {
+                    guilty.push(id);
+                }
+                if self.kind_changed(result, value.system) {
+                    guilty.push(EntityId::System(value.system));
+                }
+                self.blame_one(&guilty, MetadataNotApplicable);
+            }
+        }
+        for d in result.dependencies() {
+            let ends = [d.from, d.to];
+            if ends.iter().any(|id| is_reference(*id)) {
+                let mut guilty = Vec::new();
+                if self.reconnects(d) {
+                    guilty.push(EntityId::Dependency(d.id));
+                }
+                let changed = ends.into_iter().filter(|id| self.kind_changed(result, *id));
+                guilty.extend(changed.map(EntityId::System));
+                self.blame_one(&guilty, ReferenceNotAnEndpoint);
+            }
+        }
+    }
+
+    /// `id`, contenu dans `holder`, doit y être admis. `mine` : le changement l'y a mis.
+    fn check_holder(
+        &mut self,
+        result: &Project,
+        id: EntityId,
+        mine: bool,
+        holder: SystemId,
+        admits: impl Fn(SystemKind) -> bool,
+    ) {
+        let Some(kind) = result.system(holder).map(|s| s.kind) else {
+            return;
+        };
+        if admits(kind) {
+            return;
+        }
+        let mut guilty = Vec::new();
+        if mine {
+            guilty.push(id);
+        }
+        if self.kind_changed(result, holder) {
+            guilty.push(EntityId::System(holder));
+        }
+        self.blame_one(&guilty, CommandError::KindNotAllowedHere);
+    }
+
+    /// Cible présente pour une référence et seulement pour elle, valable, jamais plus bas que la
+    /// référence. Une cible absente relève de [`Engine::check_references`].
+    fn check_target(&mut self, result: &Project, system: &System) {
+        let id = system.id;
+        let me = EntityId::System(id);
+        let retargeted = self.system_changed(result, id, |s| (s.kind, s.target));
+        let reference = system.kind == SystemKind::Reference;
+        let target = match (reference, system.target) {
+            (true, Some(target)) => target,
+            (false, None) => return,
+            _ => {
+                let guilty: Vec<_> = retargeted.then_some(me).into_iter().collect();
+                self.blame_one(&guilty, CommandError::InvalidReference);
+                return;
+            }
+        };
+        let Some(aim) = result.system(target) else {
+            return;
+        };
+        if target == result.root() || target == id || aim.kind == SystemKind::Reference {
+            let mut guilty: Vec<_> = retargeted.then_some(me).into_iter().collect();
+            if self.kind_changed(result, target) {
+                guilty.push(EntityId::System(target));
+            }
+            self.blame_one(&guilty, CommandError::InvalidReference);
+            return;
+        }
+        let (Some(place), Some(aim_place)) = (system.parent, aim.parent) else {
+            return;
+        };
+        let Some(lineage) = Self::lineage(result, aim_place) else {
+            return;
+        };
+        if lineage.contains(&place) {
+            let mut guilty = Vec::new();
+            if self.system_changed(result, id, |s| (s.parent, s.kind, s.target)) {
+                guilty.push(me);
+            }
+            let mut path = vec![target];
+            path.extend(lineage);
+            guilty.extend(self.moved_among(result, &path));
+            self.blame_one(&guilty, CommandError::ReferenceAboveTarget);
         }
     }
 

@@ -57,6 +57,27 @@ fn message(project: &Project, d: &Diagnostic, lang: Lang) -> String {
             let names: Vec<_> = systems.iter().map(|s| path(*s)).collect();
             fill(lang, "export.diag_cycle", &[("cycle", &names.join(", "))])
         }
+        DiagnosticKind::MissingIo => lang.tr("export.diag_missing_io").to_owned(),
+        DiagnosticKind::MissingSchedule => lang.tr("export.diag_missing_schedule").to_owned(),
+        DiagnosticKind::MissingRoute => lang.tr("export.diag_missing_route").to_owned(),
+        DiagnosticKind::EmptyEnumeration => lang.tr("export.diag_empty_enumeration").to_owned(),
+        DiagnosticKind::EntryPointOutsideApplication => lang
+            .tr("export.diag_entry_point_outside_application")
+            .to_owned(),
+        DiagnosticKind::LinkOutsideProject { link } => {
+            let links = match d.target {
+                EntityId::System(id) => project.system(id).map(|s| &s.links),
+                EntityId::Class(id) => project.class(id).map(|c| &c.links),
+                _ => None,
+            };
+            let found = links.into_iter().flatten().find(|l| l.id == *link);
+            let target = found.map_or("?", |l| l.target.as_str());
+            fill(
+                lang,
+                "export.diag_link_outside_project",
+                &[("path", target)],
+            )
+        }
     }
 }
 
@@ -101,5 +122,8 @@ pub(crate) fn entity_path(project: &Project, id: EntityId, lang: Lang) -> Option
         EntityId::ReturnValue(m) => {
             method_path(m).map(|m| format!("{m} / {}", lang.tr("export.return_label")))
         }
+        EntityId::IoValue(v) => project
+            .io_value(v)
+            .map(|v| format!("{} / {}", path_label(project, v.owner, lang), name(&v.name))),
     }
 }

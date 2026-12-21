@@ -41,6 +41,9 @@ pub use clipboard::{DraggedNodes, move_into};
 pub use menu::command_key;
 
 /// Ce que l'utilisateur a demandé pendant cette image.
+// Quelques événements par image tout au plus : mettre la commande en boîte compliquerait chaque
+// émetteur sans rien gagner.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum CanvasEvent {
     Execute(Command),
@@ -49,6 +52,13 @@ pub enum CanvasEvent {
     OpenParent,
     /// Donner le focus au champ « nom » de cet élément dans l'inspecteur (après création, F2).
     Rename(EntityId),
+    /// Aller à la cible de cette référence (double-clic sur un nœud référence). Porte la
+    /// référence elle-même : l'application la résout (`Project::resolve`) et ouvre le graphe qui
+    /// contient la cible.
+    OpenReferenceTarget(SystemId),
+    /// Montrer toutes les références qui visent ce système (menu contextuel du système
+    /// référencé ; `Project::references_to`).
+    ShowReferences(SystemId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

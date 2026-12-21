@@ -430,6 +430,11 @@ metadata_not_applicable = "This field does not apply to this system."
 metadata_mismatch = "This value no longer fits this field."
 too_deep = "Systems cannot be nested more than 64 levels deep. Place this one higher up."
 owner_is_fixed = "This item cannot change owner."
+kind_not_allowed = "This kind of item cannot go here."
+invalid_reference = "A reference must point to an existing system, other than the project itself or another reference."
+reference_above_target = "A reference cannot be placed above the system it points to."
+reference_not_endpoint = "A reference cannot be the start or end of a dependency. Link the system it points to instead."
+type_too_deep = "Types cannot be nested more than 8 levels deep."
 
 [upgrade]
 title = "Update this project?"

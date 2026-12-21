@@ -104,6 +104,11 @@ fn error_text(e: &CommandError, lang: Lang) -> &'static str {
         CommandError::MetadataNotApplicable => "export.err_metadata_not_applicable",
         CommandError::MetadataTypeMismatch => "export.err_metadata_mismatch",
         CommandError::OwnerIsFixed => "export.err_owner_fixed",
+        CommandError::KindNotAllowedHere => "export.err_kind_not_allowed",
+        CommandError::InvalidReference => "export.err_invalid_reference",
+        CommandError::ReferenceAboveTarget => "export.err_reference_above_target",
+        CommandError::ReferenceNotAnEndpoint => "export.err_reference_endpoint",
+        CommandError::TypeTooDeep => "export.err_type_too_deep",
     };
     lang.tr(key)
 }

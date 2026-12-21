@@ -61,6 +61,11 @@ impl Marks {
                         marks.system(project, graph, field.owner, ChangeMark::Modified);
                     }
                 }
+                EntityId::IoValue(value) => {
+                    if let Some(value) = project.io_value(value) {
+                        marks.system(project, graph, value.owner, ChangeMark::Modified);
+                    }
+                }
                 EntityId::Dependency(dependency) => {
                     let hidden = project
                         .dependency(dependency)
@@ -233,6 +238,7 @@ mod tests {
             description: String::new(),
             spec: TypeSpec::default(),
             order: 0,
+            comment: String::new(),
         };
         let method = Method {
             id: MethodId::new(),
@@ -240,6 +246,7 @@ mod tests {
             name: "m".into(),
             description: String::new(),
             order: 0,
+            comment: String::new(),
         };
         let parameter = |order| Parameter {
             id: ParameterId::new(),
@@ -248,6 +255,7 @@ mod tests {
             description: String::new(),
             spec: TypeSpec::default(),
             order,
+            comment: String::new(),
         };
         let parameters = [parameter(0), parameter(1)];
         let (graph, systems) = (root.id, [a.id, a1.id, b.id]);

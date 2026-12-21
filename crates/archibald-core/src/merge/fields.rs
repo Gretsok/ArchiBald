@@ -31,6 +31,7 @@ pub(super) fn same_but_layout(a: &Entity, b: &Entity) -> bool {
         (Entity::Attribute(a), Entity::Attribute(b)) => a.order = b.order,
         (Entity::Method(a), Entity::Method(b)) => a.order = b.order,
         (Entity::Parameter(a), Entity::Parameter(b)) => a.order = b.order,
+        (Entity::IoValue(a), Entity::IoValue(b)) => a.order = b.order,
         _ => {}
     }
     a == *b
@@ -89,6 +90,16 @@ impl Merger {
                 description => Description,
                 strict_dependencies => StrictDependencies,
                 position => Position,
+                kind => Kind,
+                comment => Comment,
+                links => Links,
+                target => Target,
+                input => Input,
+                output => Output,
+                schedule => Schedule,
+                recurrence => Recurrence,
+                http_method => HttpMethod,
+                route => Route,
             )
             .into(),
             (Entity::MetadataField(t), Entity::MetadataField(i)) => {
@@ -125,6 +136,9 @@ impl Merger {
                 attributes_exhaustive => AttributesExhaustive,
                 methods_exhaustive => MethodsExhaustive,
                 position => Position,
+                kind => Kind,
+                comment => Comment,
+                links => Links,
             )
             .into(),
             (Entity::Attribute(t), Entity::Attribute(i)) => {
@@ -132,6 +146,7 @@ impl Merger {
                     class => Owner,
                     name => Name,
                     description => Description,
+                    comment => Comment,
                     spec.ty => Type,
                     spec.passing => Passing,
                     order => Order,
@@ -142,6 +157,7 @@ impl Merger {
                 class => Owner,
                 name => Name,
                 description => Description,
+                comment => Comment,
                 order => Order,
             )
             .into(),
@@ -150,6 +166,7 @@ impl Merger {
                     method => Owner,
                     name => Name,
                     description => Description,
+                    comment => Comment,
                     spec.ty => Type,
                     spec.passing => Passing,
                     order => Order,
@@ -159,11 +176,23 @@ impl Merger {
             (Entity::ReturnValue(t), Entity::ReturnValue(i)) => {
                 combine_fields!(self, ReturnValue, base, t, i,
                     description => Description,
+                    comment => Comment,
                     spec.ty => Type,
                     spec.passing => Passing,
                 )
                 .into()
             }
+            (Entity::IoValue(t), Entity::IoValue(i)) => combine_fields!(self, IoValue, base, t, i,
+                owner => Owner,
+                direction => Direction,
+                name => Name,
+                description => Description,
+                comment => Comment,
+                spec.ty => Type,
+                spec.passing => Passing,
+                order => Order,
+            )
+            .into(),
             // Impossible : le type d'entité fait partie de l'identifiant.
             _ => target.clone(),
         }

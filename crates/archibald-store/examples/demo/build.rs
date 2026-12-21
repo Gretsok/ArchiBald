@@ -317,6 +317,7 @@ impl Builder {
             description: description.into(),
             spec: type_spec,
             order,
+            comment: String::new(),
         };
         self.exec(Command::Create(attribute.into()))
     }
@@ -351,6 +352,7 @@ impl Builder {
             name: body[..open].trim().into(),
             description: description.into(),
             order,
+            comment: String::new(),
         };
         let method_id = method.id;
         self.exec(Command::Create(method.into()))?;
@@ -370,6 +372,7 @@ impl Builder {
                 description: String::new(),
                 spec: self.type_spec(ty),
                 order,
+                comment: String::new(),
             };
             order += 1;
             self.exec(Command::Create(parameter.into()))?;
@@ -379,6 +382,7 @@ impl Builder {
                 method: method_id,
                 description: String::new(),
                 spec: self.type_spec(ret),
+                comment: String::new(),
             };
             self.exec(Command::Create(Entity::ReturnValue(value)))?;
         }
@@ -510,6 +514,8 @@ pub fn class_size(project: &Project, id: ClassId) -> (f32, f32) {
         TypeRef::Class(c) => project.class(*c).map_or(8, |c| c.name.chars().count()),
         TypeRef::External(t) => t.chars().count(),
         TypeRef::Unspecified => 0,
+        // Approximation : la démo n'en contient pas.
+        TypeRef::List(_) | TypeRef::Map(..) => 12,
     } + 9;
     let mut widest = class.name.chars().count() as f32 * 8.5;
     let mut rows = 0.0;

@@ -30,6 +30,7 @@ fn attribute(class: &Class, name: &str, order: i32) -> Attribute {
         description: String::new(),
         spec: TypeSpec::default(),
         order,
+        comment: String::new(),
     }
 }
 
@@ -42,6 +43,7 @@ fn cart(b: &Base) -> (Vec<Entity>, Class) {
         name: "total".into(),
         description: String::new(),
         order: 0,
+        comment: String::new(),
     };
     let entities: Vec<Entity> = vec![
         class.clone().into(),
@@ -59,6 +61,7 @@ fn cart(b: &Base) -> (Vec<Entity>, Class) {
                 passing: Passing::Copy,
             },
             order: 0,
+            comment: String::new(),
         }
         .into(),
         ReturnValue {
@@ -68,6 +71,7 @@ fn cart(b: &Base) -> (Vec<Entity>, Class) {
                 ty: TypeRef::External("Total".into()),
                 passing: Passing::Unspecified,
             },
+            comment: String::new(),
         }
         .into(),
     ];

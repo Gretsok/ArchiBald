@@ -241,6 +241,13 @@ enum TypeJson {
     Missing {
         id: String,
     },
+    List {
+        item: Box<TypeJson>,
+    },
+    Map {
+        key: Box<TypeJson>,
+        value: Box<TypeJson>,
+    },
 }
 
 #[derive(Serialize)]
@@ -566,7 +573,12 @@ impl Builder<'_> {
     }
 
     fn ty(&self, spec: &TypeSpec) -> TypeJson {
-        match &spec.ty {
+        self.type_ref(&spec.ty)
+    }
+
+    /// Récursif : la profondeur d'un type est bornée ([`archibald_core::MAX_TYPE_DEPTH`]).
+    fn type_ref(&self, ty: &TypeRef) -> TypeJson {
+        match ty {
             TypeRef::Unspecified => TypeJson::Unspecified,
             TypeRef::External(name) => TypeJson::External { name: name.clone() },
             TypeRef::Class(id) => match self.project.class(*id) {
@@ -576,6 +588,13 @@ impl Builder<'_> {
                 None => TypeJson::Missing {
                     id: ClassId::to_string(id),
                 },
+            },
+            TypeRef::List(item) => TypeJson::List {
+                item: Box::new(self.type_ref(item)),
+            },
+            TypeRef::Map(key, value) => TypeJson::Map {
+                key: Box::new(self.type_ref(key)),
+                value: Box::new(self.type_ref(value)),
             },
         }
     }

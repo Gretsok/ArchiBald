@@ -572,3 +572,188 @@ fn keeping_a_field_also_keeps_the_system_where_it_applies() {
     // Le déplacement n'est devenu impossible que par ce choix : il est écarté sans autre question.
     assert_eq!(&b.merged(&[(id, KEEP)]), b.target.project());
 }
+
+// --- Genres de nœuds, références, entrées et sorties ---
+
+fn kind_of(f: &Fixture, id: SystemId, kind: SystemKind) -> Command {
+    edit_system(f, id, |s| s.kind = kind)
+}
+
+#[test]
+fn new_fields_combine_one_by_one() {
+    let mut f = Fixture::new();
+    let task = f.kind(f.root, "Tâche", SystemKind::Task);
+    let mut b = Branches::new(&f);
+    b.target.update({
+        let mut s = f.project().system(task).expect("tâche").clone();
+        s.comment = "Relance les paiements".into();
+        s
+    });
+    b.incoming(edit_system(&f, task, |s| s.schedule = "chaque nuit".into()));
+    let merged = b.merged(&[]);
+    let system = merged.system(task).expect("tâche");
+    assert_eq!(system.comment, "Relance les paiements");
+    assert_eq!(system.schedule, "chaque nuit");
+}
+
+#[test]
+fn links_merge_as_a_whole() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let link = |target: &str| ContextLink {
+        id: ContextLinkId::new(),
+        kind: LinkKind::Url,
+        target: target.into(),
+        label: String::new(),
+    };
+    let mut b = Branches::new(&f);
+    let (mine, theirs) = (link("https://a"), link("https://b"));
+    b.target.update({
+        let mut s = f.project().system(a).expect("A").clone();
+        s.links = vec![mine];
+        s
+    });
+    b.incoming(edit_system(&f, a, |s| s.links = vec![theirs]));
+    let id = EntityId::System(a);
+    assert_eq!(
+        b.conflicts(),
+        [(id, ConflictKind::BothChanged(vec![Field::Links]))]
+    );
+}
+
+#[test]
+fn a_kind_that_no_longer_fits_its_content_is_a_conflict() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let mut b = Branches::new(&f);
+    b.target.system(a, "Enfant");
+    b.incoming(kind_of(&f, a, SystemKind::Action));
+    let id = EntityId::System(a);
+    let invalid = ConflictKind::Invalid(CommandError::KindNotAllowedHere);
+    assert_eq!(b.conflicts(), [(id, invalid)]);
+    assert_eq!(&b.merged(&[(id, KEEP)]), b.target.project());
+
+    // Une classe arrivée dans un système devenu externe.
+    let mut b = Branches::new(&f);
+    b.target.set_kind(a, SystemKind::External);
+    let class = Class::new(a, "C", Position::default());
+    let class_id = EntityId::Class(class.id);
+    b.incoming(Command::Create(class.into()));
+    let invalid = ConflictKind::Invalid(CommandError::KindNotAllowedHere);
+    assert_eq!(b.conflicts(), [(class_id, invalid)]);
+    assert_eq!(&b.merged(&[(class_id, KEEP)]), b.target.project());
+}
+
+#[test]
+fn inputs_of_a_system_that_lost_them_are_a_conflict() {
+    let mut f = Fixture::new();
+    let action = f.kind(f.root, "Action", SystemKind::Action);
+    let mut b = Branches::new(&f);
+    b.target
+        .io(action, IoDirection::Input, "x", TypeRef::Unspecified);
+    b.incoming(kind_of(&f, action, SystemKind::Standard));
+    let id = EntityId::System(action);
+    let invalid = ConflictKind::Invalid(CommandError::KindNotAllowedHere);
+    assert_eq!(b.conflicts(), [(id, invalid)]);
+    assert_eq!(&b.merged(&[(id, KEEP)]), b.target.project());
+}
+
+#[test]
+fn a_reference_follows_its_target() {
+    let mut f = Fixture::new();
+    let target = f.system(f.root, "Cible");
+    let place = f.system(f.root, "Ailleurs");
+
+    // Les changements suppriment la cible ; le projet y a ajouté une référence.
+    let mut b = Branches::new(&f);
+    let r = b.target.reference(place, target);
+    b.incoming(delete(EntityId::System(target)));
+    let id = EntityId::System(target);
+    assert_eq!(b.conflicts(), [(id, ConflictKind::DeletedInChanges)]);
+    let merged = b.merged(&[(id, TAKE)]);
+    assert!(merged.system(r).is_none() && merged.system(target).is_none());
+    assert!(merged.is_valid());
+    assert_eq!(&b.merged(&[(id, KEEP)]), b.target.project());
+
+    // Le projet a supprimé la cible d'une référence créée par les changements.
+    let mut b = Branches::new(&f);
+    b.target.delete(EntityId::System(target));
+    let r = reference(place, target);
+    let r_id = EntityId::System(r.id);
+    b.incoming(Command::Create(r.into()));
+    let conflicts = b.conflicts();
+    assert_eq!(conflicts.len(), 1);
+    let (entity, _) = &conflicts[0];
+    assert_eq!(&b.merged(&[(*entity, KEEP)]), b.target.project());
+    assert!(*entity == r_id || *entity == id);
+}
+
+#[test]
+fn a_move_that_puts_a_reference_above_its_target_is_a_conflict() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let target = f.system(a, "Cible");
+    let c = f.system(f.root, "C");
+    let mut b = Branches::new(&f);
+    b.target.reference(c, target);
+    b.incoming(edit_system(&f, target, |s| s.parent = Some(c)));
+    let id = EntityId::System(target);
+    let invalid = ConflictKind::Invalid(CommandError::ReferenceAboveTarget);
+    assert_eq!(b.conflicts(), [(id, invalid)]);
+    assert_eq!(&b.merged(&[(id, KEEP)]), b.target.project());
+}
+
+#[test]
+fn a_system_turned_into_a_reference_cannot_keep_a_dependency() {
+    let mut f = Fixture::new();
+    let target = f.system(f.root, "Cible");
+    let place = f.system(f.root, "Ailleurs");
+    let x = f.system(place, "X");
+    let other = f.system(f.root, "Autre");
+    let mut b = Branches::new(&f);
+    b.target.dependency(other, x);
+    b.incoming(edit_system(&f, x, |s| {
+        s.kind = SystemKind::Reference;
+        s.target = Some(target);
+    }));
+    let id = EntityId::System(x);
+    let invalid = ConflictKind::Invalid(CommandError::ReferenceNotAnEndpoint);
+    assert_eq!(b.conflicts(), [(id, invalid)]);
+    assert_eq!(&b.merged(&[(id, KEEP)]), b.target.project());
+
+    // Un système devenu référence d'un côté, référencé de l'autre.
+    let mut b = Branches::new(&f);
+    b.target.reference(other, x);
+    b.incoming(edit_system(&f, x, |s| {
+        s.kind = SystemKind::Reference;
+        s.target = Some(target);
+    }));
+    let invalid = ConflictKind::Invalid(CommandError::InvalidReference);
+    assert_eq!(b.conflicts(), [(id, invalid)]);
+    assert_eq!(&b.merged(&[(id, KEEP)]), b.target.project());
+}
+
+#[test]
+fn inputs_merge_like_parameters() {
+    let mut f = Fixture::new();
+    let action = f.kind(f.root, "Action", SystemKind::Action);
+    let value = f.io(action, IoDirection::Input, "x", TypeRef::Unspecified);
+    let mut b = Branches::new(&f);
+    let edit = |f: &Fixture, edit: &dyn Fn(&mut IoValue)| {
+        let mut v = f.project().io_value(value).expect("entrée").clone();
+        edit(&mut v);
+        Command::Update(v.into())
+    };
+    let mine = edit(&b.target, &|v| v.description = "identifiant".into());
+    b.target.run(mine);
+    b.incoming(edit(&f, &|v| v.spec.ty = TypeRef::External("u64".into())));
+    let merged = b.merged(&[]);
+    let v = merged.io_value(value).expect("entrée");
+    assert_eq!(v.description, "identifiant");
+    assert_eq!(v.spec.ty, TypeRef::External("u64".into()));
+
+    let mut b = Branches::new(&f);
+    b.incoming(delete(EntityId::System(action)));
+    let merged = b.merged(&[]);
+    assert_eq!(merged.all_io_values().count(), 0);
+}

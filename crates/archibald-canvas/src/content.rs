@@ -237,19 +237,27 @@ impl Reader<'_> {
         self.project.child_systems(self.graph).map(node).collect()
     }
 
-    fn typed(&self, id: EntityId, name: &str, spec: &TypeSpec) -> Typed {
-        let ty = match &spec.ty {
+    /// Récursif : la profondeur d'un type est bornée ([`archibald_core::MAX_TYPE_DEPTH`]).
+    fn type_text(&self, ty: &TypeRef) -> String {
+        match ty {
             TypeRef::Unspecified => String::new(),
             TypeRef::External(name) => flat(name),
             TypeRef::Class(id) => self
                 .project
                 .class(*id)
                 .map_or_else(String::new, |c| self.named(&c.name)),
-        };
+            TypeRef::List(item) => format!("List<{}>", self.type_text(item)),
+            TypeRef::Map(key, value) => {
+                format!("Map<{}, {}>", self.type_text(key), self.type_text(value))
+            }
+        }
+    }
+
+    fn typed(&self, id: EntityId, name: &str, spec: &TypeSpec) -> Typed {
         Typed {
             id,
             name: self.named(name),
-            ty,
+            ty: self.type_text(&spec.ty),
             in_project: matches!(spec.ty, TypeRef::Class(_)),
             passing: spec.passing,
         }
@@ -570,6 +578,7 @@ mod tests {
                 passing: Passing::Reference,
             },
             order,
+            comment: String::new(),
         };
         let attributes = [
             attribute(0, &near),

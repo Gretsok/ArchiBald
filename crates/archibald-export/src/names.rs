@@ -151,6 +151,12 @@ impl<'a> Names<'a> {
                 Some(c) => self.class_path(c),
                 None => self.lang.tr("export.unknown_type").to_owned(),
             },
+            TypeRef::List(item) => format!("List<{}>", self.type_name(owner, item)),
+            TypeRef::Map(key, value) => format!(
+                "Map<{}, {}>",
+                self.type_name(owner, key),
+                self.type_name(owner, value)
+            ),
         }
     }
 }

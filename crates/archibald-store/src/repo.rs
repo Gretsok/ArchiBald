@@ -83,8 +83,9 @@ fn target(spec: &TypeSpec) -> Option<ClassId> {
     }
 }
 
-fn record(entity: &Entity) -> Record {
-    match entity {
+/// `None` : entité que ce schéma ne stocke pas encore (entrées et sorties, migration à venir).
+fn record(entity: &Entity) -> Option<Record> {
+    Some(match entity {
         Entity::System(s) => Record {
             table: "systems",
             keys: vec![("id", text(s.id))],
@@ -208,7 +209,8 @@ fn record(entity: &Entity) -> Record {
                 cols,
             }
         }
-    }
+        Entity::IoValue(_) => return None,
+    })
 }
 
 fn placeholders(n: usize) -> String {
@@ -278,6 +280,7 @@ fn delete(conn: &mut Conn, id: EntityId) -> Result<()> {
         EntityId::Method(i) => ("methods", vec![("id", text(i))]),
         EntityId::Parameter(i) => ("parameters", vec![("id", text(i))]),
         EntityId::ReturnValue(m) => ("return_values", vec![("method_id", text(m))]),
+        EntityId::IoValue(_) => return Ok(()),
     };
     let cond: Vec<String> = keys.iter().map(|(n, _)| format!("{n} = ?")).collect();
     let params: Vec<Value> = keys.into_iter().map(|(_, v)| v).collect();
@@ -346,7 +349,9 @@ fn sync_options(conn: &mut Conn, field: &MetadataField) -> Result<()> {
 }
 
 fn write(conn: &mut Conn, entity: &Entity, update: bool) -> Result<()> {
-    let rec = record(entity);
+    let Some(rec) = record(entity) else {
+        return Ok(());
+    };
     if update {
         update_row(conn, &rec)?;
     } else {
@@ -473,6 +478,7 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
                 description: r.text(3)?,
                 strict_dependencies: r.flag(4)?,
                 position: Position::new(to_f32(r.real(5)?), to_f32(r.real(6)?)).sanitized(),
+                ..System::new(None, "", Position::default())
             }
             .into(),
         );
@@ -573,6 +579,9 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
                 attributes_exhaustive: r.flag(4)?,
                 methods_exhaustive: r.flag(5)?,
                 position: Position::new(to_f32(r.real(6)?), to_f32(r.real(7)?)).sanitized(),
+                kind: ClassKind::Class,
+                comment: String::new(),
+                links: Vec::new(),
             }
             .into(),
         );
@@ -614,6 +623,7 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
                 class: ClassId(uuid(&r.text(1)?)?),
                 name: r.text(2)?,
                 description: r.text(3)?,
+                comment: String::new(),
                 spec: spec(0, &id, r.opt_text(4)?, &r.text(5)?)?,
                 order: to_i32(r.int(6)?)?,
             }
@@ -631,6 +641,7 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
                 class: ClassId(uuid(&r.text(1)?)?),
                 name: r.text(2)?,
                 description: r.text(3)?,
+                comment: String::new(),
                 order: to_i32(r.int(4)?)?,
             }
             .into(),
@@ -648,6 +659,7 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
                 method: MethodId(uuid(&r.text(1)?)?),
                 name: r.text(2)?,
                 description: r.text(3)?,
+                comment: String::new(),
                 spec: spec(1, &id, r.opt_text(4)?, &r.text(5)?)?,
                 order: to_i32(r.int(6)?)?,
             }
@@ -664,6 +676,7 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
             ReturnValue {
                 method: MethodId(uuid(&id)?),
                 description: r.text(1)?,
+                comment: String::new(),
                 spec: spec(2, &id, r.opt_text(2)?, &r.text(3)?)?,
             }
             .into(),
