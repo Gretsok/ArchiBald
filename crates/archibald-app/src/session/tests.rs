@@ -1,5 +1,5 @@
 use super::{
-    backend::{Backend, FailureKind, Opened, Reviewed, StoreConnector},
+    backend::{Backend, FailureKind, Opened, ReviewedTransaction, StoreConnector},
     *,
 };
 use archibald_core::{Change, Position, Resolutions, System, merge};
@@ -184,7 +184,7 @@ impl Backend for FakeDb {
     }
     fn commit_to_transaction(
         &mut self,
-        _: Reviewed,
+        _: ReviewedTransaction,
         _: &ChangeSet,
         _: &Signature,
     ) -> Result<Transaction, Failure> {
@@ -195,7 +195,7 @@ impl Backend for FakeDb {
     }
     fn apply_transaction(
         &mut self,
-        _: Reviewed,
+        _: ReviewedTransaction,
         _: Revision,
         _: &ChangeSet,
         _: &Signature,
@@ -554,7 +554,7 @@ impl Disk {
             ..StoreTiming::default()
         };
         let start = OpenRequest::Open(self.location());
-        let wake: Waker = Arc::new(|| {});
+        let wake: InterfaceWaker = Arc::new(|| {});
         let mut opening =
             Opening::start(start, Arc::new(StoreConnector), timing, wake, "Léa".into());
         loop {
@@ -611,8 +611,8 @@ fn a_transaction_is_written_apart_then_applied() {
     let review = data.transaction.unwrap();
     assert_eq!(names(&review.project), ["A"]);
     let merged = merge(&data.main.project, &review.changes, &Resolutions::new()).unwrap();
-    session.apply_merge(Application {
-        transaction: Some(Reviewed {
+    session.apply_merge(MergeToApply {
+        transaction: Some(ReviewedTransaction {
             id,
             commits: review.transaction.commits,
         }),
@@ -646,7 +646,7 @@ fn writing_to_a_transaction_changed_elsewhere_keeps_both_sides() {
         .unwrap();
     add(&mut session, "Ici");
     until(&mut session, true, |s| names(s.project()).len() == 2);
-    assert!(session.failure().is_none());
+    assert!(session.write_failure().is_none());
     assert_eq!(names(&other.read_transaction(id).unwrap().project).len(), 2);
 }
 
@@ -850,12 +850,12 @@ fn a_project_file_removed_during_use_is_not_silently_written() {
 
 #[test]
 fn an_export_written_before_a_change_is_not_shown() {
-    use analysis::Format;
+    use analysis::ExportFormat;
     let db = FakeDb::new();
     let mut session = db.session();
     let spec = ExportSpec {
         scope: session.project().root(),
-        format: Format::Markdown,
+        format: ExportFormat::Markdown,
         lang: archibald_i18n::Lang::Fr,
     };
     session.ask_export(spec);
@@ -984,7 +984,7 @@ fn a_refresh_waits_for_the_user_to_stop_typing() {
     }
     assert!(session.is_refreshing(), "still shown as running");
     until(&mut session, false, Session::has_changes_to_show);
-    assert_eq!(session.newer_count(), Some(1));
+    assert_eq!(session.unread_change_count(), Some(1));
     until(&mut session, true, |s| !s.is_refreshing());
     assert_eq!(names(session.project()), ["Ailleurs"]);
 }

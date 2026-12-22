@@ -7,15 +7,15 @@ use crate::{
     boundary::BoundaryDialog,
     draft,
     export_dialog::ExportDialog,
-    history::History,
+    history::HistoryDialog,
     picker::Picker,
     reference_target::ReferenceTargetDialog,
     references_dialog::ReferencesDialog,
-    review::Subject as ReviewSubject,
+    review::ReviewSubject,
     review_dialog::ReviewDialog,
     session::{Session, analysis::Findings},
     sounds,
-    text_field::validate_orphans,
+    text_field::validate_unfocused_draft,
 };
 use archibald_canvas::{CanvasInput, NewNode, theme::Palette};
 use archibald_core::{
@@ -35,7 +35,7 @@ const MAX_WRITE_WAIT: Duration = Duration::from_secs(3);
 impl Editor {
     /// Valide les saisies dont le champ n'a plus le focus.
     pub fn write_unfocused_drafts(&mut self, ctx: &Context, lang: Lang) {
-        validate_orphans(ctx, &mut self.drafts);
+        validate_unfocused_draft(ctx, &mut self.drafts);
         self.write_validated_drafts(lang);
     }
 
@@ -46,11 +46,11 @@ impl Editor {
     }
 
     fn write_validated_drafts(&mut self, lang: Lang) {
-        for draft in self.drafts.take_ready() {
+        for draft in self.drafts.take_validated() {
             self.show_actual_project();
             self.refresh_class_labels(lang);
             let project = self.session.project();
-            if let Some(command) = draft::command(project, &self.labels.labels, &draft) {
+            if let Some(command) = draft::command_for_draft(project, &self.labels.labels, &draft) {
                 self.execute_command(command, lang);
             }
         }
@@ -140,7 +140,7 @@ impl Editor {
                 self.picker = Some(Picker::new(purpose, self.current_project(), lang));
             }
             Action::Zoom(zoom) => self.canvas.set_zoom(self.graph, zoom),
-            Action::Fit => self.canvas.fit_graph_to_view(self.graph),
+            Action::FitGraph => self.canvas.fit_graph_to_view(self.graph),
             Action::ToggleInspector => self.inspector_open = !self.inspector_open,
             Action::ShowExport => self.export = Some(ExportDialog::new(self.graph)),
             Action::ShowAiLink => self.ai = Some(AiDialog::default()),
@@ -160,29 +160,29 @@ impl Editor {
                     self.session.begin_transaction(title);
                 }
             }
-            Action::GoTo(place) => self.switch_place(place, lang),
-            Action::Watch(id) => {
+            Action::SwitchVersion(place) => self.switch_place(place, lang),
+            Action::EnterAiTransaction(id) => {
                 let here = self.session.transaction_id();
                 if here != Some(id) && self.ensure_written_before_moving(lang) {
                     self.enter_ai_transaction(id);
                 }
             }
-            Action::PauseLive => {
+            Action::ToggleReplayPause => {
                 let paused = !self.replay.is_paused();
                 self.replay.set_paused(paused, self.now);
             }
-            Action::SkipLive => {
+            Action::SkipReplay => {
                 if self.replay.is_playing() {
                     self.skip_replay();
                 }
             }
-            Action::FollowLive => {
+            Action::FollowReplay => {
                 self.replay.set_following(true);
                 if let Some(graph) = self.replay.next_step_graph() {
                     self.show_replayed_graph(graph);
                 }
             }
-            Action::ToggleChanges => self.change_list.toggle(&self.replay, self.canvas_rect),
+            Action::ToggleChangeList => self.change_list.toggle(&self.replay, self.canvas_rect),
             Action::Review(id) => {
                 if self.ensure_written_before_moving(lang) {
                     self.start_review(ReviewSubject::Transaction(id));
@@ -201,7 +201,7 @@ impl Editor {
             }
             Action::ShowHistory => {
                 if self.ensure_written_before_moving(lang) {
-                    self.history = Some(History::new());
+                    self.history = Some(HistoryDialog::new());
                     self.session.ask_history(None);
                 }
             }
@@ -261,7 +261,7 @@ impl Editor {
                 lang.tr_with("history.reverted_named", &[("name", name)])
             }
         };
-        if let Some(application) = dialog.review().and_then(|r| r.application(message))
+        if let Some(application) = dialog.review().and_then(|r| r.merge_to_apply(message))
             && self.ensure_written_before_moving(lang)
         {
             self.session.apply_merge(application);

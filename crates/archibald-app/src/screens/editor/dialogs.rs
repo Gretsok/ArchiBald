@@ -7,7 +7,7 @@ use crate::{
     boundary, dialog, history,
     picker::{Outcome, Picker},
     reference_target, references_dialog,
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_core::{Command, Dependency, DependencyId, Entity, EntityId};
 use archibald_i18n::Lang;
@@ -67,7 +67,7 @@ impl Editor {
             .take_if(|dialog| !dialog.show(ctx, location, env.ai_server, lang, out));
         self.new_transaction_dialog(ctx, lang, out);
         let wake = repaint_waker(ctx);
-        let shown = history::Shown {
+        let shown = history::HistoryEnv {
             lang,
             now_ms: env.now_ms,
             wake: &wake,
@@ -106,25 +106,26 @@ impl Editor {
         };
         let name = lang.tr("version.new_title");
         let close = lang.tr("app.close");
-        let (begun, closed) = dialog::show(ctx, "transaction", name, close, 460.0, |ui, opened| {
-            ui.add(Label::new(lang.tr("version.new_help")).wrap());
-            ui.add_space(14.0);
-            let id = ui.scope_id().with("title");
-            let label = widgets::field_label(ui, lang.tr("version.new_name"));
-            let edit = egui::TextEdit::singleline(title).hint_text(lang.tr("version.new_hint"));
-            let field = widgets::text_input(ui, id, edit).labelled_by(label);
-            if opened.0 {
-                field.request_focus();
-            }
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let ready = !title.trim().is_empty();
-            dialog::buttons(ui, |ui| {
-                let begin = ui.add_enabled_ui(ready, |ui| {
-                    widgets::button(ui, Look::Accent, None, lang.tr("version.new_begin"))
-                });
-                ready && (begin.inner.clicked() || enter)
-            })
-        });
+        let (begun, closed) =
+            dialog::show_dialog(ctx, "transaction", name, close, 460.0, |ui, opened| {
+                ui.add(Label::new(lang.tr("version.new_help")).wrap());
+                ui.add_space(14.0);
+                let id = ui.scope_id().with("title");
+                let label = widgets::field_label(ui, lang.tr("version.new_name"));
+                let edit = egui::TextEdit::singleline(title).hint_text(lang.tr("version.new_hint"));
+                let field = widgets::text_input(ui, id, edit).labelled_by(label);
+                if opened.0 {
+                    field.request_focus();
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let ready = !title.trim().is_empty();
+                dialog::button_row(ui, |ui| {
+                    let begin = ui.add_enabled_ui(ready, |ui| {
+                        widgets::button(ui, ButtonStyle::Accent, None, lang.tr("version.new_begin"))
+                    });
+                    ready && (begin.inner.clicked() || enter)
+                })
+            });
         if begun {
             out.push(Action::BeginTransaction(title.trim().to_owned()));
         }
@@ -138,16 +139,17 @@ impl Editor {
             let title = lang.tr("banner.discard_title");
             let close = lang.tr("app.close");
             let (chosen, closed) =
-                dialog::show(ctx, "discard", title, close, 440.0, |ui, opened| {
+                dialog::show_dialog(ctx, "discard", title, close, 440.0, |ui, opened| {
                     let count = self.session.unwritten_count().to_string();
                     ui.label(lang.tr_with("banner.discard_text", &[("n", &count)]));
-                    dialog::buttons(ui, |ui| {
-                        let keep = widgets::button(ui, Look::Accent, None, lang.tr("banner.keep"));
+                    dialog::button_row(ui, |ui| {
+                        let keep =
+                            widgets::button(ui, ButtonStyle::Accent, None, lang.tr("banner.keep"));
                         if opened.0 {
                             keep.request_focus();
                         }
                         let discard = lang.tr("banner.discard_confirm");
-                        let discard = widgets::button(ui, Look::Outline, None, discard);
+                        let discard = widgets::button(ui, ButtonStyle::Outline, None, discard);
                         if discard.clicked() {
                             out.push(Action::DiscardUnwritten);
                         }
@@ -166,26 +168,28 @@ impl Editor {
         let version = pin.to_string();
         let title = lang.tr_with("pin.title", &[("version", &version)]);
         let close = lang.tr("app.close");
-        let (answered, closed) = dialog::show(ctx, "pin", &title, close, 480.0, |ui, opened| {
-            ui.add(Label::new(lang.tr_with("pin.text", &[("version", &version)])).wrap());
-            ui.add_space(6.0);
-            widgets::hint(ui, lang.tr("pin.help"));
-            dialog::buttons(ui, |ui| {
-                let label = lang.tr_with("pin.accept", &[("version", &version)]);
-                let accept = widgets::button(ui, Look::Accent, None, &label);
-                if opened.0 {
-                    accept.request_focus();
-                }
-                if accept.clicked() {
-                    out.push(Action::AnswerPin(Some(pin)));
-                }
-                let decline = widgets::button(ui, Look::Outline, None, lang.tr("pin.decline"));
-                if decline.clicked() {
-                    out.push(Action::AnswerPin(None));
-                }
-                accept.clicked() || decline.clicked()
-            })
-        });
+        let (answered, closed) =
+            dialog::show_dialog(ctx, "pin", &title, close, 480.0, |ui, opened| {
+                ui.add(Label::new(lang.tr_with("pin.text", &[("version", &version)])).wrap());
+                ui.add_space(6.0);
+                widgets::hint(ui, lang.tr("pin.help"));
+                dialog::button_row(ui, |ui| {
+                    let label = lang.tr_with("pin.accept", &[("version", &version)]);
+                    let accept = widgets::button(ui, ButtonStyle::Accent, None, &label);
+                    if opened.0 {
+                        accept.request_focus();
+                    }
+                    if accept.clicked() {
+                        out.push(Action::AnswerPin(Some(pin)));
+                    }
+                    let decline =
+                        widgets::button(ui, ButtonStyle::Outline, None, lang.tr("pin.decline"));
+                    if decline.clicked() {
+                        out.push(Action::AnswerPin(None));
+                    }
+                    accept.clicked() || decline.clicked()
+                })
+            });
         if answered || closed {
             self.pin_offer = None;
         }

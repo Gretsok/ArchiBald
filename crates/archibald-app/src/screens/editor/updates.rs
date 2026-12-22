@@ -1,17 +1,17 @@
 //! Ce qui vient de la base : projet remplacé, réponses aux demandes, avis à donner.
 
-use super::{Editor, displayed_project, transaction_title};
+use super::{Editor, displayed_project, title_or_untitled};
 use crate::{
     action::Action,
     app::repaint_waker,
     diff::{ProjectDiff, nearest_surviving_graph, node_containing},
-    history::History,
+    history::HistoryDialog,
     replay::{BatchOutcome, ChangeOrigin},
-    review::Subject as ReviewSubject,
+    review::ReviewSubject,
     session::{
         Reloaded, SessionEvent,
         backend::FailureKind,
-        worker::{RequestKind, Waker},
+        worker::{InterfaceWaker, RequestKind},
     },
 };
 use archibald_canvas::Selection;
@@ -29,11 +29,11 @@ impl Editor {
         if gesture || ctx.input(|i| i.events.iter().any(is_press_or_typing)) {
             self.last_input_at = self.now;
         }
-        if self.drafts.is_dirty() {
+        if self.drafts.has_unwritten_text() {
             self.show_actual_project();
         }
         let path = self.path_of_open_graph();
-        let may_reload = !self.drafts.is_dirty() && !gesture;
+        let may_reload = !self.drafts.has_unwritten_text() && !gesture;
         let had_undo = self.session.can_undo();
         if let Some(reloaded) = self.session.poll(may_reload) {
             self.undo_history_lost =
@@ -65,16 +65,17 @@ impl Editor {
         let (session, review) = (&self.session, &mut self.review);
         if let Some(dialog) = review {
             let main = session.revision().number;
-            let outdated = dialog.needs_reading(|r| r.is_outdated(main, session.transactions()));
+            let outdated =
+                dialog.request_reading_if_outdated(|r| r.is_outdated(main, session.transactions()));
             // Préparée dans une autre langue : la relire plutôt que la montrer.
-            if dialog.poll(lang) || outdated {
+            if dialog.take_prepared_review(lang) || outdated {
                 self.session.ask_review(dialog.subject().transaction());
             }
         }
         if let Some(history) = &mut self.history
-            && history.poll(lang, &wake)
+            && history.take_described(lang, &wake)
         {
-            *history = History::new();
+            *history = HistoryDialog::new();
             self.session.ask_history(None);
         }
         self.refresh_class_labels(lang);
@@ -105,7 +106,7 @@ impl Editor {
         }
     }
 
-    fn handle_session_event(&mut self, event: SessionEvent, lang: Lang, wake: &Waker) {
+    fn handle_session_event(&mut self, event: SessionEvent, lang: Lang, wake: &InterfaceWaker) {
         match event {
             SessionEvent::PinOffered(pin) => self.pin_offer = Some(pin),
             SessionEvent::ChangedElsewhere(batch) => {
@@ -142,17 +143,17 @@ impl Editor {
                 } else {
                     "live.open"
                 };
-                let action = Action::Watch(transaction.id);
+                let action = Action::EnterAiTransaction(transaction.id);
                 self.notices.with_action(text, lang.tr(label), action);
             }
             SessionEvent::ReviewReady(data) => {
                 if let Some(dialog) = &mut self.review {
-                    dialog.receive(*data, lang, wake.clone());
+                    dialog.prepare_review(*data, lang, wake.clone());
                 }
             }
             SessionEvent::HistoryRead(page) => {
                 if let Some(history) = &mut self.history {
-                    history.receive(*page, lang, wake.clone());
+                    history.describe_received_page(*page, lang, wake.clone());
                 }
             }
             SessionEvent::MergeApplied => {
@@ -200,14 +201,14 @@ impl Editor {
                 }
                 if request == RequestKind::History {
                     // Sans page à montrer, la fenêtre attendrait sans fin.
-                    self.history.take_if(|history| !history.give_up());
+                    self.history.take_if(|history| !history.stop_reading());
                 }
                 let outdated = failure.kind == FailureKind::Stale;
                 if let Some(dialog) = &mut self.review
                     && outdated
                 {
                     // Quelqu'un a écrit entre la relecture et la décision : relire à nouveau.
-                    if dialog.needs_reading(|_| true) {
+                    if dialog.request_reading_if_outdated(|_| true) {
                         self.session.ask_review(dialog.subject().transaction());
                     }
                     return;
@@ -259,7 +260,7 @@ impl Editor {
             let Some(transaction) = submitted.find(|t| t.id == id) else {
                 continue;
             };
-            let title = transaction_title(&transaction.signature.message, lang);
+            let title = title_or_untitled(&transaction.signature.message, lang);
             self.notices.remove(&ai_working_text(title, lang));
             let text = lang.tr_with("notice.submitted", &[("name", title)]);
             let label = lang.tr("notice.review");
@@ -292,7 +293,7 @@ impl Editor {
 }
 
 pub(super) fn ai_working_text(title: &str, lang: Lang) -> String {
-    let name = transaction_title(title, lang);
+    let name = title_or_untitled(title, lang);
     lang.tr_with("live.working", &[("name", name)])
 }
 

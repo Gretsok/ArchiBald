@@ -1,16 +1,16 @@
 //! Dépendances d'un système, sortantes et entrantes.
 
-use super::View;
+use super::InspectorView;
 use crate::{
     action::{Action, PickerPurpose},
-    draft::Slot,
+    draft::EditedProperty,
     icons::Icon,
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_core::{Command, Dependency, EntityId, System};
 use egui::Ui;
 
-impl View<'_> {
+impl InspectorView<'_> {
     pub(super) fn dependencies_section(&mut self, ui: &mut Ui, system: &System) {
         widgets::section(ui, self.tr("inspector.dependencies"));
         let help = "inspector.strict_help";
@@ -41,7 +41,7 @@ impl View<'_> {
         self.dependency_list(ui, &outgoing, true);
         ui.add_space(4.0);
         let add = self.tr("inspector.add_dependency");
-        if widgets::button(ui, Look::Outline, Some(Icon::Plus), add).clicked() {
+        if widgets::button(ui, ButtonStyle::Outline, Some(Icon::Plus), add).clicked() {
             let from = system.id;
             self.out
                 .push(Action::Pick(PickerPurpose::AddDependency { from }));
@@ -60,7 +60,7 @@ impl View<'_> {
         };
         widgets::field_label(ui, self.tr(title));
         if links.is_empty() {
-            ui.label(widgets::small(ui, self.tr("inspector.no_dependency")));
+            ui.label(widgets::small_text(ui, self.tr("inspector.no_dependency")));
         }
         for link in links {
             let other = if outgoing { link.to } else { link.from };
@@ -68,10 +68,10 @@ impl View<'_> {
             let more = self.tr_about("inspector.more_about", &name);
             let go = self.tr_about("inspector.go_to", &name);
             ui.push_id(link.id, |ui| {
-                let clicked = widgets::row(
+                let clicked = widgets::row_with_trailing_control(
                     ui,
                     self,
-                    widgets::CONTROL,
+                    widgets::CONTROL_HEIGHT,
                     |_, ui| {
                         widgets::tile_button(ui, icon, &name, None)
                             .on_hover_text(go)
@@ -90,7 +90,13 @@ impl View<'_> {
                     // Sous le nom, alignée sur lui : la raison appartient à cette ligne.
                     ui.add_space(37.0);
                     let texts = (&*label, "inspector.why");
-                    self.line_field(ui, target, Slot::Description, &link.description, texts);
+                    self.line_field(
+                        ui,
+                        target,
+                        EditedProperty::Description,
+                        &link.description,
+                        texts,
+                    );
                 });
                 ui.add_space(6.0);
             });

@@ -17,16 +17,16 @@ mod system;
 
 // Appelé par l'écran d'édition dès qu'un projet est ouvert : sans cela, l'inspecteur ne
 // propose pas de chemin local.
-pub use context_links::set_location;
+pub use context_links::set_project_location;
 // Le choix de la cible d'un nouveau renvoi suit les mêmes règles que l'inspecteur.
 pub(crate) use kind::{TargetRefusal, refusal_key, target_refusal};
 
 use crate::{
     action::{Action, PickerPurpose},
-    draft::{FieldKey, Slot},
+    draft::{EditedProperty, FieldKey},
     icons::Icon,
     motion,
-    text_field::{Field, FieldState, Label},
+    text_field::{Field, FieldEditing, Label},
     types::ClassLabels,
     widgets,
 };
@@ -41,14 +41,14 @@ use std::collections::{BTreeSet, HashSet};
 /// Fondu d'un élément à l'autre.
 const SWITCH: f32 = 0.18;
 
-pub struct View<'a> {
+pub struct InspectorView<'a> {
     pub project: &'a Project,
     /// Le même, avec ce que la transaction ouverte a supprimé.
     pub shown: &'a Project,
     pub labels: &'a ClassLabels,
     pub lang: Lang,
     pub palette: &'a Palette,
-    pub fields: FieldState<'a>,
+    pub fields: FieldEditing<'a>,
     /// Membres et champs dépliés.
     pub expanded: &'a mut HashSet<EntityId>,
     pub out: &'a mut Vec<Action>,
@@ -56,7 +56,7 @@ pub struct View<'a> {
 
 /// Ce que montre l'inspecteur pour cette sélection.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Subject {
+pub enum InspectedSubject {
     /// Rien n'est sélectionné : le système dont le graphe est ouvert.
     Open(SystemId),
     System(SystemId),
@@ -67,8 +67,8 @@ pub enum Subject {
     Removed(Selection),
 }
 
-impl Subject {
-    pub fn of(selection: &Selection, open: SystemId) -> Self {
+impl InspectedSubject {
+    pub fn from_selection(selection: &Selection, open: SystemId) -> Self {
         if let Some(dependency) = selection.dependency {
             return Self::Dependency(dependency);
         }
@@ -81,11 +81,12 @@ impl Subject {
     }
 }
 
-impl<'a> View<'a> {
-    pub fn show(&mut self, ui: &mut Ui, subject: &Subject) {
+impl<'a> InspectorView<'a> {
+    pub fn show(&mut self, ui: &mut Ui, subject: &InspectedSubject) {
         let key = format!("{subject:?}");
         // Passer d'un élément à l'autre : le nouveau monte un peu en fondu. Rien n'attend la fin.
-        let arrival = motion::appear(ui.ctx(), ui.scope_id().with(("subject", &key)), SWITCH);
+        let arrival =
+            motion::appearance_progress(ui.ctx(), ui.scope_id().with(("subject", &key)), SWITCH);
         let eased = ease_out(arrival);
         ScrollArea::vertical()
             // Chaque élément garde sa propre position de défilement.
@@ -94,7 +95,7 @@ impl<'a> View<'a> {
             .show(ui, |ui| {
                 ui.multiply_opacity(eased);
                 let rise = TSTransform::from_translation(vec2(0.0, 6.0 * (1.0 - eased)));
-                motion::painted(ui, rise, |ui| {
+                motion::paint_transformed(ui, rise, |ui| {
                     egui::Frame::new()
                         .inner_margin(Margin {
                             left: 20,
@@ -103,12 +104,14 @@ impl<'a> View<'a> {
                             bottom: 28,
                         })
                         .show(ui, |ui| match subject {
-                            Subject::Open(id) => self.show_system(ui, *id, true),
-                            Subject::System(id) => self.show_system(ui, *id, false),
-                            Subject::Class(id) => self.show_class(ui, *id),
-                            Subject::Dependency(id) => self.show_dependency(ui, *id),
-                            Subject::Several(nodes) => self.show_several_nodes(ui, nodes),
-                            Subject::Removed(selection) => self.show_removed(ui, selection),
+                            InspectedSubject::Open(id) => self.show_system(ui, *id, true),
+                            InspectedSubject::System(id) => self.show_system(ui, *id, false),
+                            InspectedSubject::Class(id) => self.show_class(ui, *id),
+                            InspectedSubject::Dependency(id) => self.show_dependency(ui, *id),
+                            InspectedSubject::Several(nodes) => self.show_several_nodes(ui, nodes),
+                            InspectedSubject::Removed(selection) => {
+                                self.show_removed(ui, selection)
+                            }
                         });
                 });
             });
@@ -154,10 +157,10 @@ impl<'a> View<'a> {
     ) {
         let more = self.tr("inspector.more");
         let palette = self.palette;
-        widgets::row(
+        widgets::row_with_trailing_control(
             ui,
             self,
-            widgets::CONTROL,
+            widgets::CONTROL_HEIGHT,
             |_, ui| {
                 widgets::eyebrow(ui, icon, kind, palette);
             },
@@ -171,7 +174,7 @@ impl<'a> View<'a> {
     /// Le nom de l'élément affiché, en grand. `hint` : ce qu'il vaut quand il est vide.
     fn name_field(&mut self, ui: &mut Ui, target: EntityId, name: &str, hint: &str) {
         let label = Label::Visible(widgets::field_label(ui, self.tr("common.name")));
-        Field::new(FieldKey::new(target, Slot::Name), name, label)
+        Field::new(FieldKey::new(target, EditedProperty::Name), name, label)
             .hint(hint)
             .strong()
             .show(ui, &mut self.fields);
@@ -189,7 +192,7 @@ impl<'a> View<'a> {
         let label = Label::Visible(widgets::field_label(ui, self.tr(label)));
         self.paragraph_field(
             ui,
-            FieldKey::new(target, Slot::Description),
+            FieldKey::new(target, EditedProperty::Description),
             text,
             label,
             hint,
@@ -202,7 +205,10 @@ impl<'a> View<'a> {
         widgets::hint(ui, self.tr("inspecting.comment_help"));
         ui.add_space(4.0);
         let name = self.tr_about("inspecting.comment_of", owner);
-        let (key, label) = (FieldKey::new(target, Slot::Comment), Label::Named(&name));
+        let (key, label) = (
+            FieldKey::new(target, EditedProperty::Comment),
+            Label::Named(&name),
+        );
         self.paragraph_field(ui, key, text, label, "inspecting.comment_hint");
     }
 
@@ -219,7 +225,7 @@ impl<'a> View<'a> {
         widgets::field_label(ui, self.tr("common.description"));
         let name = self.tr_about("inspector.description_of", owner);
         let (key, label) = (
-            FieldKey::new(target, Slot::Description),
+            FieldKey::new(target, EditedProperty::Description),
             Label::Named(&name),
         );
         self.paragraph_field(ui, key, description, label, "inspector.member_hint");
@@ -230,7 +236,10 @@ impl<'a> View<'a> {
         ui.add_space(4.0);
         widgets::field_label(ui, self.tr("inspecting.comment"));
         let name = self.tr_about("inspecting.comment_of", owner);
-        let (key, label) = (FieldKey::new(target, Slot::Comment), Label::Named(&name));
+        let (key, label) = (
+            FieldKey::new(target, EditedProperty::Comment),
+            Label::Named(&name),
+        );
         self.paragraph_field(ui, key, text, label, "inspecting.comment_help");
     }
 
@@ -253,7 +262,7 @@ impl<'a> View<'a> {
         &mut self,
         ui: &mut Ui,
         target: EntityId,
-        slot: Slot,
+        slot: EditedProperty,
         text: &str,
         (name, hint): (&str, &'static str),
     ) {
@@ -267,7 +276,7 @@ impl<'a> View<'a> {
         &mut self,
         ui: &mut Ui,
         target: EntityId,
-        slot: Slot,
+        slot: EditedProperty,
         name: &'static str,
         hint: &'static str,
     ) {
@@ -331,10 +340,10 @@ impl<'a> View<'a> {
         let id = ids[index];
         let open = self.expanded.contains(&id);
         let more = self.tr_about("inspector.more_about", name);
-        widgets::row(
+        widgets::row_with_trailing_control(
             ui,
             self,
-            widgets::CONTROL,
+            widgets::CONTROL_HEIGHT,
             |view, ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if view.unfold_button(ui, open, name) && !view.expanded.remove(&id) {
@@ -393,7 +402,7 @@ impl<'a> View<'a> {
         });
         let shown = frame.show(ui, |ui| content(self, ui));
         let range = shown.response.rect.y_range();
-        let stroke = egui::Stroke::new(1.5, self.palette.rule);
+        let stroke = egui::Stroke::new(1.5, self.palette.separator);
         ui.painter()
             .vline(left, range.min + 2.0..=range.max - 8.0, stroke);
     }
@@ -474,14 +483,20 @@ mod tests {
     fn the_subject_follows_the_selection() {
         let open = SystemId::new();
         let mut selection = Selection::default();
-        assert_eq!(Subject::of(&selection, open), Subject::Open(open));
+        assert_eq!(
+            InspectedSubject::from_selection(&selection, open),
+            InspectedSubject::Open(open)
+        );
         let class = ClassId::new();
         selection.nodes.insert(NodeId::Class(class));
-        assert_eq!(Subject::of(&selection, open), Subject::Class(class));
+        assert_eq!(
+            InspectedSubject::from_selection(&selection, open),
+            InspectedSubject::Class(class)
+        );
         selection.nodes.insert(NodeId::System(SystemId::new()));
         assert!(matches!(
-            Subject::of(&selection, open),
-            Subject::Several(nodes) if nodes.len() == 2
+            InspectedSubject::from_selection(&selection, open),
+            InspectedSubject::Several(nodes) if nodes.len() == 2
         ));
     }
 }

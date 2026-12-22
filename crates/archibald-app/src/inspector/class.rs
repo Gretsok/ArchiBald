@@ -1,11 +1,11 @@
 //! Une classe : identité, attributs et méthodes.
 
-use super::{View, kind::class_kind_key};
-use crate::{action::Action, draft::Slot, icons::Icon, widgets};
+use super::{InspectorView, kind::class_kind_key};
+use crate::{action::Action, draft::EditedProperty, icons::Icon, widgets};
 use archibald_core::{ClassId, ClassKind, EntityId, Method, NodeId};
 use egui::Ui;
 
-impl View<'_> {
+impl InspectorView<'_> {
     pub(super) fn show_class(&mut self, ui: &mut Ui, id: ClassId) {
         let Some(class) = self.project.class(id) else {
             return;
@@ -54,7 +54,7 @@ impl View<'_> {
             .map(|a| EntityId::Attribute(a.id))
             .collect();
         self.typed_member_list(ui, &ids);
-        self.quick_add(ui, target, Slot::NewAttribute, add, add);
+        self.quick_add(ui, target, EditedProperty::NewAttribute, add, add);
 
         // Une structure ou une énumération n'a pas de comportement : la section n'apparaît que
         // pour montrer des méthodes déjà là.
@@ -77,7 +77,7 @@ impl View<'_> {
                 self.method_row(ui, method, &ids, index);
             }
             let add = "inspector.add_method";
-            self.quick_add(ui, target, Slot::NewMethod, add, add);
+            self.quick_add(ui, target, EditedProperty::NewMethod, add, add);
         });
         self.comment_and_links(ui, class);
     }

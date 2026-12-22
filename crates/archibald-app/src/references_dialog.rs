@@ -41,7 +41,7 @@ impl ReferencesDialog {
     pub fn show(&mut self, ctx: &Context, lang: Lang) -> Outcome {
         let title = lang.tr_with("references.title", &[("name", &self.name)]);
         let close = lang.tr("app.close");
-        Outcome::new(dialog::show(
+        Outcome::new(dialog::show_dialog(
             ctx,
             "references",
             &title,

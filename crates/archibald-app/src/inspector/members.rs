@@ -1,15 +1,15 @@
 //! Lignes des listes d'attributs, de méthodes et de paramètres.
 
-use super::View;
+use super::InspectorView;
 use crate::{
-    draft::{FieldKey, Slot, system_of, with_type_spec},
+    draft::{EditedProperty, FieldKey, system_of, with_type_spec},
     type_field::TypeField,
-    widgets::{self, CONTROL},
+    widgets::{self, CONTROL_HEIGHT},
 };
 use archibald_core::{ClassKind, Entity, EntityId, Method, Passing, TypeSpec};
 use egui::{Align, Layout, TextStyle, Ui, vec2};
 
-impl View<'_> {
+impl InspectorView<'_> {
     /// Attributs, paramètres, ou valeurs d'entrée ou de sortie.
     pub(super) fn typed_member_list(&mut self, ui: &mut Ui, ids: &[EntityId]) {
         for index in 0..ids.len() {
@@ -54,7 +54,13 @@ impl View<'_> {
 
     fn member_name_field(&mut self, ui: &mut Ui, target: EntityId, name: &str, shown: &str) {
         let label = self.tr_about("inspector.name_of", shown);
-        self.line_field(ui, target, Slot::Name, name, (&label, "common.name"));
+        self.line_field(
+            ui,
+            target,
+            EditedProperty::Name,
+            name,
+            (&label, "common.name"),
+        );
     }
 
     fn type_field(
@@ -69,7 +75,7 @@ impl View<'_> {
             return;
         };
         TypeField {
-            key: FieldKey::new(target, Slot::Type),
+            key: FieldKey::new(target, EditedProperty::Type),
             value: &spec.ty,
             from,
             name,
@@ -117,7 +123,7 @@ impl View<'_> {
             if !open {
                 widgets::small_row(ui, |ui| {
                     ui.add_space(34.0);
-                    let text = widgets::small(ui, self.signature(method));
+                    let text = widgets::small_text(ui, self.signature(method));
                     let text = text.text_style(TextStyle::Monospace).size(12.0);
                     ui.add(egui::Label::new(text).truncate());
                 });
@@ -147,7 +153,7 @@ impl View<'_> {
             .collect();
         self.typed_member_list(ui, &ids);
         let add = "inspector.add_parameter";
-        self.quick_add(ui, target, Slot::NewParameter, add, add);
+        self.quick_add(ui, target, EditedProperty::NewParameter, add, add);
 
         ui.add_space(8.0);
         let label = self.tr("common.return_value");
@@ -161,7 +167,7 @@ impl View<'_> {
         let spec = value.map(|v| v.spec.clone()).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add_space(CONTROL - 2.0);
+            ui.add_space(CONTROL_HEIGHT - 2.0);
             self.type_field(ui, target, &spec, label, self.tr("common.type"));
         });
         // Passage et description n'ont de sens qu'une fois un retour décrit.
@@ -177,7 +183,7 @@ impl View<'_> {
 
 fn fixed_width(ui: &mut Ui, width: f32, content: impl FnOnce(&mut Ui)) {
     let layout = Layout::left_to_right(Align::Center);
-    ui.allocate_ui_with_layout(vec2(width, CONTROL), layout, |ui| {
+    ui.allocate_ui_with_layout(vec2(width, CONTROL_HEIGHT), layout, |ui| {
         ui.set_width(width);
         content(ui);
     });

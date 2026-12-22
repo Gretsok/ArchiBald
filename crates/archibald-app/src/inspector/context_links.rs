@@ -1,12 +1,12 @@
 //! Liens de contexte d'un nœud (« prises de références ») : des URL et, dans un projet SQLite,
 //! des chemins relatifs à son dossier.
 
-use super::{ListEdit, View};
+use super::{InspectorView, ListEdit};
 use crate::{
-    draft::{FieldKey, Slot, with_links},
+    draft::{EditedProperty, FieldKey, with_links},
     icons::Icon,
     text_field::{Field, Label},
-    widgets::{self, CONTROL, Look},
+    widgets::{self, ButtonStyle, CONTROL_HEIGHT},
 };
 use archibald_canvas::theme::Palette;
 use archibald_core::{ContextLink, EntityId, LinkKind};
@@ -35,7 +35,7 @@ fn local_paths_folder(location: &Location) -> Option<PathBuf> {
 }
 
 /// À appeler par l'écran qui ouvre un projet : dit à l'inspecteur où mènent les chemins locaux.
-pub fn set_location(ctx: &egui::Context, location: &Location) {
+pub fn set_project_location(ctx: &egui::Context, location: &Location) {
     let folder = ProjectFolder(local_paths_folder(location));
     ctx.data_mut(|d| d.insert_temp(folder_id(), folder));
 }
@@ -60,7 +60,7 @@ fn url_to_open(link: &ContextLink, folder: Option<&Path>) -> Option<String> {
     }
 }
 
-impl View<'_> {
+impl InspectorView<'_> {
     /// Section « Liens de contexte » d'un système ou d'une classe.
     pub(super) fn context_links_section(
         &mut self,
@@ -80,7 +80,7 @@ impl View<'_> {
         let adding_id = Id::unique(("adding_link", target));
         let mut adding: Option<LinkKind> = ui.data(|d| d.get_temp(adding_id)).flatten();
         if let Some(kind) = adding {
-            let key = FieldKey::new(target, Slot::NewLink(kind));
+            let key = FieldKey::new(target, EditedProperty::NewLink(kind));
             let (name, hint) = match kind {
                 LinkKind::Url => ("inspecting.new_url", "inspecting.url_hint"),
                 LinkKind::LocalPath => ("inspecting.new_path", "inspecting.path_hint"),
@@ -98,9 +98,9 @@ impl View<'_> {
         ui.horizontal_wrapped(|ui| {
             let mut add = |ui: &mut Ui, text, kind| {
                 let text = lang.tr(text);
-                if widgets::button(ui, Look::Outline, Some(Icon::Plus), text).clicked() {
+                if widgets::button(ui, ButtonStyle::Outline, Some(Icon::Plus), text).clicked() {
                     adding = Some(kind);
-                    *self.fields.focus = Some(FieldKey::new(target, Slot::NewLink(kind)));
+                    *self.fields.focus = Some(FieldKey::new(target, EditedProperty::NewLink(kind)));
                 }
             };
             add(ui, "inspecting.add_url", LinkKind::Url);
@@ -134,10 +134,10 @@ impl View<'_> {
         let more = self.tr_about("inspector.more_about", &shown);
         let url = url_to_open(link, folder);
         let palette = self.palette;
-        let followed = widgets::row(
+        let followed = widgets::row_with_trailing_control(
             ui,
             self,
-            CONTROL,
+            CONTROL_HEIGHT,
             |view, ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if view.unfold_button(ui, open, &shown) {
@@ -152,7 +152,7 @@ impl View<'_> {
                 let name = view
                     .lang
                     .tr_with("inspecting.open_link", &[("kind", kind), ("name", &shown)]);
-                let text = egui::RichText::new(&shown).color(palette.pencil);
+                let text = egui::RichText::new(&shown).color(palette.project_type);
                 let response = ui.add_enabled(
                     url.is_some(),
                     egui::Label::new(text).truncate().sense(Sense::click()),
@@ -180,12 +180,15 @@ impl View<'_> {
                 };
                 widgets::field_label(ui, view.tr(field));
                 let name = view.tr_about("inspecting.target_of_link", &shown);
-                let slot = Slot::LinkTarget(link.id);
+                let slot = EditedProperty::LinkTarget(link.id);
                 view.line_field(ui, target, slot, &link.target, (&name, hint));
                 ui.add_space(4.0);
                 widgets::field_label(ui, view.tr("inspecting.link_label"));
                 let name = view.tr_about("inspecting.label_of_link", &shown);
-                let (slot, hint) = (Slot::LinkLabel(link.id), "inspecting.link_label_hint");
+                let (slot, hint) = (
+                    EditedProperty::LinkLabel(link.id),
+                    "inspecting.link_label_hint",
+                );
                 view.line_field(ui, target, slot, &link.label, (&name, hint));
             });
         }
@@ -219,7 +222,7 @@ impl View<'_> {
 
 /// Globe pour une URL, dossier pour un chemin : le genre se lit sans la couleur.
 fn paint_link_kind(ui: &Ui, rect: Rect, kind: LinkKind, palette: &Palette) {
-    let color = palette.ink_soft;
+    let color = palette.secondary_text;
     match kind {
         LinkKind::LocalPath => Icon::Folder.paint(ui.painter(), rect, color),
         LinkKind::Url => paint_globe(ui, rect, color),

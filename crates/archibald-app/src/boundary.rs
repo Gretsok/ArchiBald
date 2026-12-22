@@ -51,7 +51,7 @@ struct BoundaryPoint {
 }
 
 impl BoundaryPoint {
-    /// Chaque mot de `query`, déjà passée par `fold`, se trouve quelque part. Un nom accepte des
+    /// Chaque mot de `query`, déjà passée par `fold_case_and_accents`, se trouve quelque part. Un nom accepte des
     /// lettres sautées ; pas une adresse, si longue que presque tout y répondrait.
     fn matches_query(&self, query: &str) -> bool {
         query.split_whitespace().all(|word| {
@@ -288,7 +288,7 @@ fn connection_text(system: &archibald_core::System) -> String {
 }
 
 fn method_and_address(method: HttpMethod, address: &str) -> String {
-    join_filled([kinds::method_text(method), address], " ")
+    join_filled([method.verb().unwrap_or_default(), address], " ")
 }
 
 fn join_filled(parts: [&str; 2], separator: &str) -> String {
@@ -377,7 +377,7 @@ impl BoundaryDialog {
     pub fn show(&mut self, ctx: &egui::Context, lang: Lang) -> Outcome {
         let title = lang.tr("boundary.title");
         let close = lang.tr("app.close");
-        Outcome::new(dialog::show(
+        Outcome::new(dialog::show_dialog(
             ctx,
             "boundary",
             title,
@@ -674,7 +674,11 @@ impl BoundaryDialog {
                 StrokeKind::Inside,
             );
         } else if hover > 0.0 {
-            painter.rect_filled(rect, radius, palette.sheet_alt.gamma_multiply(hover));
+            painter.rect_filled(
+                rect,
+                radius,
+                palette.alternate_card_background.gamma_multiply(hover),
+            );
         }
         let mut x = rect.left() + 10.0 + INDENT * row.depth as f32;
         let y = rect.center().y;
@@ -687,7 +691,7 @@ impl BoundaryDialog {
             job.append(
                 text,
                 0.0,
-                TextFormat::simple(body.clone(), palette.ink_soft),
+                TextFormat::simple(body.clone(), palette.secondary_text),
             );
         };
         match row.subject {
@@ -697,14 +701,14 @@ impl BoundaryDialog {
                 } else {
                     Icon::ChevronDown
                 };
-                chevron.paint(painter, square(x + 6.0, 12.0), palette.ink_soft);
+                chevron.paint(painter, square(x + 6.0, 12.0), palette.secondary_text);
                 x += 18.0;
                 let kind = self.index.group_kind(group);
                 let icon = kind.map_or(Icon::Folder, Icon::of_kind);
-                icon.paint(painter, square(x + 8.0, 16.0), palette.ink);
+                icon.paint(painter, square(x + 8.0, 16.0), palette.text);
                 x += 24.0;
                 let name = self.index.group_name(group, lang);
-                self.append_marked(&mut job, name, &strong, &strong, palette.ink);
+                self.append_marked(&mut job, name, &strong, &strong, palette.text);
                 if kind == Some(SystemKind::Application) {
                     append_soft(&mut job, &format!(" · {}", lang.tr("nodes.application")));
                 }
@@ -723,15 +727,21 @@ impl BoundaryDialog {
                 x += 26.0;
                 let (name, connection) = (&point.name, &point.connection);
                 if connection.is_empty() {
-                    self.append_marked(&mut job, name, &body, &strong, palette.ink);
+                    self.append_marked(&mut job, name, &body, &strong, palette.text);
                 } else if leads_with_connection(point.kind) {
-                    self.append_marked(&mut job, connection, &mono, &mono, palette.ink);
+                    self.append_marked(&mut job, connection, &mono, &mono, palette.text);
                     append_soft(&mut job, "  ");
-                    self.append_marked(&mut job, name, &body, &strong, palette.ink_soft);
+                    self.append_marked(&mut job, name, &body, &strong, palette.secondary_text);
                 } else {
-                    self.append_marked(&mut job, name, &body, &strong, palette.ink);
+                    self.append_marked(&mut job, name, &body, &strong, palette.text);
                     append_soft(&mut job, " · ");
-                    self.append_marked(&mut job, connection, &body, &strong, palette.ink_soft);
+                    self.append_marked(
+                        &mut job,
+                        connection,
+                        &body,
+                        &strong,
+                        palette.secondary_text,
+                    );
                 }
             }
         }
@@ -740,7 +750,7 @@ impl BoundaryDialog {
         job.wrap.break_anywhere = true;
         let galley = painter.layout_job(job);
         let at = pos2(x, y - galley.size().y / 2.0);
-        painter.galley(at, galley, palette.ink);
+        painter.galley(at, galley, palette.text);
     }
 
     /// Ajoute `text`, les parties trouvées par le filtre en gras.

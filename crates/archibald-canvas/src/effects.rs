@@ -4,7 +4,9 @@
 //! s'écarte un instant à l'écran. Chaque mouvement est une formule du temps écoulé, donc une image
 //! lente ne le dérègle pas. Le dessin est dans `flourish`.
 
-use crate::{content::NodeKind, feel::EffectsIntensity, scene::Scene, theme::motion::ease_out};
+use crate::{
+    content::NodeKind, gesture_report::EffectsIntensity, scene::Scene, theme::motion::ease_out,
+};
 use archibald_core::{DependencyId, NodeId, SystemId};
 use egui::{Pos2, Rect, Vec2, vec2};
 use std::collections::{HashMap, HashSet};

@@ -71,14 +71,14 @@ impl Motion {
 /// Ce que fait la molette de la souris sur le graphe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Wheel {
+pub enum WheelAction {
     #[default]
     Auto,
     Zoom,
     Pan,
 }
 
-impl Wheel {
+impl WheelAction {
     pub const ALL: [Self; 3] = [Self::Auto, Self::Zoom, Self::Pan];
 
     pub fn canvas_mode(self) -> archibald_canvas::WheelMode {
@@ -131,7 +131,7 @@ impl Effects {
 /// Ce que devient le graphe quand une IA, ou un autre poste, change le projet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum LiveChanges {
+pub enum OutsideChangesDisplay {
     /// Les changements se rejouent un par un.
     #[default]
     Replay,
@@ -139,7 +139,7 @@ pub enum LiveChanges {
     Direct,
 }
 
-impl LiveChanges {
+impl OutsideChangesDisplay {
     pub const ALL: [Self; 2] = [Self::Replay, Self::Direct];
 
     pub fn label_key(self) -> &'static str {
@@ -153,7 +153,7 @@ impl LiveChanges {
 /// Vitesse à laquelle les changements se rejouent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Speed {
+pub enum ReplaySpeed {
     Half,
     #[default]
     Normal,
@@ -161,7 +161,7 @@ pub enum Speed {
     Quadruple,
 }
 
-impl Speed {
+impl ReplaySpeed {
     pub const ALL: [Self; 4] = [Self::Half, Self::Normal, Self::Double, Self::Quadruple];
 
     pub fn factor(self) -> f64 {
@@ -186,7 +186,7 @@ impl Speed {
 /// Volumes proposés, en pour cent.
 pub const VOLUMES: [u8; 4] = [25, 50, 75, 100];
 
-pub fn timbre_key(timbre: Timbre) -> &'static str {
+pub fn timbre_label_key(timbre: Timbre) -> &'static str {
     match timbre {
         Timbre::Wood => "app.timbre_wood",
         Timbre::Bubble => "app.timbre_bubble",
@@ -279,10 +279,10 @@ pub struct Settings {
     /// Taille de l'interface, en pour cent.
     pub ui_scale: u16,
     pub motion: Motion,
-    pub wheel: Wheel,
+    pub wheel: WheelAction,
     pub effects: Effects,
-    pub live: LiveChanges,
-    pub live_speed: Speed,
+    pub live: OutsideChangesDisplay,
+    pub live_speed: ReplaySpeed,
     /// Entrer tout seul dans la transaction où une IA se met à écrire.
     pub follow_ai: bool,
     /// Sons des gestes.
@@ -303,10 +303,10 @@ impl Default for Settings {
             lang: None,
             ui_scale: 100,
             motion: Motion::default(),
-            wheel: Wheel::default(),
+            wheel: WheelAction::default(),
             effects: Effects::default(),
-            live: LiveChanges::default(),
-            live_speed: Speed::default(),
+            live: OutsideChangesDisplay::default(),
+            live_speed: ReplaySpeed::default(),
             follow_ai: true,
             sound: true,
             volume: 50,
@@ -426,10 +426,10 @@ mod tests {
             lang: Some(Lang::En),
             ui_scale: 150,
             motion: Motion::Reduced,
-            wheel: Wheel::Zoom,
+            wheel: WheelAction::Zoom,
             effects: Effects::Generous,
-            live: LiveChanges::Direct,
-            live_speed: Speed::Double,
+            live: OutsideChangesDisplay::Direct,
+            live_speed: ReplaySpeed::Double,
             follow_ai: false,
             sound: false,
             volume: 75,

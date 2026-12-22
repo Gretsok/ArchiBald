@@ -5,7 +5,6 @@ use crate::{
     accessibility::{exchange_sentences, inner_changes, name_and_value},
     content::{EdgeKind, NodeBody},
     interaction::link_handle_under,
-    layout::method_text,
     paint::DETAIL_ZOOM,
     scene::Scene,
 };
@@ -159,7 +158,7 @@ fn zone_text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(Stri
             if let NodeBody::System(body) = &node.body {
                 // La carte d'un point de sortie abrège une longue adresse et ce qu'il envoie.
                 if body.kind.is_exit_point() {
-                    let method = method_text(body.method).filter(|_| body.kind.has_route());
+                    let method = body.method.verb().filter(|_| body.kind.has_route());
                     let place = method.into_iter().chain([body.address_or_destination()]);
                     let place: Vec<&str> = place.filter(|p| !p.is_empty()).collect();
                     if !place.is_empty() {

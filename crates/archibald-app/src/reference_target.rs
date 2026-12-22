@@ -87,7 +87,7 @@ impl ReferenceTargetDialog {
     pub fn show(&mut self, ctx: &Context, lang: Lang) -> Outcome {
         let title = lang.tr("nodes.reference_title");
         let close = lang.tr("app.close");
-        Outcome::new(dialog::show(
+        Outcome::new(dialog::show_dialog(
             ctx,
             "reference_target",
             title,

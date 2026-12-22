@@ -6,9 +6,9 @@ use crate::{
     icons::Icon,
     motion,
     replay::{ListedChange, Replay},
-    settings::Speed,
-    shortcuts::keys,
-    widgets::{self, Look},
+    settings::ReplaySpeed,
+    shortcuts::shortcut_text,
+    widgets::{self, ButtonStyle},
 };
 use archibald_canvas::theme::{self, Palette, RADIUS_CARD, motion::ease_out};
 use archibald_core::{EntityId, StoryStepKind};
@@ -143,7 +143,7 @@ impl ReplayBar<'_> {
         let palette = Palette::of(ctx);
         let id = Id::unique("live-bar");
         let width = MAX_BAR_WIDTH.min(self.graph.width() - 24.0);
-        let t = ease_out(motion::appear(ctx, id, ARRIVAL_DURATION));
+        let t = ease_out(motion::appearance_progress(ctx, id, ARRIVAL_DURATION));
         let area = Area::new(id)
             .order(Order::Middle)
             .pivot(Align2::CENTER_BOTTOM)
@@ -154,7 +154,7 @@ impl ReplayBar<'_> {
         let shown = area.show(ctx, |ui| {
             ui.multiply_opacity(t);
             let rise = TSTransform::from_translation(vec2(0.0, 20.0 * (1.0 - t)));
-            motion::painted(ui, rise, |ui| {
+            motion::paint_transformed(ui, rise, |ui| {
                 card(palette)
                     .inner_margin(Margin {
                         left: 16,
@@ -206,7 +206,7 @@ impl ReplayBar<'_> {
         }
         let bottom = ui.min_rect().bottom() + 7.0;
         let track = Rect::from_x_y_ranges(whole.x_range(), bottom..=bottom + 3.0);
-        ui.painter().rect_filled(track, 1.5, palette.rule);
+        ui.painter().rect_filled(track, 1.5, palette.separator);
         let (played, all) = (
             self.replay.played_count(),
             self.replay.changes().len().max(1),
@@ -215,7 +215,11 @@ impl ReplayBar<'_> {
         let part = ui.ctx().animate_value_with_time(
             Id::unique("live-progress"),
             part,
-            if motion::enabled(ui.ctx()) { 0.25 } else { 0.0 },
+            if motion::are_animations_enabled(ui.ctx()) {
+                0.25
+            } else {
+                0.0
+            },
         );
         let filled = track.with_max_x(track.left() + track.width() * part);
         ui.painter().rect_filled(filled, 1.5, palette.accent);
@@ -266,7 +270,7 @@ impl ReplayBar<'_> {
             if replay.is_paused() {
                 text = lang.tr_with("live.paused", &[("progress", &text)]);
             }
-            ui.add(Label::new(widgets::small(ui, text)).truncate());
+            ui.add(Label::new(widgets::small_text(ui, text)).truncate());
         });
     }
 
@@ -304,60 +308,66 @@ impl ReplayBar<'_> {
                     } else {
                         "live.pause"
                     };
-                    let shortcut = keys(ui.ctx(), lang, "keys.live_pause");
-                    let pause = widgets::button(ui, Look::Outline, None, lang.tr(key));
+                    let shortcut = shortcut_text(ui.ctx(), lang, "keys.live_pause");
+                    let pause = widgets::button(ui, ButtonStyle::Outline, None, lang.tr(key));
                     if pause.on_hover_text(shortcut).clicked() {
-                        out.push(Action::PauseLive);
+                        out.push(Action::ToggleReplayPause);
                     }
                 }
                 BarButton::Speed if narrow => {
                     let name = lang.tr(replay.speed().label_key());
-                    let button = widgets::button(ui, Look::Outline, Some(Icon::ChevronDown), name);
+                    let button =
+                        widgets::button(ui, ButtonStyle::Outline, Some(Icon::ChevronDown), name);
                     let label = format!("{}, {name}", lang.tr("live.speed"));
                     ui.ctx()
                         .accesskit_node_builder(button.id, |node| node.set_label(label));
                     widgets::show_menu(&button, |ui| {
-                        for speed in Speed::ALL {
+                        for speed in ReplaySpeed::ALL {
                             let selected = replay.speed() == speed;
                             if widgets::menu_choice(ui, lang.tr(speed.label_key()), selected) {
-                                out.push(Action::SetSpeed(speed));
+                                out.push(Action::SetReplaySpeed(speed));
                                 ui.close();
                             }
                         }
                     });
                 }
                 BarButton::Speed => {
-                    let options = Speed::ALL.map(|speed| (speed, lang.tr(speed.label_key())));
+                    let options = ReplaySpeed::ALL.map(|speed| (speed, lang.tr(speed.label_key())));
                     let mut speed = replay.speed();
                     let id = Id::unique("live-speed");
                     let (changed, _) = widgets::segmented(ui, id, &mut speed, &options);
                     if changed {
-                        out.push(Action::SetSpeed(speed));
+                        out.push(Action::SetReplaySpeed(speed));
                     }
                 }
                 BarButton::Follow => {
-                    let follow = widgets::button(ui, Look::Outline, None, lang.tr("live.follow"));
+                    let follow =
+                        widgets::button(ui, ButtonStyle::Outline, None, lang.tr("live.follow"));
                     if follow.on_hover_text(lang.tr("live.follow_help")).clicked() {
-                        out.push(Action::FollowLive);
+                        out.push(Action::FollowReplay);
                     }
                 }
                 BarButton::List => {
                     let open = list_visibility.shows_list(replay, self.graph);
-                    let look = if open { Look::Ink } else { Look::Outline };
+                    let look = if open {
+                        ButtonStyle::Ink
+                    } else {
+                        ButtonStyle::Outline
+                    };
                     let list = widgets::button(ui, look, None, lang.tr("live.list"));
                     ui.ctx().accesskit_node_builder(list.id, |node| {
                         node.set_toggled(open.into());
                     });
                     if list.clicked() {
-                        out.push(Action::ToggleChanges);
+                        out.push(Action::ToggleChangeList);
                     }
                 }
                 BarButton::Skip => {
-                    let shortcut = keys(ui.ctx(), lang, "keys.live_skip");
+                    let shortcut = shortcut_text(ui.ctx(), lang, "keys.live_skip");
                     let help = format!("{} ({shortcut})", lang.tr("live.skip_help"));
-                    let skip = widgets::button(ui, Look::Accent, None, lang.tr("live.skip"));
+                    let skip = widgets::button(ui, ButtonStyle::Accent, None, lang.tr("live.skip"));
                     if skip.on_hover_text(help).clicked() {
-                        out.push(Action::SkipLive);
+                        out.push(Action::SkipReplay);
                     }
                 }
             }
@@ -390,7 +400,7 @@ impl ReplayBar<'_> {
                     ui.with_layout(layout, |ui| {
                         let close = self.lang.tr("live.close_list");
                         if widgets::icon_button(ui, Icon::Close, close).clicked() {
-                            out.push(Action::ToggleChanges);
+                            out.push(Action::ToggleChangeList);
                         }
                         let layout = egui::Layout::left_to_right(egui::Align::Center);
                         ui.with_layout(layout, |ui| {
@@ -475,15 +485,15 @@ impl ReplayBar<'_> {
         if progress == ChangeProgress::Current {
             painter.rect_filled(rect, 8, palette.selection_halo());
         } else if clickable && response.hovered() {
-            painter.rect_filled(rect, 8, palette.sheet_alt);
+            painter.rect_filled(rect, 8, palette.alternate_card_background);
         }
         if response.has_focus() {
             widgets::focus_ring_inside(ui, rect, 8);
         }
         let ink = if progress == ChangeProgress::Coming {
-            palette.ink_soft
+            palette.secondary_text
         } else {
-            palette.ink
+            palette.text
         };
         let mark =
             Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(12., 12.));
@@ -495,7 +505,7 @@ impl ReplayBar<'_> {
         let kind = painter.layout_no_wrap(
             kind.to_owned(),
             FontId::proportional(12.0),
-            palette.ink_soft,
+            palette.secondary_text,
         );
         let right = rect.right() - 8.0 - kind.size().x;
         let left = rect.left() + 28.0;
@@ -512,8 +522,11 @@ impl ReplayBar<'_> {
         );
         let middle = |height: f32| rect.center().y - height / 2.0;
         let elided = text.elided;
-        ui.painter()
-            .galley(pos2(right, middle(kind.size().y)), kind, palette.ink_soft);
+        ui.painter().galley(
+            pos2(right, middle(kind.size().y)),
+            kind,
+            palette.secondary_text,
+        );
         ui.painter()
             .galley(pos2(left, middle(text.size().y)), text, ink);
         let clicked = response.clicked();
@@ -571,7 +584,7 @@ fn changes_count_text(lang: Lang, n: usize) -> String {
 fn card(palette: &Palette) -> Frame {
     Frame::new()
         .fill(palette.panel)
-        .stroke(Stroke::new(1.0, palette.rule))
+        .stroke(Stroke::new(1.0, palette.separator))
         .corner_radius(RADIUS_CARD)
         .shadow(palette.soft_shadow(1.6))
 }

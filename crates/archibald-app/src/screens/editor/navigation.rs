@@ -3,7 +3,7 @@
 use super::{Editor, displayed_project};
 use crate::{
     diff::node_containing,
-    draft::{FieldKey, Slot},
+    draft::{EditedProperty, FieldKey},
 };
 use archibald_canvas::Selection;
 use archibald_core::{Dependency, EntityId, NodeId, Project, SystemId};
@@ -49,9 +49,9 @@ impl Editor {
             EntityId::Attribute(_)
             | EntityId::Method(_)
             | EntityId::Parameter(_)
-            | EntityId::MetadataField(_) => Some(FieldKey::new(target, Slot::Name)),
-            EntityId::ReturnValue(_) => Some(FieldKey::new(target, Slot::Type)),
-            EntityId::MetadataValue(..) => Some(FieldKey::new(target, Slot::Value)),
+            | EntityId::MetadataField(_) => Some(FieldKey::new(target, EditedProperty::Name)),
+            EntityId::ReturnValue(_) => Some(FieldKey::new(target, EditedProperty::Type)),
+            EntityId::MetadataValue(..) => Some(FieldKey::new(target, EditedProperty::Value)),
             _ => None,
         };
         // Un paramètre ou un retour n'est visible que dans sa méthode dépliée.

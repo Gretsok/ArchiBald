@@ -90,7 +90,7 @@ pub struct TransactionSnapshot {
     pub base: Project,
     /// Le projet tel que la transaction le voit.
     pub project: Project,
-    /// Effet net de tous ses commits (`ChangeSet::net`), à donner à `archibald_core::merge`.
+    /// Effet net de tous ses commits (`ChangeSet::net_effect`), à donner à `archibald_core::merge`.
     pub changes: ChangeSet,
 }
 
@@ -343,7 +343,7 @@ impl Store {
         })
     }
 
-    /// Comme `commit` (`expected: None`) ou `commit_expecting`, en signant l'entrée d'historique.
+    /// Comme `commit_to_main` (`expected: None`) ou `commit_at_revision`, en signant l'entrée d'historique.
     pub fn commit_signed(
         &mut self,
         expected: Option<Revision>,

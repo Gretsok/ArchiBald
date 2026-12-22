@@ -1,12 +1,12 @@
 //! Un système : identité et genre, ce qui est propre à son genre (entrée, sortie, route,
 //! destination, cible…), métadonnées, dépendances, commentaire et liens de contexte.
 
-use super::{View, kind::system_kind_key};
+use super::{InspectorView, kind::system_kind_key};
 use crate::{action::Action, icons::Icon, widgets};
 use archibald_core::{EntityId, IoDirection, NodeId, SystemId, SystemKind};
 use egui::Ui;
 
-impl View<'_> {
+impl InspectorView<'_> {
     pub(super) fn show_system(&mut self, ui: &mut Ui, id: SystemId, open: bool) {
         let Some(system) = self.project.system(id) else {
             return;

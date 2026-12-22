@@ -19,7 +19,7 @@ pub enum Outcome<T> {
 }
 
 impl<T> Outcome<T> {
-    /// D'après ce que renvoie [`show`] : le choix fait, et si la fenêtre se ferme.
+    /// D'après ce que renvoie [`show_dialog`] : le choix fait, et si la fenêtre se ferme.
     pub fn new((picked, closed): (Option<T>, bool)) -> Self {
         match picked {
             Some(target) => Self::Picked(target),
@@ -74,7 +74,7 @@ pub fn scrolled_list(salt: &str, max_height: f32) -> ScrollArea {
 }
 
 /// Affiche la fenêtre ; renvoie le résultat du contenu, et vrai si elle doit se fermer.
-pub fn show<R>(
+pub fn show_dialog<R>(
     ctx: &Context,
     salt: &str,
     title: &str,
@@ -91,18 +91,18 @@ pub fn show<R>(
         last
     });
     let just_opened = JustOpened(last_shown.is_none_or(|last| last + 2 < pass));
-    let opening = motion::appear(ctx, id, motion::OPEN);
+    let opening = motion::appearance_progress(ctx, id, motion::OPEN);
 
     let room = ctx.content_rect().size() - vec2(32.0, 32.0);
     // Voile sombre sur le clair comme sur le foncé : le reste recule sans disparaître.
     let veil = if palette.dark {
-        palette.table.gamma_multiply(0.75)
+        palette.canvas_background.gamma_multiply(0.75)
     } else {
-        palette.ink.gamma_multiply(0.24)
+        palette.text.gamma_multiply(0.24)
     };
     let frame = Frame::new()
         .fill(palette.panel)
-        .stroke(Stroke::new(1.0, palette.rule))
+        .stroke(Stroke::new(1.0, palette.separator))
         .corner_radius(RADIUS_WINDOW)
         .shadow(palette.soft_shadow(2.4))
         .inner_margin(Margin::ZERO);
@@ -111,7 +111,7 @@ pub fn show<R>(
         .frame(Frame::NONE)
         .backdrop_color(veil)
         .show(ctx, |ui| {
-            motion::painted(ui, motion::opening(center, opening), |ui| {
+            motion::paint_transformed(ui, motion::opening(center, opening), |ui| {
                 frame
                     .show(ui, |ui| {
                         title_and_content(ui, title, close_name, width, room, just_opened, content)
@@ -154,10 +154,10 @@ fn title_and_content<R>(
             bottom: 0,
         })
         .show(ui, |ui| {
-            widgets::row(
+            widgets::row_with_trailing_control(
                 ui,
                 &mut close,
-                widgets::CONTROL,
+                widgets::CONTROL_HEIGHT,
                 |_, ui| widgets::title_text(ui, title, 17.0),
                 |close, ui| {
                     *close = widgets::icon_button(ui, Icon::Close, close_name).clicked();
@@ -192,10 +192,10 @@ fn title_and_content<R>(
 
 /// Rangée de boutons au bas d'une fenêtre, alignée à droite : l'action principale est la première
 /// ajoutée, donc la plus à droite.
-pub fn buttons<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn button_row<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     ui.add_space(20.0);
     ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), widgets::CONTROL + 8.0),
+        vec2(ui.available_width(), widgets::CONTROL_HEIGHT + 8.0),
         Layout::right_to_left(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;

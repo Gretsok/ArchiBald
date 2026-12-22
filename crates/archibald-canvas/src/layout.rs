@@ -9,7 +9,7 @@ use crate::{
     geometry::snap_up,
     glyph::Icon,
 };
-use archibald_core::{ClassKind, EntityId, HttpMethod, Passing, SystemKind};
+use archibald_core::{ClassKind, EntityId, Passing, SystemKind};
 use archibald_i18n::Lang;
 use egui::emath::{Pos2, Rect, Vec2, pos2, vec2};
 
@@ -387,24 +387,10 @@ fn uppercase_label(lang: Lang, kind: NodeKind) -> Option<String> {
     kind_label(kind).map(|key| lang.tr(key).to_uppercase())
 }
 
-/// « GET », « POST »… ; rien pour une méthode non précisée.
-pub fn method_text(method: HttpMethod) -> Option<&'static str> {
-    Some(match method {
-        HttpMethod::Unspecified => return None,
-        HttpMethod::Get => "GET",
-        HttpMethod::Post => "POST",
-        HttpMethod::Put => "PUT",
-        HttpMethod::Patch => "PATCH",
-        HttpMethod::Delete => "DELETE",
-        HttpMethod::Head => "HEAD",
-        HttpMethod::Options => "OPTIONS",
-    })
-}
-
 /// Méthode et route d'un endpoint : « POST /commandes ».
 pub fn endpoint_address(body: &SystemBody) -> String {
     let route = body.route_or_root();
-    match method_text(body.method) {
+    match body.method.verb() {
         Some(method) => format!("{method} {route}"),
         None => route.to_owned(),
     }
@@ -711,7 +697,7 @@ fn layout_entry(
 ) -> NodeLayout {
     const ROUTE: TextStyle = style(Face::Mono, Tone::Ink, 13.0, 20.0);
     let is_endpoint = body.kind == SystemKind::HttpEndpoint;
-    let method = method_text(body.method).filter(|_| is_endpoint);
+    let method = body.method.verb().filter(|_| is_endpoint);
     let route = body.route_or_root();
     let chip = method_chip_width(method, m);
     let mut widest = LEAF_NAME.width(&node.name, m);
@@ -756,7 +742,10 @@ fn layout_exit(
     m: &mut dyn Measure,
 ) -> NodeLayout {
     const DESTINATION: TextStyle = style(Face::Mono, Tone::Ink, 12.5, 20.0);
-    let method = method_text(body.method).filter(|_| body.kind == SystemKind::HttpCall);
+    let method = body
+        .method
+        .verb()
+        .filter(|_| body.kind == SystemKind::HttpCall);
     let chip = method_chip_width(method, m);
     let lead = method.map_or(0.0, |_| chip + 8.0);
     let destination = body.address_or_destination();
@@ -1360,7 +1349,9 @@ impl<'m> CardBuilder<'m> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use archibald_core::{AttributeId, MethodId, NodeId, ParameterId, Position, SystemId};
+    use archibald_core::{
+        AttributeId, HttpMethod, MethodId, NodeId, ParameterId, Position, SystemId,
+    };
 
     /// Tous les caractères font la moitié du corps.
     pub struct Fixed;

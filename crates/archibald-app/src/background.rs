@@ -1,7 +1,7 @@
 //! Calculs ponctuels faits dans un fil à part : sur un grand projet, décrire des milliers de
 //! changements prendrait plusieurs images à l'interface.
 
-use crate::session::worker::Waker;
+use crate::session::worker::InterfaceWaker;
 use std::{
     sync::mpsc::{Receiver, TryRecvError, channel},
     thread,
@@ -21,7 +21,7 @@ impl<T> Default for Background<T> {
 
 impl<T: Send + 'static> Background<T> {
     /// Lance `work` ; `wake` est appelé quand le résultat est prêt.
-    pub fn start(&mut self, wake: Waker, work: impl FnOnce() -> T + Send + 'static) {
+    pub fn start(&mut self, wake: InterfaceWaker, work: impl FnOnce() -> T + Send + 'static) {
         let (tx, rx) = channel();
         // Remplacer le récepteur suffit à écarter le calcul précédent : son envoi échouera.
         self.running = Some(rx);
@@ -83,7 +83,7 @@ mod tests {
     fn only_the_last_computation_counts() {
         let mut task = Background::default();
         let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let wake: Waker = {
+        let wake: InterfaceWaker = {
             let woken = woken.clone();
             Arc::new(move || {
                 woken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

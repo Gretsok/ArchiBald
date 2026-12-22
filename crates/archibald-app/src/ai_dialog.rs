@@ -3,13 +3,13 @@
 
 use crate::{
     action::Action,
-    ai_link::{Access, AiLink, PASSWORD_VARIABLE},
+    ai_link::{Access, AiLink},
     dialog,
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_canvas::theme::Palette;
 use archibald_i18n::Lang;
-use archibald_store::Location;
+use archibald_store::{Location, PASSWORD_VARIABLE};
 use egui::{Context, TextEdit, TextStyle, Ui};
 use std::path::Path;
 
@@ -31,7 +31,7 @@ impl AiDialog {
     ) -> bool {
         let title = lang.tr("ai.title");
         let close = lang.tr("app.close");
-        let ((), closed) = dialog::show(ctx, "ai", title, close, 620.0, |ui, opened| {
+        let ((), closed) = dialog::show_dialog(ctx, "ai", title, close, 620.0, |ui, opened| {
             ui.label(lang.tr("ai.intro"));
             ui.add_space(10.0);
             widgets::caution(ui, lang.tr("ai.trust"));
@@ -76,7 +76,7 @@ impl AiDialog {
                 copyable_text(ui, lang, &title, "Claude Code", &command, out);
             } else {
                 ui.add_space(10.0);
-                ui.label(widgets::small(ui, title));
+                ui.label(widgets::small_text(ui, title));
                 widgets::alert(ui, lang.tr("ai.unsafe_path"));
             }
             let json = link.claude_desktop_json();
@@ -106,17 +106,17 @@ fn copyable_text(
     let font = TextStyle::Button.resolve(ui.style());
     let width = ui
         .painter()
-        .layout_no_wrap(copy.clone(), font, palette.ink)
+        .layout_no_wrap(copy.clone(), font, palette.text)
         .size()
         .x
         + 28.0;
-    let label = widgets::row(
+    let label = widgets::row_with_trailing_control(
         ui,
         out,
         width,
         |_, ui| widgets::field_label(ui, title),
         |out, ui| {
-            if widgets::button(ui, Look::Outline, None, &copy).clicked() {
+            if widgets::button(ui, ButtonStyle::Outline, None, &copy).clicked() {
                 out.push(Action::Copy(text.to_owned()));
             }
         },
@@ -130,7 +130,7 @@ fn copyable_text(
         .frame(
             egui::Frame::new()
                 .fill(palette.field)
-                .stroke(egui::Stroke::new(1.0, palette.rule))
+                .stroke(egui::Stroke::new(1.0, palette.separator))
                 .corner_radius(archibald_canvas::theme::RADIUS_CONTROL)
                 .inner_margin(egui::Margin::symmetric(12, 10)),
         );

@@ -12,9 +12,9 @@ mod clipboard;
 mod content;
 mod create;
 mod effects;
-mod feel;
 mod flourish;
 mod geometry;
+mod gesture_report;
 pub mod glyph;
 mod interaction;
 mod keyboard;
@@ -45,7 +45,7 @@ use theme::Palette;
 
 pub use clipboard::{DraggedNodes, move_into_system_command};
 pub use create::{NewNode, NewNodeGroup, creatable_nodes};
-pub use feel::{EffectsIntensity, GestureMoment, ReportedGesture};
+pub use gesture_report::{EffectsIntensity, GestureMoment, ReportedGesture};
 pub use menu::shortcut_text_for_os;
 
 /// Ce que l'utilisateur a demandé pendant cette image.
@@ -61,7 +61,7 @@ pub enum CanvasEvent {
     /// Donner le focus au champ « nom » de cet élément dans l'inspecteur (après création, F2).
     Rename(EntityId),
     /// Aller à la cible de cette référence (double-clic sur un nœud référence). Porte la
-    /// référence elle-même : l'application la résout (`Project::resolve`) et ouvre le graphe qui
+    /// référence elle-même : l'application la résout (`Project::reference_target_or_self`) et ouvre le graphe qui
     /// contient la cible.
     OpenReferenceTarget(SystemId),
     /// Montrer toutes les références qui visent ce système (menu contextuel du système
@@ -515,7 +515,9 @@ impl CanvasState {
         advances: &mut Advances,
     ) {
         let painter = self.graph_painter(ui.painter_at(view), view, input);
-        painter.painter.rect_filled(view, 0, input.palette.table);
+        painter
+            .painter
+            .rect_filled(view, 0, input.palette.canvas_background);
         painter.draw_grid();
         let mut highlight = self.highlight(ui, scene, &painter);
         highlight.motion = input.motion;

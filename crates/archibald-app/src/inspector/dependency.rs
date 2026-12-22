@@ -1,15 +1,15 @@
 //! Une dépendance entre deux systèmes.
 
-use super::{View, dependencies::reverse_dependency};
+use super::{InspectorView, dependencies::reverse_dependency};
 use crate::{
     action::Action,
     icons::Icon,
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_core::{DependencyId, EntityId, SystemId};
 use egui::Ui;
 
-impl View<'_> {
+impl InspectorView<'_> {
     pub(super) fn show_dependency(&mut self, ui: &mut Ui, id: DependencyId) {
         let Some(link) = self.project.dependency(id) else {
             return;
@@ -34,7 +34,7 @@ impl View<'_> {
         );
         ui.add_space(12.0);
         let reverse = self.tr("inspector.reverse");
-        if widgets::button(ui, Look::Outline, Some(Icon::Swap), reverse).clicked() {
+        if widgets::button(ui, ButtonStyle::Outline, Some(Icon::Swap), reverse).clicked() {
             self.execute(reverse_dependency(link));
         }
         let strict = self.project.system(link.from);

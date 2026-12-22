@@ -1,12 +1,12 @@
 //! Genre d'un système ou d'une classe : seuls les choix permis sont proposés, et ce qu'un
 //! changement effacerait est annoncé avant d'être fait.
 
-use super::View;
+use super::InspectorView;
 use crate::{
     action::Action,
     icons::Icon,
     kinds, rank,
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_core::{
     Class, ClassKind, HttpMethod, IoDirection, MetadataScope, Project, System, SystemId, SystemKind,
@@ -228,7 +228,7 @@ struct PendingKindChange {
     filter: String,
 }
 
-impl View<'_> {
+impl InspectorView<'_> {
     fn pending_id(id: SystemId) -> Id {
         Id::unique(("kind_change", id))
     }
@@ -289,11 +289,11 @@ impl View<'_> {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let confirm = self.tr("inspecting.change_kind");
-                    if widgets::button(ui, Look::Accent, None, confirm).clicked() {
+                    if widgets::button(ui, ButtonStyle::Accent, None, confirm).clicked() {
                         self.update(system, |s| s.kind = kind);
                         pending = PendingKindChange::default();
                     }
-                    if widgets::button(ui, Look::Outline, None, self.tr("inspecting.cancel"))
+                    if widgets::button(ui, ButtonStyle::Outline, None, self.tr("inspecting.cancel"))
                         .clicked()
                     {
                         pending = PendingKindChange::default();
@@ -362,14 +362,15 @@ impl View<'_> {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let text = self.tr("inspecting.go_to_target_short");
-                    if widgets::button(ui, Look::Outline, Some(Icon::ArrowRight), text)
+                    if widgets::button(ui, ButtonStyle::Outline, Some(Icon::ArrowRight), text)
                         .on_hover_text(&go)
                         .clicked()
                     {
                         self.out.push(Action::GoToTarget(system.id));
                     }
                     let change = self.tr("inspecting.change_target");
-                    if !pending.choosing && widgets::button(ui, Look::Quiet, None, change).clicked()
+                    if !pending.choosing
+                        && widgets::button(ui, ButtonStyle::Quiet, None, change).clicked()
                     {
                         pending.choosing = true;
                     }
@@ -442,7 +443,7 @@ impl View<'_> {
             });
         }
         ui.add_space(4.0);
-        if widgets::button(ui, Look::Outline, None, self.tr("inspecting.cancel")).clicked() {
+        if widgets::button(ui, ButtonStyle::Outline, None, self.tr("inspecting.cancel")).clicked() {
             *pending = PendingKindChange::default();
         }
         if let Some(target) = chosen {

@@ -5,10 +5,10 @@ use crate::{
     background::Background,
     dialog,
     icons::Icon,
-    review::{Review, Subject, SystemChanges, can_take_incoming, has_contents},
-    session::worker::{ReviewData, Waker},
+    review::{Review, ReviewSubject, SystemChanges, can_take_incoming, has_contents},
+    session::worker::{InterfaceWaker, ReviewSnapshots},
     time_text,
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_canvas::theme::{self, Palette};
 use archibald_core::{Conflict, EntityId, Resolution};
@@ -21,7 +21,7 @@ use egui::{Context, FontId, Frame, Label, Margin, RichText, Stroke, Ui};
 const MAX_LINES: usize = 400;
 
 pub struct ReviewDialog {
-    subject: Subject,
+    subject: ReviewSubject,
     /// `None` pendant la première lecture.
     review: Option<Review>,
     /// Une lecture est demandée.
@@ -37,7 +37,7 @@ pub struct ReviewDialog {
 }
 
 impl ReviewDialog {
-    pub fn new(subject: Subject) -> Self {
+    pub fn new(subject: ReviewSubject) -> Self {
         Self {
             subject,
             review: None,
@@ -49,7 +49,7 @@ impl ReviewDialog {
         }
     }
 
-    pub fn subject(&self) -> &Subject {
+    pub fn subject(&self) -> &ReviewSubject {
         &self.subject
     }
 
@@ -58,7 +58,7 @@ impl ReviewDialog {
     }
 
     /// Vrai s'il faut relire, quand l'un des deux côtés a avancé ; ne le dit qu'une fois.
-    pub fn needs_reading(&mut self, outdated: impl FnOnce(&Review) -> bool) -> bool {
+    pub fn request_reading_if_outdated(&mut self, outdated: impl FnOnce(&Review) -> bool) -> bool {
         let needed = !self.reading && self.review.as_ref().is_some_and(outdated);
         self.reading |= needed;
         self.updated |= needed;
@@ -66,7 +66,7 @@ impl ReviewDialog {
     }
 
     /// Prépare la relecture de ces données, hors du fil d'interface.
-    pub fn receive(&mut self, data: ReviewData, lang: Lang, wake: Waker) {
+    pub fn prepare_review(&mut self, data: ReviewSnapshots, lang: Lang, wake: InterfaceWaker) {
         let subject = self.subject.clone();
         let previous = self.review.as_ref().map(Review::kept_choices);
         self.computing.start(wake, move || {
@@ -76,7 +76,7 @@ impl ReviewDialog {
     }
 
     /// Reçoit la relecture préparée. Vrai s'il faut relire : la langue a changé entre-temps.
-    pub fn poll(&mut self, lang: Lang) -> bool {
+    pub fn take_prepared_review(&mut self, lang: Lang) -> bool {
         if let Some((at, review)) = self.computing.poll() {
             if at != lang {
                 return true;
@@ -101,13 +101,14 @@ impl ReviewDialog {
     /// Faux quand la fenêtre doit se fermer.
     pub fn show(&mut self, ctx: &Context, lang: Lang, now_ms: i64, out: &mut Vec<Action>) -> bool {
         let title = match &self.subject {
-            Subject::Transaction(_) => "review.title",
-            Subject::Revert(_) => "review.revert_title",
+            ReviewSubject::Transaction(_) => "review.title",
+            ReviewSubject::Revert(_) => "review.revert_title",
         };
         let close = lang.tr("app.close");
-        let (done, closed) = dialog::show(ctx, "review", lang.tr(title), close, 760.0, |ui, _| {
-            self.show_content(ui, lang, now_ms, out)
-        });
+        let (done, closed) =
+            dialog::show_dialog(ctx, "review", lang.tr(title), close, 760.0, |ui, _| {
+                self.show_content(ui, lang, now_ms, out)
+            });
         !(done || closed)
     }
 
@@ -123,7 +124,7 @@ impl ReviewDialog {
             return false;
         };
         let (signature, includes_ai, date) = match (&self.subject, review.transaction()) {
-            (Subject::Revert(commit), _) => {
+            (ReviewSubject::Revert(commit), _) => {
                 (&commit.signature, commit.includes_ai, commit.created_at_ms)
             }
             (_, Some(transaction)) => (
@@ -208,7 +209,7 @@ impl ReviewDialog {
         }
         let is_transaction = self.subject.transaction().is_some();
         let mut done = false;
-        dialog::buttons(ui, |ui| {
+        dialog::button_row(ui, |ui| {
             let apply = lang.tr(if is_transaction {
                 "review.apply"
             } else {
@@ -216,17 +217,17 @@ impl ReviewDialog {
             });
             let apply = ui
                 .add_enabled_ui(blocked.is_none(), |ui| {
-                    widgets::button(ui, Look::Accent, Some(Icon::Check), apply)
+                    widgets::button(ui, ButtonStyle::Accent, Some(Icon::Check), apply)
                 })
                 .inner;
             if apply.clicked() {
                 out.push(Action::ApplyReview);
             }
-            let back = widgets::button(ui, Look::Outline, None, lang.tr("review.back"));
+            let back = widgets::button(ui, ButtonStyle::Outline, None, lang.tr("review.back"));
             done = back.clicked();
             if is_transaction {
                 let discard = lang.tr("review.discard");
-                if widgets::button(ui, Look::Quiet, None, discard).clicked() {
+                if widgets::button(ui, ButtonStyle::Quiet, None, discard).clicked() {
                     self.confirm_discard = true;
                 }
             }
@@ -241,12 +242,12 @@ impl ReviewDialog {
         out: &mut Vec<Action>,
     ) -> bool {
         ui.add(Label::new(lang.tr("review.discard_text")).wrap());
-        dialog::buttons(ui, |ui| {
-            if widgets::button(ui, Look::Accent, None, lang.tr("review.keep")).clicked() {
+        dialog::button_row(ui, |ui| {
+            if widgets::button(ui, ButtonStyle::Accent, None, lang.tr("review.keep")).clicked() {
                 self.confirm_discard = false;
             }
             let discard = lang.tr("review.discard_confirm");
-            if widgets::button(ui, Look::Outline, None, discard).clicked()
+            if widgets::button(ui, ButtonStyle::Outline, None, discard).clicked()
                 && let Some(id) = self.subject.transaction()
             {
                 out.push(Action::DiscardTransaction(id));
@@ -263,7 +264,7 @@ pub fn byline(lang: Lang, by: &Signature, includes_ai: bool, now_ms: i64, date_m
         "" => lang.tr("history.unknown_author"),
         author => author,
     };
-    let ago = time_text::ago(lang, now_ms, date_ms);
+    let ago = time_text::relative_date_text(lang, now_ms, date_ms);
     if by.by_ai {
         format!("{author} ({}) · {ago}", lang.tr("history.ai"))
     } else if includes_ai {
@@ -296,7 +297,7 @@ fn show_conflict(
     let mut chosen = None;
     // À régler : teinté d'avertissement ; réglé : une carte comme les autres.
     let (fill, border) = match choice {
-        Some(_) => (palette.sheet, palette.rule),
+        Some(_) => (palette.card_background, palette.separator),
         None => (
             palette.panel.lerp_to_gamma(palette.warning, 0.05),
             palette.panel.lerp_to_gamma(palette.warning, 0.45),
@@ -418,9 +419,9 @@ fn show_change(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(En
             egui::Align2::RIGHT_CENTER,
             lang.tr(word),
             small,
-            palette.ink_soft,
+            palette.secondary_text,
         );
-        let title = RichText::new(&line.title).color(palette.ink);
+        let title = RichText::new(&line.title).color(palette.text);
         let title = if line.action == ChangeAction::Removed {
             title.strikethrough()
         } else {
@@ -432,7 +433,7 @@ fn show_change(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(En
             badge.right() + 10.0,
             rect.center().y - galley.size().y / 2.0,
         );
-        ui.painter().galley(at, galley, palette.ink);
+        ui.painter().galley(at, galley, palette.text);
     }
     if response.clicked() {
         go(line.entity);
@@ -463,7 +464,7 @@ mod tests {
     use archibald_store::{CommitId, LoggedCommit, ProjectAtRevision, Revision};
     use std::{sync::Arc, time::Duration};
 
-    fn revert() -> (Subject, ReviewData) {
+    fn revert() -> (ReviewSubject, ReviewSnapshots) {
         let mut project = Project::new("P");
         let system = System::new(Some(project.root()), "A", Position::default());
         let changes = ChangeSet(vec![Change::created(system)]);
@@ -484,18 +485,18 @@ mod tests {
                 updated_at_ms: 0,
             },
         };
-        let data = ReviewData {
+        let data = ReviewSnapshots {
             main,
             transaction: None,
         };
-        (Subject::Revert(Box::new(commit)), data)
+        (ReviewSubject::Revert(Box::new(commit)), data)
     }
 
     /// Fait vivre la fenêtre jusqu'à la fin du calcul ; vrai s'il a fallu relire.
     fn wait(dialog: &mut ReviewDialog, lang: Lang) -> bool {
         let mut again = false;
         for _ in 0..5000 {
-            again |= dialog.poll(lang);
+            again |= dialog.take_prepared_review(lang);
             if !dialog.is_computing() {
                 return again;
             }
@@ -508,18 +509,18 @@ mod tests {
     fn a_review_prepared_in_another_language_is_not_shown() {
         let (subject, data) = revert();
         let mut dialog = ReviewDialog::new(subject);
-        dialog.receive(data.clone(), Lang::Fr, Arc::new(|| {}));
+        dialog.prepare_review(data.clone(), Lang::Fr, Arc::new(|| {}));
         // La langue change pendant le calcul.
         assert!(wait(&mut dialog, Lang::En), "read again");
         assert!(dialog.review().is_none());
 
-        dialog.receive(data, Lang::En, Arc::new(|| {}));
+        dialog.prepare_review(data, Lang::En, Arc::new(|| {}));
         assert!(!wait(&mut dialog, Lang::En));
         let review = dialog.review().unwrap();
         assert!(review.groups[0].lines[0].title.contains('A'));
         // Une langue changée ensuite fait relire aussi ce qui est affiché.
-        assert!(dialog.poll(Lang::Fr));
-        assert!(!dialog.poll(Lang::Fr), "said once");
+        assert!(dialog.take_prepared_review(Lang::Fr));
+        assert!(!dialog.take_prepared_review(Lang::Fr), "said once");
     }
 
     #[test]

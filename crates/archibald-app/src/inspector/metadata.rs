@@ -1,8 +1,8 @@
 //! Valeurs des métadonnées d'un système : celles qu'il hérite de ses ancêtres, puis les siennes.
 
-use super::View;
+use super::InspectorView;
 use crate::{
-    draft::{FieldKey, Slot},
+    draft::{EditedProperty, FieldKey},
     text_field::{Field, Label},
     widgets,
 };
@@ -11,7 +11,7 @@ use archibald_core::{
 };
 use egui::{RichText, Ui};
 
-impl View<'_> {
+impl InspectorView<'_> {
     /// Champs que les ancêtres transmettent à `system`, chacun avec son origine.
     pub(super) fn inherited_values_section(&mut self, ui: &mut Ui, system: SystemId) {
         let fields = self.project.fields_inherited_by(system);
@@ -31,7 +31,7 @@ impl View<'_> {
         let label = widgets::small_row(ui, |ui| {
             let label = widgets::field_label(ui, &name);
             let text = RichText::new(origin).small().italics();
-            ui.add(egui::Label::new(text.color(self.palette.ink_soft)).truncate());
+            ui.add(egui::Label::new(text.color(self.palette.secondary_text)).truncate());
             label
         });
         self.value_field(ui, system, field, Label::Visible(label));
@@ -53,7 +53,7 @@ impl View<'_> {
                     _ => "",
                 };
                 let target = EntityId::MetadataValue(system, field.id);
-                Field::new(FieldKey::new(target, Slot::Value), text, label)
+                Field::new(FieldKey::new(target, EditedProperty::Value), text, label)
                     .hint(&field.description)
                     .show(ui, &mut self.fields);
             }

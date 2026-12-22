@@ -1,12 +1,12 @@
 //! Ce que la transaction ouverte a supprimé : à lire, jamais à modifier.
 
-use super::View;
+use super::InspectorView;
 use crate::{icons::Icon, widgets};
 use archibald_canvas::Selection;
 use archibald_core::{DependencyId, NodeId};
 use egui::{Label, Ui};
 
-impl View<'_> {
+impl InspectorView<'_> {
     pub(super) fn show_removed(&mut self, ui: &mut Ui, selection: &Selection) {
         let palette = self.palette;
         ui.horizontal(|ui| {

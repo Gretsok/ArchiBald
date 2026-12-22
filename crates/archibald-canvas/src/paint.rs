@@ -354,7 +354,7 @@ impl GraphPainter<'_> {
         let p = self.palette;
         // Un seul pixel physique, même sur un écran dense : la trame reste un fond.
         let hair = 1.0 / self.painter.pixels_per_point();
-        let ink = |alpha: f32| Stroke::new(hair, p.table.lerp_to_gamma(p.grid, alpha));
+        let ink = |alpha: f32| Stroke::new(hair, p.canvas_background.lerp_to_gamma(p.grid, alpha));
         let (major, minor) = (ink(strength), ink(strength * fine));
         let visible = self.camera.visible(self.view);
         let first = |v: f32| (v / step).floor();
@@ -663,15 +663,18 @@ impl GraphPainter<'_> {
             (true, _) => p.accent,
             (_, Some(ChangeMark::Removed)) => p.removed.gamma_multiply(REMOVED_INK),
             (_, Some(mark)) => p.mark(mark),
-            _ if hovered => p.ink_soft,
-            _ => p.control,
+            _ if hovered => p.secondary_text,
+            _ => p.control_outline,
         };
         if highlight.focused_edge == Some(i) {
             out.push(Shape::line(
                 path.clone(),
-                Stroke::new(width + 8.0, p.pencil),
+                Stroke::new(width + 8.0, p.project_type),
             ));
-            out.push(Shape::line(path.clone(), Stroke::new(width + 4.0, p.table)));
+            out.push(Shape::line(
+                path.clone(),
+                Stroke::new(width + 4.0, p.canvas_background),
+            ));
         }
         if selected {
             out.push(Shape::line(
@@ -774,9 +777,17 @@ impl GraphPainter<'_> {
         let (fill, ring, ink) = if selected {
             (p.accent, Stroke::NONE, p.on_accent)
         } else if hovered {
-            (p.sheet, Stroke::new(1.0, p.control), p.ink)
+            (
+                p.card_background,
+                Stroke::new(1.0, p.control_outline),
+                p.text,
+            )
         } else {
-            (p.sheet, Stroke::new(1.0, p.rule), p.ink_soft)
+            (
+                p.card_background,
+                Stroke::new(1.0, p.separator),
+                p.secondary_text,
+            )
         };
         out.push(Shape::Rect(RectShape::new(
             rect,
@@ -896,7 +907,7 @@ impl GraphPainter<'_> {
             }
             let start = out.len();
             let color = if lit {
-                self.palette.pencil
+                self.palette.project_type
             } else {
                 self.palette.pencil_faint()
             };
@@ -1017,7 +1028,7 @@ impl GraphPainter<'_> {
             } else {
                 3.0
             };
-            let ink = Stroke::new(2.0, p.pencil);
+            let ink = Stroke::new(2.0, p.project_type);
             out.push(shape.stroked(rect, gap, ink, StrokeKind::Outside));
         }
         if !shape.is_sheet() && highlight.motion && look.pulse < 1.0 && self.shows_details() {
@@ -1067,7 +1078,7 @@ impl GraphPainter<'_> {
         let inset = vec2(STACK_INSET * self.zoom(), 0.0);
         let under = rect.translate(vec2(0.0, depth)).shrink2(inset);
         // Un ton sous la carte : le feuillet est derrière elle.
-        let fill = p.sheet.lerp_to_gamma(p.table, 0.6);
+        let fill = p.card_background.lerp_to_gamma(p.canvas_background, 0.6);
         let ring = outline.map_or(Stroke::NONE, |color| Stroke::new(1.0, color));
         out.push(RectShape::new(under, radius, fill, ring, StrokeKind::Inside).into());
         if outline.is_none() {
@@ -1117,9 +1128,9 @@ impl GraphPainter<'_> {
         let card = CardStyle {
             form: CardForm::of(kind),
             radius: self.corner_radius(RADIUS_CARD),
-            fill: p.sheet,
-            rest: p.rule,
-            hovered: p.control,
+            fill: p.card_background,
+            rest: p.separator,
+            hovered: p.control_outline,
             width: 1.0,
             soft: true,
             contact: true,
@@ -1128,8 +1139,8 @@ impl GraphPainter<'_> {
             double: false,
         };
         let marked = CardStyle {
-            rest: p.control,
-            hovered: p.ink_soft,
+            rest: p.control_outline,
+            hovered: p.secondary_text,
             ..card
         };
         let colored = |color| CardStyle {
@@ -1152,7 +1163,7 @@ impl GraphPainter<'_> {
                 ..marked
             },
             SystemKind::External => CardStyle {
-                fill: p.sheet_alt,
+                fill: p.alternate_card_background,
                 soft: false,
                 ..marked
             },
@@ -1197,7 +1208,7 @@ impl GraphPainter<'_> {
         let gap = 3.0 * self.zoom();
         if card.double && gap >= 1.5 {
             let (rect, radius) = (rect.shrink(gap), (card.radius - gap).max(0.0));
-            let inner = Stroke::new(1.0, self.palette.rule);
+            let inner = Stroke::new(1.0, self.palette.separator);
             out.push(RectShape::stroke(rect, radius, inner, StrokeKind::Inside).into());
         }
     }
@@ -1238,7 +1249,7 @@ impl GraphPainter<'_> {
             }
             x += step;
         }
-        let rule = Stroke::new(1.0, p.rule);
+        let rule = Stroke::new(1.0, p.separator);
         let y = self.crisp_line(pos2(0.0, band.bottom()), 1.0).y;
         out.push(Shape::hline(rect.x_range(), y, rule));
     }
@@ -1312,14 +1323,14 @@ impl GraphPainter<'_> {
         let step = zoom_step(zoom);
         if !scene.texts[i].named_at(step) {
             let (text, face) = far_text(node, room, step, m);
-            scene.texts[i].name(m, &text, face, step, room, p.ink);
+            scene.texts[i].name(m, &text, face, step, room, p.text);
         }
         let Some(galley) = scene.texts[i].galleys.first() else {
             return;
         };
         let top = rect.center().y - galley.size().y / 2.0;
         let at = self.crisp(pos2(center_x, top));
-        out.push(Shape::galley(at, galley.clone(), p.ink));
+        out.push(Shape::galley(at, galley.clone(), p.text));
         let Some(icon) = icon else { return };
         let x = center_x - galley.size().x / 2.0 - 4.0 - mark / 2.0;
         let square = Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(mark));
@@ -1331,8 +1342,8 @@ impl GraphPainter<'_> {
             self.draw_pill(icon, tone, square.center(), mark / 2.0, mark * 0.6, out);
         } else {
             let color = match kind {
-                NodeKind::System(SystemKind::Reference) => p.ink_soft,
-                _ => p.ink,
+                NodeKind::System(SystemKind::Reference) => p.secondary_text,
+                _ => p.text,
             };
             out.extend(icon_shapes(icon, square, color, 1.0));
         }
@@ -1363,14 +1374,18 @@ impl GraphPainter<'_> {
             // Entête teinté, arrondi comme la carte.
             let header = Rect::from_min_max(rect.min, pos2(rect.right(), row(layout.header)));
             let corners = top_corners(self.corner_radius(RADIUS_CARD));
-            out.push(Shape::Rect(RectShape::filled(header, corners, p.sheet_alt)));
-            let rule = Stroke::new(1.0, p.rule);
+            out.push(Shape::Rect(RectShape::filled(
+                header,
+                corners,
+                p.alternate_card_background,
+            )));
+            let rule = Stroke::new(1.0, p.separator);
             out.push(Shape::hline(rect.x_range(), row(layout.header), rule));
         }
         let bands = scene.marks.member_bands(scene.content.nodes[i].id, layout);
         for &(top, bottom, mark) in &bands {
             let band = Rect::from_x_y_ranges(rect.x_range().shrink(1.0), row(top)..=row(bottom));
-            let tint = p.sheet.lerp_to_gamma(p.mark(mark), 0.12);
+            let tint = p.card_background.lerp_to_gamma(p.mark(mark), 0.12);
             out.push(Shape::rect_filled(band, 0, tint));
             let at = pos2(rect.left() + 7.0 * zoom, rect.top() + (top + 9.0) * zoom);
             mark_symbol(at, 3.0 * zoom, mark, p.mark(mark), out);
@@ -1380,20 +1395,20 @@ impl GraphPainter<'_> {
                 Separator::Plain(y) => {
                     let inset = if is_system { SYSTEM_PAD * zoom } else { 0.0 };
                     let range = rect.x_range().shrink(inset);
-                    out.push(Shape::hline(range, row(y), Stroke::new(1.0, p.rule)));
+                    out.push(Shape::hline(range, row(y), Stroke::new(1.0, p.separator)));
                 }
                 Separator::Dashed(y) => {
                     let range = rect.x_range().shrink(16.0 * zoom);
                     let y = row(y);
                     let line = [pos2(range.min, y), pos2(range.max, y)];
                     let (on, off) = (6.0 * zoom.min(1.0), 4.0 * zoom.min(1.0));
-                    self.draw_dashes(&line, Stroke::new(1.0, p.rule), on, off, out);
+                    self.draw_dashes(&line, Stroke::new(1.0, p.separator), on, off, out);
                 }
                 // La liste est close : un trait plein, arrêté par deux butées.
                 Separator::ClosedList(y) => {
                     let range = rect.x_range().shrink(14.0 * zoom);
                     let y = row(y);
-                    let stroke = Stroke::new(self.whole_pixel_width(1.5), p.control);
+                    let stroke = Stroke::new(self.whole_pixel_width(1.5), p.control_outline);
                     let stop = 3.0 * zoom;
                     out.push(Shape::hline(range, y, stroke));
                     for x in [range.min, range.max] {
@@ -1408,7 +1423,7 @@ impl GraphPainter<'_> {
         for (line, galley) in scene.layouts[i].lines.iter().zip(&scene.texts[i].galleys) {
             let slack = (line.height * zoom - galley.size().y) / 2.0;
             let at = rect.min + vec2(line.x * zoom, line.y * zoom + slack);
-            out.push(Shape::galley(self.crisp(at), galley.clone(), p.ink));
+            out.push(Shape::galley(self.crisp(at), galley.clone(), p.text));
             // Un membre retiré est barré, comme sur un plan corrigé.
             let middle = line.y + line.height / 2.0;
             let cut = |(top, bottom, mark): &(f32, f32, ChangeMark)| {
@@ -1460,7 +1475,7 @@ impl GraphPainter<'_> {
         let place =
             |r: Rect| Rect::from_min_size(rect.min + r.min.to_vec2() * zoom, r.size() * zoom);
         if let Some(chip) = layout.method_chip {
-            let stroke = Stroke::new(self.whole_pixel_width(1.5), p.ink);
+            let stroke = Stroke::new(self.whole_pixel_width(1.5), p.text);
             let chip = RectShape::stroke(place(chip), 6.0 * zoom, stroke, StrokeKind::Inside);
             out.push(Shape::Rect(chip));
         }
@@ -1520,7 +1535,7 @@ impl GraphPainter<'_> {
         let u = rect.width() / 14.0;
         let at = |x: f32, y: f32| rect.min + vec2(x, y) * u;
         let body = Rect::from_min_max(at(2.0, 6.0), at(12.0, 13.5));
-        out.push(Shape::rect_filled(body, 2.0 * u, p.ink_soft));
+        out.push(Shape::rect_filled(body, 2.0 * u, p.secondary_text));
         let shackle = vec![
             at(4.2, 6.0),
             at(4.2, 3.6),
@@ -1530,8 +1545,12 @@ impl GraphPainter<'_> {
             at(9.8, 3.6),
             at(9.8, 6.0),
         ];
-        out.push(Shape::line(shackle, Stroke::new(1.6 * u, p.ink_soft)));
-        out.push(Shape::circle_filled(at(7.0, 9.6), 1.3 * u, p.sheet));
+        out.push(Shape::line(shackle, Stroke::new(1.6 * u, p.secondary_text)));
+        out.push(Shape::circle_filled(
+            at(7.0, 9.6),
+            1.3 * u,
+            p.card_background,
+        ));
     }
 
     /// Triangle d'alerte arrondi portant un « ! » : élément signalé par un diagnostic.
@@ -1548,16 +1567,20 @@ impl GraphPainter<'_> {
         let round = size * 0.14;
         // Liseré du fond : le signe se détache de ce qu'il chevauche.
         let outline = rounded_polygon(&corners(3.5), round + 1.0);
-        out.push(Shape::convex_polygon(outline, p.sheet, Stroke::NONE));
+        out.push(Shape::convex_polygon(
+            outline,
+            p.card_background,
+            Stroke::NONE,
+        ));
         let body = rounded_polygon(&corners(0.0), round);
         out.push(Shape::convex_polygon(body, p.warning, Stroke::NONE));
         let at = |y: f32| center + vec2(0.0, y * size);
-        let bar = Stroke::new((size * 0.13).max(1.0), p.sheet);
+        let bar = Stroke::new((size * 0.13).max(1.0), p.card_background);
         out.push(Shape::line_segment([at(-0.2), at(0.1)], bar));
         out.push(Shape::circle_filled(
             at(0.26),
             (size * 0.075).max(0.7),
-            p.sheet,
+            p.card_background,
         ));
     }
 
@@ -1570,10 +1593,10 @@ impl GraphPainter<'_> {
         out.push(Shape::Rect(RectShape::filled(
             rect.expand(1.5),
             radius + 1.5,
-            p.sheet,
+            p.card_background,
         )));
         out.push(Shape::Rect(RectShape::filled(rect, radius, p.mark(mark))));
-        mark_symbol(rect.center(), size.y * 0.24, mark, p.sheet, out);
+        mark_symbol(rect.center(), size.y * 0.24, mark, p.card_background, out);
     }
 
     /// Pastille creuse « ~ n » : autant de changements plus profonds que le graphe.
@@ -1591,7 +1614,7 @@ impl GraphPainter<'_> {
         out.push(Shape::Rect(RectShape::new(
             rect,
             height / 2.0,
-            p.sheet,
+            p.card_background,
             ring,
             StrokeKind::Inside,
         )));
@@ -1648,7 +1671,11 @@ impl GraphPainter<'_> {
             let (fill, ring, ink) = if active {
                 (p.accent, Stroke::NONE, p.on_accent)
             } else {
-                (p.sheet, Stroke::new(1.0, p.control), p.ink_soft)
+                (
+                    p.card_background,
+                    Stroke::new(1.0, p.control_outline),
+                    p.secondary_text,
+                )
             };
             out.push(Shape::circle_filled(
                 at + vec2(0.0, 1.0),
@@ -1695,7 +1722,7 @@ impl GraphPainter<'_> {
         } else {
             self.draw_dashes(&[start, to + n * 9.0], stroke, 6.0, 4.0, &mut out);
             // Sens interdit, lisible sans la couleur.
-            out.push(Shape::circle_filled(to, 9.0, p.sheet));
+            out.push(Shape::circle_filled(to, 9.0, p.card_background));
             out.push(Shape::circle_stroke(to, 8.0, stroke));
             let d = vec2(5.6, 5.6);
             out.push(Shape::line_segment([to - d, to + d], stroke));
@@ -1734,7 +1761,7 @@ impl GraphPainter<'_> {
     /// Consigne affichée en bas du graphe pendant une action au clavier ou un lien.
     pub fn draw_hint(&self, text: &str, problem: bool) -> Rect {
         let p = self.palette;
-        let color = if problem { p.error } else { p.ink };
+        let color = if problem { p.error } else { p.text };
         let font = FontId::new(13.0, theme::medium_font());
         let width = (self.view.width() - 64.0).max(80.0);
         let galley = self.painter.layout(text.to_owned(), font, color, width);
@@ -1753,7 +1780,7 @@ impl GraphPainter<'_> {
         let ring = if problem {
             Stroke::new(1.5, p.error)
         } else {
-            Stroke::new(1.0, p.rule)
+            Stroke::new(1.0, p.separator)
         };
         self.painter.add(RectShape::new(
             rect,
@@ -1869,9 +1896,9 @@ pub(crate) fn fade_all(shapes: &mut [Shape], alpha: f32) {
 /// Couleur d'un texte ou d'une icône posés par la mise en page.
 pub fn tone_color(p: &Palette, tone: Tone) -> Color32 {
     match tone {
-        Tone::Ink => p.ink,
-        Tone::Soft => p.ink_soft,
-        Tone::ProjectType => p.pencil,
+        Tone::Ink => p.text,
+        Tone::Soft => p.secondary_text,
+        Tone::ProjectType => p.project_type,
         Tone::Entry => p.entry,
         Tone::Exit => p.exit,
     }

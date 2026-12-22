@@ -19,8 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 use worker::{
-    Application, HistoryPage, LoadedProject, OpenRequest, Reply, Request, RequestKind, ReviewData,
-    StoreTiming, Waker, WrittenVersion, is_in_progress,
+    HistoryPage, InterfaceWaker, LoadedProject, MergeToApply, OpenRequest, Reply, Request,
+    RequestKind, ReviewSnapshots, StoreTiming, WrittenVersion, is_in_progress,
 };
 
 /// Pourquoi le projet ouvert ne peut pas être modifié ici.
@@ -39,7 +39,7 @@ pub struct Opening {
     read_only: bool,
     tx: Sender<Request>,
     rx: Receiver<Reply>,
-    wake: Waker,
+    wake: InterfaceWaker,
 }
 
 pub enum OpeningState {
@@ -53,7 +53,7 @@ impl Opening {
         start: OpenRequest,
         connector: Arc<dyn Connector>,
         timing: StoreTiming,
-        wake: Waker,
+        wake: InterfaceWaker,
         author: String,
     ) -> Self {
         let location = start.location().clone();
@@ -206,7 +206,7 @@ pub enum SessionEvent {
     ContinuedInNewTransaction,
     /// Un changement fait ici ne pouvait plus s'appliquer à ce que d'autres ont écrit.
     ChangeDropped,
-    ReviewReady(Box<ReviewData>),
+    ReviewReady(Box<ReviewSnapshots>),
     HistoryRead(Box<HistoryPage>),
     /// La fusion relue est écrite dans la version principale.
     MergeApplied,
@@ -346,7 +346,7 @@ impl Session {
         let _ = self.tx.send(Request::History { before });
     }
 
-    pub fn apply_merge(&mut self, application: Application) {
+    pub fn apply_merge(&mut self, application: MergeToApply) {
         self.request_move(Request::Apply(Box::new(application)));
     }
 
@@ -359,7 +359,7 @@ impl Session {
         self.request_move(Request::Discard(id));
     }
 
-    pub fn failure(&self) -> Option<&Failure> {
+    pub fn write_failure(&self) -> Option<&Failure> {
         self.failure.as_ref()
     }
 
@@ -383,7 +383,7 @@ impl Session {
         let _ = self.tx.send(Request::DiscardAndLoad);
     }
 
-    pub fn offline(&self) -> Option<&Failure> {
+    pub fn connection_failure(&self) -> Option<&Failure> {
         self.offline.as_ref()
     }
 
@@ -486,7 +486,7 @@ impl Session {
 
     /// Combien de changements de la version principale attendent d'être affichés, quand la
     /// session le sait : au moins un dès qu'elle sait que la base a avancé.
-    pub fn newer_count(&self) -> Option<i64> {
+    pub fn unread_change_count(&self) -> Option<i64> {
         let behind = self.revision.number - self.displayed_revision;
         self.has_changes_to_show().then_some(behind.max(1))
     }

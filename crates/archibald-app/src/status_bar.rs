@@ -6,7 +6,7 @@ use crate::{
     icons::Icon,
     motion,
     review_dialog::byline,
-    screens::editor::transaction_title,
+    screens::editor::title_or_untitled,
     session::{Session, SyncStatus},
     time_text, widgets,
 };
@@ -21,7 +21,7 @@ use egui::{
 };
 use std::{f32::consts::PI, sync::Arc};
 
-pub const HEIGHT: f32 = 40.0;
+pub const STATUS_BAR_HEIGHT: f32 = 40.0;
 const ZOOMS: [f32; 4] = [0.5, 0.75, 1.0, 1.5];
 /// Battement de la pastille quand une transaction arrive.
 const PULSE: f32 = 0.9;
@@ -32,7 +32,7 @@ const MAX_VALUE_WIDTH: f32 = 220.0;
 /// Écart entre deux pastilles.
 const CHIP_GAP: f32 = 4.0;
 
-pub struct TitleBlock<'a> {
+pub struct StatusBar<'a> {
     pub session: &'a Session,
     /// Le projet que montre le graphe.
     pub shown: &'a Project,
@@ -111,7 +111,7 @@ struct ChipSize {
 fn measure_chip(ui: &Ui, chip: &Chip, palette: &Palette) -> ChipSize {
     let layout = |text: &str, font| {
         ui.painter()
-            .layout_no_wrap(text.to_owned(), font, palette.ink)
+            .layout_no_wrap(text.to_owned(), font, palette.text)
     };
     let label = chip.shown_label.then(|| layout(&chip.label, label_font()));
     let badge = chip
@@ -133,14 +133,14 @@ fn measure_chip(ui: &Ui, chip: &Chip, palette: &Palette) -> ChipSize {
     }
 }
 
-impl TitleBlock<'_> {
+impl StatusBar<'_> {
     pub fn show(&self, ui: &mut Ui, rect: Rect, out: &mut Vec<Action>) {
         let palette = Palette::of(ui.ctx());
         ui.painter().rect_filled(rect, 0.0, palette.panel);
         ui.painter().hline(
             rect.x_range(),
             rect.top() + 0.5,
-            Stroke::new(1.0, palette.rule),
+            Stroke::new(1.0, palette.separator),
         );
 
         let tr = |key| self.lang.tr(key);
@@ -237,7 +237,7 @@ impl TitleBlock<'_> {
         let open = self.session.transaction();
         let mut chip = match open {
             Some(open) => {
-                let title = transaction_title(&open.signature.message, self.lang);
+                let title = title_or_untitled(&open.signature.message, self.lang);
                 Chip::new(tr("version.transaction"), title)
             }
             None => Chip::new(tr("version.version"), tr("version.main_short")),
@@ -271,7 +271,7 @@ impl TitleBlock<'_> {
                 ui.separator();
             }
             if widgets::menu_choice(ui, tr("version.main"), open.is_none()) {
-                out.push(Action::GoTo(None));
+                out.push(Action::SwitchVersion(None));
             }
             if !transactions.is_empty() {
                 ui.separator();
@@ -294,10 +294,10 @@ impl TitleBlock<'_> {
 
     fn transaction_item(&self, ui: &mut Ui, transaction: &Transaction, out: &mut Vec<Action>) {
         let here = self.session.transaction().map(|t| t.id);
-        let title = transaction_title(&transaction.signature.message, self.lang);
+        let title = title_or_untitled(&transaction.signature.message, self.lang);
         ui.push_id(transaction.id.0, |ui| {
             if widgets::menu_choice(ui, title, here == Some(transaction.id)) {
-                out.push(Action::GoTo(Some(transaction.id)));
+                out.push(Action::SwitchVersion(Some(transaction.id)));
             }
             let updated = transaction.updated_at_ms;
             let ai = transaction.has_ai_commits;
@@ -307,7 +307,7 @@ impl TitleBlock<'_> {
             }
             widgets::small_row(ui, |ui| {
                 ui.add_space(34.0);
-                ui.label(widgets::small(ui, by));
+                ui.label(widgets::small_text(ui, by));
             });
             ui.add_space(4.0);
         });
@@ -323,14 +323,14 @@ impl TitleBlock<'_> {
             }
             ui.separator();
             if widgets::menu_item(ui, self.lang.tr("block.fit"), None, true) {
-                out.push(Action::Fit);
+                out.push(Action::FitGraph);
             }
         });
     }
 
     fn sync_chip(&self, palette: &Palette) -> Chip {
         let updated = self.session.updated_at_ms();
-        let ago = time_text::ago(self.lang, self.now_ms, updated);
+        let ago = time_text::relative_date_text(self.lang, self.now_ms, updated);
         let mut chip = Chip::new(self.lang.tr("block.sync"), String::new());
         chip.shown_label = false;
         chip.menu = true;
@@ -340,7 +340,7 @@ impl TitleBlock<'_> {
                 chip.dot = Some(palette.added);
                 return chip;
             }
-            SyncStatus::Saving => ("block.saving", (Icon::Sync, palette.ink_soft)),
+            SyncStatus::Saving => ("block.saving", (Icon::Sync, palette.secondary_text)),
             SyncStatus::Failed => ("block.failed", (Icon::Warning, palette.error)),
             SyncStatus::Offline => ("block.offline", (Icon::Warning, palette.warning)),
         };
@@ -351,28 +351,28 @@ impl TitleBlock<'_> {
 
     fn sync_menu(&self, response: &Response, out: &mut Vec<Action>) {
         let updated = self.session.updated_at_ms();
-        let ago = time_text::ago(self.lang, self.now_ms, updated);
+        let ago = time_text::relative_date_text(self.lang, self.now_ms, updated);
         widgets::show_menu(response, |ui| {
             let details = self
                 .session
-                .failure()
-                .or(self.session.offline())
+                .write_failure()
+                .or(self.session.connection_failure())
                 .map(|f| self.lang.tr(f.message_key()).to_owned());
             let location = self.session.location.display_name();
             ui.set_max_width(360.0);
             ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
             menu_text_frame().show(ui, |ui| {
-                ui.label(widgets::small(ui, self.lang.tr("block.location")));
+                ui.label(widgets::small_text(ui, self.lang.tr("block.location")));
                 ui.label(location);
                 ui.add_space(4.0);
-                ui.label(widgets::small(ui, self.lang.tr("block.updated")));
+                ui.label(widgets::small_text(ui, self.lang.tr("block.updated")));
                 ui.label(&ago);
                 if let Some(details) = details {
                     ui.add_space(4.0);
                     ui.label(details);
                 }
             });
-            if self.session.failure().is_some()
+            if self.session.write_failure().is_some()
                 && widgets::menu_item(ui, self.lang.tr("banner.retry"), None, true)
             {
                 out.push(Action::RetryWrites);
@@ -385,14 +385,14 @@ impl TitleBlock<'_> {
         let Some(diagnostics) = self.diagnostics else {
             let mut chip = Chip::new(label, self.lang.tr("block.review_pending"));
             chip.shown_label = false;
-            chip.icon = Some((Icon::Sync, palette.ink_soft));
+            chip.icon = Some((Icon::Sync, palette.secondary_text));
             return chip;
         };
         let count = diagnostics.len();
         let worst = diagnostics.iter().map(|d| d.severity).max();
         let icon = match worst {
-            None => (Icon::Check, palette.ink_soft),
-            Some(Severity::Info) => (Icon::Warning, palette.ink_soft),
+            None => (Icon::Check, palette.secondary_text),
+            Some(Severity::Info) => (Icon::Warning, palette.secondary_text),
             Some(Severity::Warning) => (Icon::Warning, palette.warning),
             Some(Severity::Error) => (Icon::Warning, palette.error),
         };
@@ -450,10 +450,10 @@ fn show_chip(ui: &mut Ui, rect: Rect, chip: &Chip, size: ChipSize, palette: &Pal
     response.widget_info(|| WidgetInfo::labeled(role, true, &name));
     let open = chip.menu && Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response));
     let hot = chip.menu && (response.hovered() || open);
-    let hover = motion::toggle(ui.ctx(), response.id.with("hover"), hot, QUICK_DURATION);
+    let hover = motion::toggle_progress(ui.ctx(), response.id.with("hover"), hot, QUICK_DURATION);
     let body = rect.shrink2(vec2(0.0, 3.0));
     if hover > 0.0 {
-        let fill = palette.sheet_alt.gamma_multiply(hover);
+        let fill = palette.alternate_card_background.gamma_multiply(hover);
         ui.painter().rect_filled(body, 8, fill);
     }
     if response.has_focus() {
@@ -466,7 +466,7 @@ fn show_chip(ui: &mut Ui, rect: Rect, chip: &Chip, size: ChipSize, palette: &Pal
         painter.galley(
             pos2(x, y - label.size().y / 2.0),
             label.clone(),
-            palette.ink_soft,
+            palette.secondary_text,
         );
         x += label.size().x + GAP;
     }
@@ -485,7 +485,7 @@ fn show_chip(ui: &mut Ui, rect: Rect, chip: &Chip, size: ChipSize, palette: &Pal
     painter.galley(
         pos2(x, y - value.size().y / 2.0),
         value.clone(),
-        palette.ink,
+        palette.text,
     );
     x += value.size().x;
     if let (Some(badge), Some((count, _))) = (size.badge, &chip.badge) {
@@ -494,7 +494,7 @@ fn show_chip(ui: &mut Ui, rect: Rect, chip: &Chip, size: ChipSize, palette: &Pal
     }
     if chip.menu {
         let chevron = Rect::from_center_size(pos2(rect.right() - PAD - 5.0, y), vec2(10.0, 10.0));
-        Icon::ChevronDown.paint(&painter, chevron, palette.ink_soft);
+        Icon::ChevronDown.paint(&painter, chevron, palette.secondary_text);
     }
     if elided || !chip.menu {
         let shown = chip.shown().to_owned();
@@ -559,7 +559,7 @@ fn menu_caption(ui: &mut Ui, text: &str) {
             let palette = Palette::of(ui.ctx());
             let text = egui::RichText::new(text)
                 .font(FontId::new(11.5, theme::semibold_font()))
-                .color(palette.ink_soft);
+                .color(palette.secondary_text);
             ui.label(text);
         });
 }
@@ -578,14 +578,14 @@ fn diagnostic_row(ui: &mut Ui, text: &str, severity: Severity) -> Response {
     let highlight = f32::from(response.has_focus());
     widgets::row_background(ui, &response, rect, 8, highlight);
     let color = match severity {
-        Severity::Info => palette.ink_soft,
+        Severity::Info => palette.secondary_text,
         Severity::Warning => palette.warning,
         Severity::Error => palette.error,
     };
     let icon = Rect::from_min_size(rect.min + vec2(10.0, 8.0), vec2(16.0, 16.0));
     Icon::Warning.paint(ui.painter(), icon, color);
     ui.painter()
-        .galley(rect.min + vec2(34.0, 7.0), galley, palette.ink);
+        .galley(rect.min + vec2(34.0, 7.0), galley, palette.text);
     response
 }
 

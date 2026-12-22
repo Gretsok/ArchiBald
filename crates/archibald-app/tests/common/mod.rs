@@ -8,9 +8,11 @@ mod gpu;
 use archibald_app::{
     action::Action,
     app::{ArchiBald, Services},
-    files::Files,
+    files::FileDialogs,
     session::{
-        backend::{Backend, Connector, Failure, FailureKind, Opened, Reviewed, StoreConnector},
+        backend::{
+            Backend, Connector, Failure, FailureKind, Opened, ReviewedTransaction, StoreConnector,
+        },
         worker::StoreTiming,
     },
     settings::{Motion, Settings, ThemeChoice},
@@ -55,11 +57,11 @@ pub fn now_ms() -> i64 {
 #[derive(Clone, Default)]
 pub struct FakeFiles(pub Arc<Mutex<Option<PathBuf>>>);
 
-impl Files for FakeFiles {
-    fn open_project(&mut self, _: &str, _: &eframe::Frame) -> Option<PathBuf> {
+impl FileDialogs for FakeFiles {
+    fn pick_project_to_open(&mut self, _: &str, _: &eframe::Frame) -> Option<PathBuf> {
         self.0.lock().unwrap().take()
     }
-    fn save_as(&mut self, _: &str, _: &Path, _: &eframe::Frame) -> Option<PathBuf> {
+    fn pick_save_path(&mut self, _: &str, _: &Path, _: &eframe::Frame) -> Option<PathBuf> {
         self.0.lock().unwrap().take()
     }
 }
@@ -182,7 +184,7 @@ impl Backend for BreakableStore {
     }
     fn commit_to_transaction(
         &mut self,
-        to: Reviewed,
+        to: ReviewedTransaction,
         changes: &ChangeSet,
         by: &Signature,
     ) -> Result<Transaction, Failure> {
@@ -194,7 +196,7 @@ impl Backend for BreakableStore {
     }
     fn apply_transaction(
         &mut self,
-        reviewed: Reviewed,
+        reviewed: ReviewedTransaction,
         expected: Revision,
         merged: &ChangeSet,
         by: &Signature,
@@ -225,7 +227,7 @@ pub struct Options {
     /// Le projet se présente comme une base d'équipe (PostgreSQL).
     pub shared: bool,
     /// Versions d'un lanceur imité ; sans elles, l'application a été démarrée seule.
-    pub versions: Option<Arc<dyn archibald_app::versions::Versions>>,
+    pub versions: Option<Arc<dyn archibald_app::versions::VersionSource>>,
 }
 
 impl Default for Options {

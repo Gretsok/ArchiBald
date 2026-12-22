@@ -5,7 +5,8 @@ pub fn rank(query: &str, text: &str) -> Option<u32> {
     rank_folded(&fold_case_and_accents(query), text)
 }
 
-/// Comme `rank`, pour une recherche déjà passée par `fold` : à préférer sur une longue liste.
+/// Comme `rank`, pour une recherche déjà passée par `fold_case_and_accents` : à préférer sur une
+/// longue liste.
 pub fn rank_folded(query: &str, text: &str) -> Option<u32> {
     let text = fold_case_and_accents(text);
     // Chaque mot compte : « cde pay » trouve « Commandes / Paiement ».

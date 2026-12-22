@@ -132,12 +132,12 @@ impl Notices {
                     ui.spacing_mut().item_spacing.y = 8.0;
                     for notice in &self.shown {
                         let id = Id::unique(("notice", notice.serial));
-                        let t = motion::appear(ctx, id, ARRIVAL_DURATION);
+                        let t = motion::appearance_progress(ctx, id, ARRIVAL_DURATION);
                         ui.scope(|ui| {
                             ui.multiply_opacity((t * 4.0).min(1.0));
                             let rise = 28.0 * (1.0 - spring(t));
                             let lift = TSTransform::from_translation(vec2(0.0, rise));
-                            motion::painted(ui, lift, |ui| {
+                            motion::paint_transformed(ui, lift, |ui| {
                                 if let Some(action) = notice_pill(ui, palette, notice, id) {
                                     clicked_action = Some(action);
                                 }
@@ -158,7 +158,7 @@ impl Notices {
 fn notice_pill(ui: &mut egui::Ui, palette: &Palette, notice: &Notice, id: Id) -> Option<Action> {
     let right = if notice.action.is_some() { 6 } else { 18 };
     let frame = Frame::new()
-        .fill(palette.ink)
+        .fill(palette.text)
         .corner_radius(22)
         .shadow(palette.soft_shadow(2.2))
         .inner_margin(Margin {
@@ -199,7 +199,7 @@ fn success_mark(ui: &mut egui::Ui, palette: &Palette, id: Id) {
     const RADIUS: f32 = 10.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(2.0 * RADIUS), Sense::hover());
     let center = rect.center();
-    let t = motion::appear(ui.ctx(), id.with("success"), SUCCESS_DURATION);
+    let t = motion::appearance_progress(ui.ctx(), id.with("success"), SUCCESS_DURATION);
     let painter = ui.painter();
     let spread = ease_out(t);
     if spread < 1.0 {

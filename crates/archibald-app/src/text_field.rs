@@ -11,7 +11,7 @@ use egui::{
 };
 
 /// Ce dont un champ a besoin pour vivre : les saisies en cours et le champ qui attend le focus.
-pub struct FieldState<'a> {
+pub struct FieldEditing<'a> {
     pub drafts: &'a mut Drafts,
     pub focus: &'a mut Option<FieldKey>,
 }
@@ -78,7 +78,7 @@ impl<'a> Field<'a> {
         self
     }
 
-    pub fn show(self, ui: &mut Ui, state: &mut FieldState<'_>) -> Response {
+    pub fn show(self, ui: &mut Ui, state: &mut FieldEditing<'_>) -> Response {
         let key = self.key;
         let id = key.id();
         let mut text = state.drafts.text(key).unwrap_or(self.value).to_owned();
@@ -167,7 +167,7 @@ pub fn focus_and_select(ui: &Ui, id: Id, text: &str) {
 }
 
 /// Valide le brouillon dont le champ n'est plus affiché ou n'a plus le focus.
-pub fn validate_orphans(ctx: &egui::Context, drafts: &mut Drafts) {
+pub fn validate_unfocused_draft(ctx: &egui::Context, drafts: &mut Drafts) {
     let orphan = drafts
         .active()
         .is_some_and(|d| !ctx.memory(|m| m.has_focus(d.key.id())));

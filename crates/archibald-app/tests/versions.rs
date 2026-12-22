@@ -3,7 +3,7 @@
 
 mod common;
 
-use archibald_app::versions::{CURRENT, Versions};
+use archibald_app::versions::{CURRENT_VERSION, VersionSource};
 use archibald_i18n::Lang;
 use archibald_store::FORMAT;
 use archibald_versions::{
@@ -142,7 +142,7 @@ struct FakeLauncher {
     published: Vec<Release>,
 }
 
-impl Versions for FakeLauncher {
+impl VersionSource for FakeLauncher {
     fn installed(&self) -> Result<Vec<InstalledVersion>, VersionError> {
         Ok(self.installed.lock().unwrap().clone())
     }
@@ -188,14 +188,14 @@ fn release(version: &str, prerelease: bool) -> Release {
 #[test]
 fn a_new_version_is_announced_installed_and_managed() {
     let mut shots = SnapshotResults::new();
-    let current = Version::parse(CURRENT).unwrap();
+    let current = Version::parse(CURRENT_VERSION).unwrap();
     let next = format!("{}.{}.0", current.major, current.minor + 1);
     let older = format!("{}.{}.0", current.major + 9, 0);
     let launcher = Arc::new(FakeLauncher {
         published: vec![
             release(&format!("{older}-rc.1"), true),
             release(&next, false),
-            release(CURRENT, false),
+            release(CURRENT_VERSION, false),
         ],
         ..FakeLauncher::default()
     });
@@ -209,7 +209,7 @@ fn a_new_version_is_announced_installed_and_managed() {
             format: 3,
         },
     ]);
-    let source: Arc<dyn Versions> = launcher.clone();
+    let source: Arc<dyn VersionSource> = launcher.clone();
     let mut app = App::home(Options {
         versions: Some(source),
         ..Options::default()

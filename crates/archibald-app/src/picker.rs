@@ -63,7 +63,7 @@ impl Picker {
         };
         let close = lang.tr("app.close");
         let title = lang.tr(title);
-        Outcome::new(dialog::show(
+        Outcome::new(dialog::show_dialog(
             ctx,
             "picker",
             title,
@@ -131,7 +131,7 @@ fn kind_icon(kind: &str) -> Icon {
         "common.class" => return Icon::Class,
         _ => {}
     }
-    let mut kinds = crate::kinds::ALL.into_iter();
+    let mut kinds = crate::kinds::ALL_SYSTEM_KINDS.into_iter();
     let found = kinds.find(|k| crate::kinds::label_key(*k) == kind);
     found.map_or(Icon::ArrowRight, Icon::of_kind)
 }
@@ -158,7 +158,7 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &SearchEntry, highlighted: bool) ->
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let lit = motion::toggle(
+    let lit = motion::toggle_progress(
         ui.ctx(),
         response.id.with("lit"),
         highlighted,
@@ -177,9 +177,11 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &SearchEntry, highlighted: bool) ->
         pos2(rect.left() + 12.0, rect.center().y - 15.0),
         vec2(30.0, 30.0),
     );
-    let tint = palette.table.lerp_to_gamma(palette.selection_halo(), lit);
+    let tint = palette
+        .canvas_background
+        .lerp_to_gamma(palette.selection_halo(), lit);
     ui.painter().rect_filled(tile, 9, tint);
-    kind_icon(entry.kind).paint(ui.painter(), tile.shrink(7.0), palette.ink);
+    kind_icon(entry.kind).paint(ui.painter(), tile.shrink(7.0), palette.text);
 
     let inner = Rect::from_min_max(
         pos2(tile.right() + 12.0, rect.top() + 7.0),
@@ -191,15 +193,15 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &SearchEntry, highlighted: bool) ->
         Align2::RIGHT_TOP,
         kind,
         small.clone(),
-        palette.ink_soft,
+        palette.secondary_text,
     );
     let name_width = inner.width() - kind_rect.width() - 12.0;
     let name_font = egui::FontId::new(14.0, theme::semibold_font());
     let name = widgets::elided_line(ui, &entry.name, name_width, name_font);
-    ui.painter().galley(inner.min, name, palette.ink);
+    ui.painter().galley(inner.min, name, palette.text);
     let place = widgets::elided_line(ui, &entry.place, inner.width(), small);
     let at = inner.left_bottom() - vec2(0.0, place.size().y);
-    ui.painter().galley(at, place, palette.ink_soft);
+    ui.painter().galley(at, place, palette.secondary_text);
     response
 }
 
@@ -209,7 +211,7 @@ mod tests {
 
     #[test]
     fn every_kind_of_system_shows_its_own_icon() {
-        for kind in crate::kinds::ALL {
+        for kind in crate::kinds::ALL_SYSTEM_KINDS {
             let key = crate::kinds::label_key(kind);
             assert_eq!(kind_icon(key), Icon::of_kind(kind), "{kind:?}");
         }

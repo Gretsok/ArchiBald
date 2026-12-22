@@ -302,8 +302,8 @@ impl CanvasState {
         let p = input.palette;
         // Une carte posée sur la table, comme celles qui viendront la remplir.
         let card = egui::Frame::new()
-            .fill(p.sheet)
-            .stroke(egui::Stroke::new(1.0, p.rule))
+            .fill(p.card_background)
+            .stroke(egui::Stroke::new(1.0, p.separator))
             .corner_radius(theme::RADIUS_WINDOW)
             .shadow(p.soft_shadow(1.0))
             .inner_margin(egui::Margin::symmetric(28, 22));
@@ -336,8 +336,8 @@ impl CanvasState {
         ui.vertical_centered(|ui| {
             let title = lang.tr_with("canvas.empty_title", &[("name", name)]);
             let font = egui::FontId::new(18.0, theme::title_font());
-            ui.label(RichText::new(title).font(font).color(p.ink));
-            ui.label(RichText::new(lang.tr(hint)).color(p.ink_soft));
+            ui.label(RichText::new(title).font(font).color(p.text));
+            ui.label(RichText::new(lang.tr(hint)).color(p.secondary_text));
             ui.add_space(10.0);
             for (i, (key, new)) in choices.iter().enumerate() {
                 let (text, shortcut) = (lang.tr(key), new.shortcut());
@@ -385,7 +385,7 @@ fn new_node_buttons(
                 group = Some(new.group());
                 if let Some(title) = new.group().title_key() {
                     let title = RichText::new(input.lang.tr(title)).small();
-                    ui.label(title.color(input.palette.ink_soft));
+                    ui.label(title.color(input.palette.secondary_text));
                 }
             }
             let response = ui.add(button(input.lang.tr(new.name_key()), new.shortcut()));

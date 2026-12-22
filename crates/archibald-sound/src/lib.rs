@@ -1,8 +1,8 @@
 //! Sons de l'interface : de courtes notes synthétisées, aucun fichier audio.
 //!
 //! [`score`] dit ce qu'on entend (gestes, timbres), [`synth`] le calcule, [`speaker`] le joue dans
-//! un fil à part. L'application ne parle qu'à [`Output`] : une machine sans sortie audio, ou un
-//! test, se contente de [`Silence`].
+//! un fil à part. L'application ne parle qu'à [`SoundOutput`] : une machine sans sortie audio, ou un
+//! test, se contente de [`SilentOutput`].
 
 mod mixer;
 mod score;

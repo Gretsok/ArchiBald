@@ -3,7 +3,7 @@
 use crate::{
     action::Action,
     ai_link, dialog,
-    files::{Files, SystemFiles},
+    files::{FileDialogs, NativeFileDialogs},
     motion,
     screens::home::backup_path,
     screens::{
@@ -13,13 +13,13 @@ use crate::{
     session::{
         Opening, OpeningState, Session,
         backend::{Connector, FailureKind, StoreConnector},
-        worker::{OpenRequest, StoreTiming, Waker},
+        worker::{InterfaceWaker, OpenRequest, StoreTiming},
     },
     settings::{self, SavedLocation, Settings},
-    shortcuts::{self, Place},
+    shortcuts::{self, ShortcutScope},
     time_text,
-    versions::{self, LauncherVersions, Updates, Versions},
-    widgets::{self, Look},
+    versions::{self, LauncherVersions, VersionManager, VersionSource},
+    widgets::{self, ButtonStyle},
 };
 use archibald_canvas::theme;
 use archibald_core::Project;
@@ -41,7 +41,7 @@ const SOUND_SAMPLE_GAP: f64 = 0.24;
 /// Ce que l'application reçoit de l'extérieur ; remplacé dans les tests.
 pub struct Services {
     pub connector: Arc<dyn Connector>,
-    pub files: Box<dyn Files>,
+    pub files: Box<dyn FileDialogs>,
     pub timing: StoreTiming,
     pub settings_path: Option<PathBuf>,
     pub now_ms: fn() -> i64,
@@ -52,7 +52,7 @@ pub struct Services {
     /// dans une autre version.
     pub launcher: Option<PathBuf>,
     /// Les versions installées par ce lanceur, et celles publiées.
-    pub versions: Option<Arc<dyn Versions>>,
+    pub versions: Option<Arc<dyn VersionSource>>,
     /// Ce qui fait entendre les gestes.
     pub sound: Box<dyn SoundOutput>,
 }
@@ -61,7 +61,7 @@ impl Default for Services {
     fn default() -> Self {
         Self {
             connector: Arc::new(StoreConnector),
-            files: Box::new(SystemFiles),
+            files: Box::new(NativeFileDialogs),
             timing: StoreTiming::default(),
             settings_path: settings::user_settings_path(),
             now_ms: time_text::now_ms,
@@ -71,7 +71,7 @@ impl Default for Services {
                 .find_map(|name| std::env::var(name).ok())
                 .unwrap_or_default(),
             launcher: versions::launcher_dir(),
-            versions: LauncherVersions::from_env().map(|v| Arc::new(v) as Arc<dyn Versions>),
+            versions: LauncherVersions::from_env().map(|v| Arc::new(v) as Arc<dyn VersionSource>),
             sound: Box::new(Speaker::new(Settings::default().sound_tuning())),
         }
     }
@@ -102,7 +102,7 @@ pub struct ArchiBald {
     focus_before: Option<Id>,
     restore_focus: Option<Id>,
     had_dialog: bool,
-    updates: Updates,
+    updates: VersionManager,
     versions_open: bool,
     /// Second son de l'exemple d'un réglage, et quand le jouer.
     second_sample_sound_at: Option<f64>,
@@ -116,12 +116,12 @@ impl ArchiBald {
             .map(Settings::load)
             .unwrap_or_default();
         theme::install_theme(ctx);
-        widgets::install(ctx);
+        widgets::install_menu_style(ctx);
         ctx.all_styles_mut(|style| style.spacing.icon_spacing = 7.0);
         // Ctrl+molette et Ctrl+plus règlent l'échelle du plan ; celle de l'interface a son menu.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
-        let mut updates = Updates::new(services.versions.clone(), repaint_waker(ctx));
-        updates.start((services.now_ms)());
+        let mut updates = VersionManager::new(services.versions.clone(), repaint_waker(ctx));
+        updates.load_and_check_for_update((services.now_ms)());
         let mut app = Self {
             updates,
             versions_open: false,
@@ -167,7 +167,7 @@ impl ArchiBald {
     fn apply_settings(&self, ctx: &Context) {
         ctx.set_theme(self.settings.theme.egui_preference());
         ctx.set_zoom_factor(f32::from(self.settings.ui_scale) / 100.0);
-        motion::set_enabled(ctx, self.settings.motion.is_on());
+        motion::set_animations_enabled(ctx, self.settings.motion.is_on());
         self.services
             .sound
             .apply_settings(self.settings.sound_tuning());
@@ -324,9 +324,9 @@ impl ArchiBald {
             Action::SetMotion(motion) => self.settings.motion = motion,
             Action::SetWheel(wheel) => self.settings.wheel = wheel,
             Action::SetEffects(effects) => self.settings.effects = effects,
-            Action::SetLive(live) => self.settings.live = live,
+            Action::SetOutsideChangesDisplay(live) => self.settings.live = live,
             Action::SetFollowAi(follow) => self.settings.follow_ai = follow,
-            Action::SetSpeed(speed) => self.settings.live_speed = speed,
+            Action::SetReplaySpeed(speed) => self.settings.live_speed = speed,
             Action::SetVolume(volume) => {
                 self.settings.sound = volume.is_some();
                 self.settings.volume = volume.unwrap_or(self.settings.volume);
@@ -341,7 +341,7 @@ impl ArchiBald {
             }),
             Action::AskOpenProject => {
                 let title = lang.tr("home.open_title");
-                if let Some(path) = self.services.files.open_project(title, frame) {
+                if let Some(path) = self.services.files.pick_project_to_open(title, frame) {
                     self.leave_project(ctx, Destination::Open(Location::Sqlite(path)));
                 }
             }
@@ -355,7 +355,7 @@ impl ArchiBald {
             }
             Action::ChooseNewProjectPath(suggested) => {
                 let title = lang.tr("new.title");
-                if let Some(path) = self.services.files.save_as(title, &suggested, frame) {
+                if let Some(path) = self.services.files.pick_save_path(title, &suggested, frame) {
                     self.home.set_new_project_path(path);
                 }
             }
@@ -365,8 +365,8 @@ impl ArchiBald {
             }
             Action::SaveText { file_name, text } => {
                 let title = lang.tr("export_dialog.save_title");
-                let suggested = crate::files::projects_dir().join(file_name);
-                if let Some(path) = self.services.files.save_as(title, &suggested, frame) {
+                let suggested = crate::files::default_projects_dir().join(file_name);
+                if let Some(path) = self.services.files.pick_save_path(title, &suggested, frame) {
                     self.save_exported_text(&path, &text, lang);
                 }
             }
@@ -375,14 +375,14 @@ impl ArchiBald {
                     self.close_project_and_go(ctx, destination);
                 }
             }
-            Action::Stay => self.blocked_departure = None,
+            Action::CancelLeaving => self.blocked_departure = None,
             Action::AskUpgrade(location) => self.leave_project(ctx, Destination::Upgrade(location)),
             Action::Upgrade { location, copy } => {
                 let mut backup = None;
                 if copy {
                     let title = lang.tr("upgrade.copy_title");
                     let suggested = backup_path(&location, lang);
-                    backup = self.services.files.save_as(title, &suggested, frame);
+                    backup = self.services.files.pick_save_path(title, &suggested, frame);
                     if backup.is_none() {
                         // Pas de copie, pas de mise à jour : l'utilisateur a renoncé.
                         return;
@@ -400,7 +400,7 @@ impl ArchiBald {
                 self.versions_open = true;
                 self.updates.outcome = None;
             }
-            Action::FetchVersions => self.updates.fetch(),
+            Action::FetchVersions => self.updates.fetch_published(),
             Action::InstallVersion(version) => {
                 let release = (self.updates.offer.iter())
                     .chain(self.updates.published.iter().flatten())
@@ -438,7 +438,7 @@ impl ArchiBald {
         let Location::Sqlite(path) = &editor.session.location else {
             return;
         };
-        match versions::reopen(dir, path) {
+        match versions::reopen_with_launcher(dir, path) {
             Ok(()) => self.leave_project(ctx, Destination::Quit),
             Err(error) => {
                 let reason = error.to_string();
@@ -522,34 +522,36 @@ impl ArchiBald {
         let lang = self.settings.lang();
         let title = lang.tr("leave.title");
         let close = lang.tr("app.close");
-        let ((), closed) = dialog::show(ctx, "leave", title, close, 460.0, |ui, opened| {
+        let ((), closed) = dialog::show_dialog(ctx, "leave", title, close, 460.0, |ui, opened| {
             let count = editor.session.unwritten_count().to_string();
             ui.label(lang.tr_with("leave.text", &[("n", &count)]));
-            if let Some(failure) = editor.session.failure() {
+            if let Some(failure) = editor.session.write_failure() {
                 widgets::hint(ui, lang.tr(failure.message_key()));
             }
-            dialog::buttons(ui, |ui| {
-                let stay = widgets::button(ui, Look::Accent, None, lang.tr("leave.stay"));
+            dialog::button_row(ui, |ui| {
+                let stay = widgets::button(ui, ButtonStyle::Accent, None, lang.tr("leave.stay"));
                 if opened.0 {
                     stay.request_focus();
                 }
                 if stay.clicked() {
                     out.push(Action::RetryWrites);
-                    out.push(Action::Stay);
+                    out.push(Action::CancelLeaving);
                 }
-                if widgets::button(ui, Look::Outline, None, lang.tr("leave.anyway")).clicked() {
+                if widgets::button(ui, ButtonStyle::Outline, None, lang.tr("leave.anyway"))
+                    .clicked()
+                {
                     out.push(Action::LeaveAnyway);
                 }
             });
         });
         if closed {
-            out.push(Action::Stay);
+            out.push(Action::CancelLeaving);
         }
     }
 }
 
 /// Redessine l'interface quand un autre fil a quelque chose pour elle.
-pub(crate) fn repaint_waker(ctx: &Context) -> Waker {
+pub(crate) fn repaint_waker(ctx: &Context) -> InterfaceWaker {
     let ctx = ctx.clone();
     Arc::new(move || ctx.request_repaint())
 }
@@ -558,7 +560,7 @@ impl eframe::App for ArchiBald {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let lang = self.settings.lang();
         self.poll_opening();
-        self.updates.poll();
+        self.updates.apply_replies();
         if let Some(editor) = &mut self.editor {
             editor.receive_updates(ctx, lang);
         }
@@ -588,12 +590,12 @@ impl eframe::App for ArchiBald {
 
         if !self.has_dialog() {
             let place = match &self.editor {
-                Some(editor) => Place::Editor {
+                Some(editor) => ShortcutScope::Editor {
                     typing: editor.is_typing(),
                 },
-                None => Place::Home,
+                None => ShortcutScope::Home,
             };
-            actions = shortcuts::read(&ctx, place);
+            actions = shortcuts::take_shortcut_actions(&ctx, place);
         }
 
         let now_ms = (self.services.now_ms)();
@@ -624,10 +626,10 @@ impl eframe::App for ArchiBald {
 
         self.unwritten_changes_dialog(&ctx, &mut actions);
         if self.shortcuts_open {
-            self.shortcuts_open = shortcuts::show(&ctx, lang);
+            self.shortcuts_open = shortcuts::show_shortcuts_dialog(&ctx, lang);
         }
         if self.versions_open
-            && crate::versions_dialog::show(&ctx, &self.updates, lang, &mut actions)
+            && crate::versions_dialog::show_versions_dialog(&ctx, &self.updates, lang, &mut actions)
         {
             self.versions_open = false;
         }

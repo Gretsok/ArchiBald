@@ -4,7 +4,7 @@
 //! Le fil tient sa propre copie du projet et suit les mêmes changements, ce qui évite de recopier
 //! tout le projet à chaque modification.
 
-use super::worker::Waker;
+use super::worker::InterfaceWaker;
 use crate::{diff::ProjectDiff, replay::ChangeBatch};
 use archibald_canvas::ChangeMark;
 use archibald_core::{
@@ -68,7 +68,7 @@ impl Findings {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
+pub enum ExportFormat {
     Markdown,
     Json,
 }
@@ -77,7 +77,7 @@ pub enum Format {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExportSpec {
     pub scope: SystemId,
-    pub format: Format,
+    pub format: ExportFormat,
     pub lang: Lang,
 }
 
@@ -124,7 +124,7 @@ pub(super) enum Report {
     Exported(Box<Exported>),
 }
 
-pub(super) fn spawn(wake: Waker) -> (Sender<Job>, Receiver<Report>) {
+pub(super) fn spawn(wake: InterfaceWaker) -> (Sender<Job>, Receiver<Report>) {
     let (job_tx, job_rx) = channel();
     let (report_tx, report_rx) = channel();
     // Sans ce fil, le projet reste modifiable : seuls les points à revoir manquent.
@@ -134,7 +134,7 @@ pub(super) fn spawn(wake: Waker) -> (Sender<Job>, Receiver<Report>) {
     (job_tx, report_rx)
 }
 
-fn run_jobs(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
+fn run_jobs(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &InterfaceWaker) {
     let mut project = None;
     let mut base = None;
     while let Ok(first) = jobs.recv() {
@@ -209,8 +209,8 @@ fn run_jobs(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
 
 fn write_export(project: &Project, spec: ExportSpec) -> String {
     match spec.format {
-        Format::Markdown => to_markdown(project, spec.scope, spec.lang),
-        Format::Json => to_json(project, spec.scope),
+        ExportFormat::Markdown => to_markdown(project, spec.scope, spec.lang),
+        ExportFormat::Json => to_json(project, spec.scope),
     }
 }
 
@@ -336,7 +336,7 @@ mod tests {
         jobs.send(Job::Change { epoch: 1, changes }).unwrap();
         let spec = ExportSpec {
             scope: project.root(),
-            format: Format::Markdown,
+            format: ExportFormat::Markdown,
             lang: archibald_i18n::Lang::Fr,
         };
         jobs.send(Job::Export { epoch: 1, spec }).unwrap();

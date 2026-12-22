@@ -1,8 +1,8 @@
 //! Champs de métadonnées qu'un système définit : pour son contenu, ou pour lui seul.
 
-use super::View;
+use super::InspectorView;
 use crate::{
-    draft::{FieldKey, Slot, with_options},
+    draft::{EditedProperty, FieldKey, with_options},
     icons::Icon,
     text_field::{Field, Label},
     widgets,
@@ -12,7 +12,7 @@ use archibald_core::{
 };
 use egui::Ui;
 
-impl View<'_> {
+impl InspectorView<'_> {
     /// Champs que `owner` transmet à tout son contenu.
     pub(super) fn transmitted_fields_section(&mut self, ui: &mut Ui, owner: SystemId) {
         widgets::section(ui, self.tr("inspector.defined_fields"));
@@ -20,7 +20,7 @@ impl View<'_> {
         ui.add_space(6.0);
         self.field_list(ui, owner, MetadataScope::Descendants);
         let (target, add) = (EntityId::System(owner), "inspector.add_field");
-        self.quick_add(ui, target, Slot::NewField, add, add);
+        self.quick_add(ui, target, EditedProperty::NewField, add, add);
     }
 
     /// Champs propres à `owner`, chacun suivi de sa valeur : rien ne se transmet.
@@ -30,7 +30,7 @@ impl View<'_> {
         ui.add_space(6.0);
         self.field_list(ui, owner, MetadataScope::Own);
         let (target, add) = (EntityId::System(owner), "inspector.add_own_field");
-        self.quick_add(ui, target, Slot::NewOwnField, add, add);
+        self.quick_add(ui, target, EditedProperty::NewOwnField, add, add);
     }
 
     fn field_list(&mut self, ui: &mut Ui, owner: SystemId, scope: MetadataScope) {
@@ -51,7 +51,7 @@ impl View<'_> {
             // Le nom seul ne dirait pas, dans la liste, de quel champ il s'agit.
             let label = view.tr_about("inspector.field_name_of", &name);
             let texts = (&*label, "inspector.field_name");
-            view.line_field(ui, target, Slot::Name, &field.name, texts);
+            view.line_field(ui, target, EditedProperty::Name, &field.name, texts);
         });
         if field.scope == MetadataScope::Own {
             // Le nom est juste au-dessus ; le lecteur d'écran a besoin de le réentendre.
@@ -140,13 +140,13 @@ impl View<'_> {
                 let shown = self.shown_name(&option.label);
                 let name = self.tr_about("inspector.option_of", &shown);
                 let mut removed = false;
-                widgets::row(
+                widgets::row_with_trailing_control(
                     ui,
                     &mut self.fields,
-                    widgets::CONTROL,
+                    widgets::CONTROL_HEIGHT,
                     |fields, ui| {
                         Field::new(
-                            FieldKey::new(target, Slot::Option(option.id)),
+                            FieldKey::new(target, EditedProperty::Option(option.id)),
                             &option.label,
                             Label::Named(&name),
                         )
@@ -162,6 +162,6 @@ impl View<'_> {
             });
         }
         let add = "inspector.add_option";
-        self.quick_add(ui, target, Slot::NewOption, add, add);
+        self.quick_add(ui, target, EditedProperty::NewOption, add, add);
     }
 }

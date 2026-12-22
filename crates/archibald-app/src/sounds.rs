@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn each_gesture_has_its_sound_at_its_place() {
-        let of = |feel| gesture_sound(ReportedGesture { moment, pan: -0.5 });
+        let of = |moment| gesture_sound(ReportedGesture { moment, pan: -0.5 });
         assert_eq!(
             of(GestureMoment::Selected),
             Sound::new(Cue::Select).with_pan(-0.5)

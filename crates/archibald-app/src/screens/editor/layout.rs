@@ -3,14 +3,14 @@
 use super::{CachedLabels, Editor, EditorEnv, current_project, displayed_project};
 use crate::{
     action::Action,
-    draft::{FieldKey, Slot},
-    inspector::{Subject, View},
+    draft::{EditedProperty, FieldKey},
+    inspector::{InspectedSubject, InspectorView},
     replay_bar::ReplayBar,
     session::analysis::Findings,
-    settings::LiveChanges,
+    settings::OutsideChangesDisplay,
     sounds,
-    text_field::FieldState,
-    title_block::{self, TitleBlock},
+    status_bar::{self, StatusBar},
+    text_field::FieldEditing,
     top_bar::{self, TopBar},
 };
 use archibald_canvas::{
@@ -35,7 +35,7 @@ impl Editor {
         }
         if !self.local_paths_configured {
             // Où mènent les chemins locaux : un fichier SQLite en a, une base partagée non.
-            crate::inspector::set_location(ui.ctx(), &self.session.location);
+            crate::inspector::set_project_location(ui.ctx(), &self.session.location);
             self.local_paths_configured = true;
         }
         self.motion = env.settings.motion.is_on();
@@ -43,7 +43,7 @@ impl Editor {
         self.effects = env.settings.effects.canvas_level();
         self.now = ui.input(|i| i.time);
         self.replay.set_speed(env.settings.live_speed, self.now);
-        self.replay_enabled = self.motion && env.settings.live == LiveChanges::Replay;
+        self.replay_enabled = self.motion && env.settings.live == OutsideChangesDisplay::Replay;
         self.follow_ai = env.settings.follow_ai;
         if !self.replay_enabled {
             self.show_actual_project();
@@ -52,7 +52,7 @@ impl Editor {
         let palette = Palette::of(ui.ctx());
         ui.painter().rect_filled(full, 0.0, palette.panel);
 
-        let (bar, rest) = full.split_top_bottom_at_y(full.top() + top_bar::HEIGHT);
+        let (bar, rest) = full.split_top_bottom_at_y(full.top() + top_bar::TOP_BAR_HEIGHT);
         TopBar {
             session: &self.session,
             project: self.current_project(),
@@ -67,7 +67,8 @@ impl Editor {
 
         let rest = self.status_banner(ui, rest, env, out);
         let rest = self.transaction_strip(ui, rest, env.lang, out);
-        let (middle, block) = rest.split_top_bottom_at_y(rest.bottom() - title_block::HEIGHT);
+        let (middle, block) =
+            rest.split_top_bottom_at_y(rest.bottom() - status_bar::STATUS_BAR_HEIGHT);
 
         // L'ordre d'affichage est aussi l'ordre de tabulation : graphe, inspecteur, cartouche.
         let (graph, inspector) = self.split_inspector(middle);
@@ -89,7 +90,7 @@ impl Editor {
                 self.show_inspector(ui, inspector, palette, env.lang, out);
             });
         }
-        TitleBlock {
+        StatusBar {
             session: &self.session,
             shown: self.current_project(),
             graph: self.graph,
@@ -166,8 +167,8 @@ impl Editor {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         ui.painter()
-            .vline(x, middle.y_range(), Stroke::new(1.0, palette.rule));
-        let lit = crate::motion::toggle(ui.ctx(), id.with("lit"), active, QUICK_DURATION);
+            .vline(x, middle.y_range(), Stroke::new(1.0, palette.separator));
+        let lit = crate::motion::toggle_progress(ui.ctx(), id.with("lit"), active, QUICK_DURATION);
         if lit > 0.0 {
             // Une poignée apparaît au milieu du bord.
             let grip = Rect::from_center_size(
@@ -175,7 +176,7 @@ impl Editor {
                 vec2(4.0, 28.0 + 12.0 * lit),
             );
             ui.painter()
-                .rect_filled(grip, 2, palette.pencil.gamma_multiply(lit));
+                .rect_filled(grip, 2, palette.project_type.gamma_multiply(lit));
         }
     }
 
@@ -249,10 +250,11 @@ impl Editor {
                     .and_then(|s| s.parent);
                 Action::OpenGraph(parent.unwrap_or(self.graph))
             }
-            CanvasEvent::Rename(EntityId::Dependency(id)) => {
-                Action::Focus(FieldKey::new(EntityId::Dependency(id), Slot::Description))
-            }
-            CanvasEvent::Rename(id) => Action::Focus(FieldKey::new(id, Slot::Name)),
+            CanvasEvent::Rename(EntityId::Dependency(id)) => Action::Focus(FieldKey::new(
+                EntityId::Dependency(id),
+                EditedProperty::Description,
+            )),
+            CanvasEvent::Rename(id) => Action::Focus(FieldKey::new(id, EditedProperty::Name)),
             CanvasEvent::OpenReferenceTarget(id) => Action::GoToTarget(id),
             CanvasEvent::ShowReferences(id) => Action::ShowReferences(id),
             CanvasEvent::NewReference(at) => Action::NewReference(at),
@@ -289,9 +291,9 @@ impl Editor {
         let selection = &self.canvas.selection;
         let existing = self.without_removed_elements(selection);
         let subject = if existing == Selection::default() && *selection != existing {
-            Subject::Removed(selection.clone())
+            InspectedSubject::Removed(selection.clone())
         } else {
-            Subject::of(&existing, self.graph)
+            InspectedSubject::from_selection(&existing, self.graph)
         };
         // Pendant une lecture, l'inspecteur ne montre que ce qui est déjà arrivé.
         let labels = match self.replay.scene() {
@@ -307,13 +309,13 @@ impl Editor {
                 &self.labels
             }
         };
-        let mut view = View {
+        let mut view = InspectorView {
             project: current_project(&self.replay, &self.session),
             shown: displayed_project(&self.replay, &self.session),
             labels: &labels.labels,
             lang,
             palette,
-            fields: FieldState {
+            fields: FieldEditing {
                 drafts: &mut self.drafts,
                 focus: &mut self.focus,
             },

@@ -2,8 +2,8 @@
 //! commit de l'historique. Logique seule ; l'affichage est dans `review_dialog`.
 
 use crate::session::{
-    backend::Reviewed,
-    worker::{Application, ReviewData},
+    backend::ReviewedTransaction,
+    worker::{MergeToApply, ReviewSnapshots},
 };
 use archibald_core::{
     Change, ChangeSet, Conflict, ConflictKind, Entity, EntityId, Project, Resolution, Resolutions,
@@ -17,13 +17,13 @@ use std::collections::HashMap;
 
 /// Ce que l'on relit.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Subject {
+pub enum ReviewSubject {
     Transaction(TransactionId),
     /// Annuler ce commit : fusionner son inverse.
     Revert(Box<LoggedCommit>),
 }
 
-impl Subject {
+impl ReviewSubject {
     pub fn transaction(&self) -> Option<TransactionId> {
         match self {
             Self::Transaction(id) => Some(*id),
@@ -57,19 +57,19 @@ impl Review {
     /// `previous` : choix de la relecture précédente du même sujet (`kept_choices`). Un choix y
     /// est repris seulement si le conflit est resté exactement le même.
     pub fn new(
-        subject: &Subject,
-        data: ReviewData,
+        subject: &ReviewSubject,
+        data: ReviewSnapshots,
         previous: &[(Conflict, Resolution)],
         lang: Lang,
     ) -> Option<Self> {
-        let ReviewData { main, transaction } = data;
+        let ReviewSnapshots { main, transaction } = data;
         let (changes, transaction, groups) = match (subject, transaction) {
-            (Subject::Transaction(_), Some(snapshot)) => {
+            (ReviewSubject::Transaction(_), Some(snapshot)) => {
                 let groups =
                     group_by_system(&snapshot.base, &snapshot.project, &snapshot.changes, lang);
                 (snapshot.changes, Some(snapshot.transaction), groups)
             }
-            (Subject::Revert(commit), _) => {
+            (ReviewSubject::Revert(commit), _) => {
                 let changes = commit.changes.inverse();
                 let mut after = main.project.clone();
                 after.apply(&changes);
@@ -83,7 +83,7 @@ impl Review {
                 let groups = group_by_system(&main.project, after, &changes, lang);
                 (changes, None, groups)
             }
-            (Subject::Transaction(_), None) => return None,
+            (ReviewSubject::Transaction(_), None) => return None,
         };
         let mut review = Self {
             main,
@@ -205,12 +205,12 @@ impl Review {
     }
 
     /// Ce qui sera écrit, quand tout est réglé.
-    pub fn application(&self, message: String) -> Option<Application> {
-        let transaction = self.transaction.as_ref().map(|t| Reviewed {
+    pub fn merge_to_apply(&self, message: String) -> Option<MergeToApply> {
+        let transaction = self.transaction.as_ref().map(|t| ReviewedTransaction {
             id: t.id,
             commits: t.commits,
         });
-        Some(Application {
+        Some(MergeToApply {
             transaction,
             expected: self.main.revision,
             merged: self.merged.clone()?,
@@ -336,10 +336,10 @@ mod tests {
         TransactionId(Default::default())
     }
 
-    fn data(base: &Project, main: Project, changes: ChangeSet) -> ReviewData {
+    fn data(base: &Project, main: Project, changes: ChangeSet) -> ReviewSnapshots {
         let mut project = base.clone();
         project.apply(&changes);
-        ReviewData {
+        ReviewSnapshots {
             main: ProjectAtRevision {
                 project: main,
                 revision: HERE,
@@ -368,12 +368,12 @@ mod tests {
         let mut theirs = base.clone();
         let mut changes = rename(&mut theirs, a, "A2");
         changes.0.extend(rename(&mut theirs, b, "B2").0);
-        let subject = Subject::Transaction(id());
+        let subject = ReviewSubject::Transaction(id());
         let data = data(&base, base.clone(), changes);
         let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         assert_eq!(review.groups.len(), 2);
         assert_eq!(review.change_count(), 2);
-        let application = review.application(String::new()).unwrap();
+        let application = review.merge_to_apply(String::new()).unwrap();
         assert_eq!(application.expected, HERE);
         assert_eq!(application.merged.0.len(), 2);
     }
@@ -384,21 +384,21 @@ mod tests {
         let changes = rename(&mut base.clone(), a, "Transaction");
         let mut main = base.clone();
         rename(&mut main, a, "Principale");
-        let subject = Subject::Transaction(id());
+        let subject = ReviewSubject::Transaction(id());
         let fresh = || data(&base, main.clone(), changes.clone());
         let mut review = Review::new(&subject, fresh(), &[], Lang::Fr).unwrap();
         assert_eq!(review.unresolved_count(), 1);
-        assert!(review.application(String::new()).is_none());
+        assert!(review.merge_to_apply(String::new()).is_none());
 
         review.choose(EntityId::System(a), Resolution::TakeIncoming);
         assert_eq!(review.unresolved_count(), 0);
         assert_eq!(review.choices().count(), 1, "the choice can be changed");
-        let application = review.application(String::new()).unwrap();
+        let application = review.merge_to_apply(String::new()).unwrap();
         main.apply(&application.merged);
         assert_eq!(main.system(a).unwrap().name, "Transaction");
 
         review.choose(EntityId::System(a), Resolution::KeepTarget);
-        let application = review.application(String::new()).unwrap();
+        let application = review.merge_to_apply(String::new()).unwrap();
         assert!(application.merged.is_empty());
     }
 
@@ -408,7 +408,7 @@ mod tests {
         let changes = rename(&mut base.clone(), a, "Transaction");
         let mut main = base.clone();
         rename(&mut main, a, "Principale");
-        let subject = Subject::Transaction(id());
+        let subject = ReviewSubject::Transaction(id());
         let read = |main: &Project| data(&base, main.clone(), changes.clone());
         let mut review = Review::new(&subject, read(&main), &[], Lang::Fr).unwrap();
         review.choose(EntityId::System(a), Resolution::TakeIncoming);
@@ -432,7 +432,7 @@ mod tests {
         let mut main = base.clone();
         let gone = main.system(a).unwrap().clone();
         main.apply(&ChangeSet(vec![Change::deleted(gone)]));
-        let subject = Subject::Transaction(id());
+        let subject = ReviewSubject::Transaction(id());
         let data = data(&base, main, changes);
         let mut review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         assert_eq!(review.dropped_count(), 0, "nothing is decided yet");
@@ -489,10 +489,10 @@ mod tests {
             ..before.clone()
         };
         main.apply(&ChangeSet(vec![Change::updated(before, after)]));
-        let subject = Subject::Transaction(id());
+        let subject = ReviewSubject::Transaction(id());
         let data = data(&base, main, changes);
         let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
-        assert!(review.application(String::new()).is_some());
+        assert!(review.merge_to_apply(String::new()).is_some());
         assert_eq!(review.dropped_count(), 0);
     }
 
@@ -510,16 +510,16 @@ mod tests {
             includes_ai: false,
             changes,
         };
-        let data = ReviewData {
+        let data = ReviewSnapshots {
             main: ProjectAtRevision {
                 project: main.clone(),
                 revision: HERE,
             },
             transaction: None,
         };
-        let subject = Subject::Revert(Box::new(commit));
+        let subject = ReviewSubject::Revert(Box::new(commit));
         let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
-        let application = review.application("x".into()).unwrap();
+        let application = review.merge_to_apply("x".into()).unwrap();
         assert_eq!(application.transaction, None);
         main.apply(&application.merged);
         assert_eq!(main.system(a).unwrap().name, "A");

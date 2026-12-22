@@ -5,9 +5,7 @@ use crate::{
     CanvasInput, CanvasState,
     content::{ClassBody, EdgeContent, EdgeKind, InputOrOutput, NodeBody, NodeContent, SystemBody},
     interaction::InputFrame,
-    layout::{
-        count, count_if_any, endpoint_address, exit_exchanges, method_text, missing_destination_key,
-    },
+    layout::{count, count_if_any, endpoint_address, exit_exchanges, missing_destination_key},
     paint::{bounds_of_points, middle_of_longest_segment},
     scene::Scene,
 };
@@ -432,10 +430,7 @@ fn system_title(node: &NodeContent, body: &SystemBody, lang: Lang) -> Vec<String
         SystemKind::Task => vec![kind("node.kind_task")],
         SystemKind::HttpCall => {
             let mut title = lang.tr("node.kind_http_call").to_owned();
-            for part in [
-                method_text(body.method),
-                Some(body.address_or_destination()),
-            ] {
+            for part in [body.method.verb(), Some(body.address_or_destination())] {
                 if let Some(part) = part.filter(|p| !p.is_empty()) {
                     title = format!("{title} {part}");
                 }

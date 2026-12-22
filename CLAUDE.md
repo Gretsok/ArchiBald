@@ -21,17 +21,17 @@ en tirer des specs pour une IA. Suivi : `tasks.md`.
 ## Flux d'une modification
 
 L'interface ne modifie jamais le projet : elle émet une `Command` → `Workspace::execute` valide et
-applique → le `ChangeSet` obtenu sert à l'annulation **et** est écrit par `Store::commit`. Une
+applique → le `ChangeSet` obtenu sert à l'annulation **et** est écrit par `Store::commit_to_main`. Une
 fonctionnalité qui modifie des données passe par ce chemin, sans exception,
 y compris celles d'une IA (`archibald-mcp`).
 
 ## Transactions (façon Git)
 
 - **Version principale** : le projet. Toute écriture y laisse un commit signé (`Store::history`).
-- **Transaction** : copie isolée qui accumule des commits (`begin`, `commit_to`), puis est appliquée ou
+- **Transaction** : copie isolée qui accumule des commits (`begin_transaction`, `commit_to_transaction`), puis est appliquée ou
   abandonnée. L'utilisateur comme l'IA peuvent en ouvrir ; l'IA n'écrit **que** dans une transaction.
 - **Appliquer** : `archibald_core::merge` (trois voies, champ par champ) sur la version principale du
-  moment, puis `Store::apply`. Les conflits se règlent entité par entité.
+  moment, puis `Store::apply_transaction`. Les conflits se règlent entité par entité.
 - **Annuler un commit** de l'historique = fusionner son inverse, ce qui crée un nouveau commit. On ne
   réécrit jamais l'historique.
 - Par défaut, seul l'utilisateur applique les transactions de l'IA ; `archibald-mcp --allow-apply`
@@ -48,7 +48,7 @@ y compris celles d'une IA (`archibald-mcp`).
   s'appliquent plus.
 - Donner à un attribut, un paramètre ou un retour le type d'une classe d'un autre système crée la
   dépendance manquante dans la même étape d'annulation. Entre un système et son contenu, la
-  dépendance est implicite (`Project::dependency_satisfied`).
+  dépendance est implicite (`Project::can_use_types_of`).
 - Pas de dépendance d'un système vers lui-même, un ancêtre ou un descendant ; une seule par couple
   orienté.
 - Les diagnostics informent, ils ne bloquent jamais.
@@ -62,7 +62,7 @@ y compris celles d'une IA (`archibald-mcp`).
   (`accepts_io`) et une adresse (`route`) ; les autres ont une `destination`. Ni base de données
   (système externe) ni journaux techniques.
 - **Référence** (« renvoi ») : ne vit ni dans le parent de sa cible ni plus haut, n'est jamais
-  l'extrémité d'une dépendance stockée (`Project::resolve` donne la cible) et disparaît avec elle.
+  l'extrémité d'une dépendance stockée (`Project::reference_target_or_self` donne la cible) et disparaît avec elle.
 - Chemins locaux des liens de contexte : proposés seulement en SQLite
   (`Location::supports_local_paths`).
 
@@ -74,13 +74,13 @@ y compris celles d'une IA (`archibald-mcp`).
 - Aucune couleur en dur hors de `archibald-canvas/src/theme.rs`.
 - Accessibilité : tout est faisable au clavier, chaque élément interactif a un nom AccessKit, aucune
   information portée par la couleur seule.
-- **Sons et effets** : le graphe signale les gestes (`CanvasState::take_felt`), l'application choisit
-  le son (`archibald_sound::Cue`). Jamais seuls porteurs d'une information. Tests : `Silence`, aucun
+- **Sons et effets** : le graphe signale les gestes (`CanvasState::take_reported_gestures`), l'application choisit
+  le son (`archibald_sound::Cue`). Jamais seuls porteurs d'une information. Tests : `SilentOutput`, aucun
   vrai son.
-- **Lecture en direct** (`live.rs`) : ce qui vient d'ailleurs se rejoue étape par étape
-  (`archibald_core::story`). Seul l'affichage est en retard : `Session::project()` est toujours à
-  jour, et toute action qui modifie passe d'abord au résultat (`show_result`). On ne mène
-  l'utilisateur dans la transaction d'une IA que s'il est libre (`is_free`).
+- **Lecture en direct** (`replay.rs`) : ce qui vient d'ailleurs se rejoue étape par étape
+  (`archibald_core::steps_between`). Seul l'affichage est en retard : `Session::project()` est toujours à
+  jour, et toute action qui modifie passe d'abord au résultat (`show_actual_project`). On ne mène
+  l'utilisateur dans la transaction d'une IA que s'il est libre (`is_user_idle`).
 - Rien de lent dans le fil d'interface : la base est lue et écrite par un fil dédié.
 - `unsafe` interdit. Pas d'`unwrap`/`expect` hors tests, sauf invariant expliqué.
 

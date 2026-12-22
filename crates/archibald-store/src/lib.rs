@@ -4,7 +4,7 @@
 //! (`sql.rs`). Chaque écriture est une transaction qui verrouille la ligne `sync_state`, applique
 //! les changements et incrémente la révision : les écrivains (postes, IA) passent un par un.
 //!
-//! Comportement face aux écritures concurrentes : voir `rebase.rs` pour [`Store::commit`], qui
+//! Comportement face aux écritures concurrentes : voir `rebase.rs` pour [`Store::commit_to_main`], qui
 //! n'exige pas d'être à jour ; les autres écritures refusent une version périmée.
 
 mod history;
@@ -18,8 +18,8 @@ mod stored_names;
 pub use meta::{InvalidPinnedVersion, PinnedVersion, ProjectInfo, member_grants};
 
 /// Format des données que cette version lit et écrit. Un projet d'un format plus ancien s'ouvre
-/// en lecture seule, ou en écriture après [`Store::upgrade`] ; d'un format plus récent, il ne
-/// s'ouvre pas, mais [`Store::inspect`] le lit quand même.
+/// en lecture seule, ou en écriture après [`Store::upgrade_format`] ; d'un format plus récent, il ne
+/// s'ouvre pas, mais [`Store::read_info_without_opening`] le lit quand même.
 pub const FORMAT: i64 = schema::CURRENT_VERSION;
 
 pub use history::{
@@ -220,7 +220,7 @@ pub enum StoreError {
     NotAProject,
     #[error("this project was created by a newer version of ArchiBald (schema {found})")]
     NewerSchema { found: i64 },
-    /// Le projet est d'un format plus ancien : il faut le mettre à jour ([`Store::upgrade`]) avant
+    /// Le projet est d'un format plus ancien : il faut le mettre à jour ([`Store::upgrade_format`]) avant
     /// d'y écrire, ce que l'utilisateur doit accepter.
     #[error(
         "this project was created by an older version of ArchiBald and must be updated (schema {found})"
@@ -230,7 +230,7 @@ pub enum StoreError {
     /// l'a été), ou violait une règle d'unicité : rien n'a été écrit, il faut recharger.
     #[error("conflict with a concurrent change: {0}")]
     Conflict(String),
-    /// `commit_expecting` : la base a avancé depuis la révision attendue ; rien n'a été écrit.
+    /// `commit_at_revision` : la base a avancé depuis la révision attendue ; rien n'a été écrit.
     #[error("the project changed in the meantime (now at revision {})", .current.number)]
     Stale { current: Revision },
     /// Écriture demandée à un [`Store::open_read_only`] : rien n'a été fait.
@@ -546,7 +546,7 @@ impl Store {
         })
     }
 
-    /// Comme [`Store::commit`], mais refuse (`StoreError::Stale`) sans rien écrire si la révision
+    /// Comme [`Store::commit_to_main`], mais refuse (`StoreError::Stale`) sans rien écrire si la révision
     /// en base n'est plus `expected.number`. La comparaison a lieu dans la transaction d'écriture,
     /// après la prise du verrou. Un `ChangeSet` vide ne fait qu'un contrôle : `Stale` si périmé,
     /// sinon `before == after`.

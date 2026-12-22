@@ -5,9 +5,6 @@ use archibald_store::{Location, PostgresConfig};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-/// Variable où `archibald-mcp` lit le mot de passe d'une base distante.
-pub const PASSWORD_VARIABLE: &str = "ARCHIBALD_PGPASSWORD";
-
 /// Le serveur est livré à côté de l'application. Démarrée par le lanceur, on confie plutôt à l'IA
 /// celui du lanceur : il choisit pour chaque projet la version qui sait l'ouvrir, et reste valable
 /// quand cette version-ci est retirée.

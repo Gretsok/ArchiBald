@@ -10,7 +10,7 @@ pub fn now_ms() -> i64 {
 }
 
 /// « il y a 5 min ». Une date légèrement dans le futur (horloges décalées) compte comme présente.
-pub fn ago(lang: Lang, now_ms: i64, then_ms: i64) -> String {
+pub fn relative_date_text(lang: Lang, now_ms: i64, then_ms: i64) -> String {
     let seconds = now_ms.saturating_sub(then_ms).max(0) / 1000;
     let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
     let (key, n) = match (minutes, hours, days) {
@@ -33,7 +33,7 @@ mod tests {
     fn durations_use_the_largest_useful_unit() {
         let minute = 60_000;
         let day = 24 * 60 * minute;
-        let text = |elapsed| ago(Lang::Fr, 1_000 * day, 1_000 * day - elapsed);
+        let text = |elapsed| relative_date_text(Lang::Fr, 1_000 * day, 1_000 * day - elapsed);
         assert_eq!(text(-5_000), "à l'instant");
         assert_eq!(text(59_000), "à l'instant");
         assert_eq!(text(5 * minute), "il y a 5\u{a0}min");

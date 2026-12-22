@@ -14,7 +14,7 @@ use crate::{
     diff::path_to_root,
     draft::{Drafts, FieldKey},
     export_dialog::ExportDialog,
-    history::History,
+    history::HistoryDialog,
     notices::Notices,
     picker::Picker,
     reference_target::ReferenceTargetDialog,
@@ -85,7 +85,7 @@ pub struct Editor {
     confirm_discard: bool,
     /// Proposition de figer le projet sur cette version, en attente de réponse.
     pin_offer: Option<archibald_store::PinnedVersion>,
-    history: Option<History>,
+    history: Option<HistoryDialog>,
     review: Option<ReviewDialog>,
     boundary: Option<BoundaryDialog>,
     references: Option<ReferencesDialog>,
@@ -221,7 +221,7 @@ impl Editor {
 
     /// Une saisie n'est pas encore dans le projet.
     pub fn is_typing(&self) -> bool {
-        self.drafts.is_dirty()
+        self.drafts.has_unwritten_text()
     }
 
     pub fn notices(&mut self) -> &mut Notices {
@@ -237,7 +237,7 @@ impl Editor {
     }
 }
 
-pub fn transaction_title(title: &str, lang: Lang) -> &str {
+pub fn title_or_untitled(title: &str, lang: Lang) -> &str {
     match title.trim() {
         "" => lang.tr("version.untitled"),
         title => title,

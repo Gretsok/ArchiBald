@@ -7,8 +7,8 @@ use crate::{
     icons::Icon,
     review::{self, SystemChanges},
     review_dialog::{byline, list_height, show_changes},
-    session::worker::{HistoryPage, PAGE, Waker},
-    widgets::{self, Look},
+    session::worker::{HISTORY_PAGE_SIZE, HistoryPage, InterfaceWaker},
+    widgets::{self, ButtonStyle},
 };
 use archibald_canvas::theme::{self, Palette};
 use archibald_core::Project;
@@ -59,14 +59,14 @@ struct OpenedCommit {
 
 /// Ce dont la fenêtre a besoin pour s'afficher.
 #[derive(Clone, Copy)]
-pub struct Shown<'a> {
+pub struct HistoryEnv<'a> {
     pub lang: Lang,
     pub now_ms: i64,
-    pub wake: &'a Waker,
+    pub wake: &'a InterfaceWaker,
 }
 
 #[derive(Default)]
-pub struct History {
+pub struct HistoryDialog {
     entries: Vec<Entry>,
     /// Le projet après le commit le plus récent, et avant le plus ancien déjà lu. `oldest` manque
     /// pendant la description d'une page, qui part de lui.
@@ -85,7 +85,7 @@ pub struct History {
     details: Background<(usize, Lang, Vec<SystemChanges>)>,
 }
 
-impl History {
+impl HistoryDialog {
     pub fn new() -> Self {
         Self {
             reading: true,
@@ -94,7 +94,7 @@ impl History {
     }
 
     /// Décrit la page reçue, hors du fil d'interface ; `poll` la reçoit.
-    pub fn receive(&mut self, page: HistoryPage, lang: Lang, wake: Waker) {
+    pub fn describe_received_page(&mut self, page: HistoryPage, lang: Lang, wake: InterfaceWaker) {
         let (start, fresh) = match page.main {
             Some(main) => (main.project, true),
             None if page.before != self.last_revision() => return,
@@ -109,7 +109,7 @@ impl History {
     }
 
     /// Reçoit ce qui a été décrit à part. Vrai s'il faut tout relire : la langue a changé.
-    pub fn poll(&mut self, lang: Lang, wake: &Waker) -> bool {
+    pub fn take_described(&mut self, lang: Lang, wake: &InterfaceWaker) -> bool {
         if let Some(read) = self.pages.poll() {
             if read.lang != lang {
                 return true;
@@ -145,7 +145,7 @@ impl History {
     }
 
     /// La lecture demandée a échoué. Faux s'il n'y a rien à montrer.
-    pub fn give_up(&mut self) -> bool {
+    pub fn stop_reading(&mut self) -> bool {
         self.reading = false;
         !self.entries.is_empty()
     }
@@ -155,7 +155,7 @@ impl History {
     }
 
     /// Décrit, à part, les changements du commit avec les noms de son époque.
-    fn open_commit(&mut self, index: usize, lang: Lang, wake: Waker) {
+    fn open_commit(&mut self, index: usize, lang: Lang, wake: InterfaceWaker) {
         let Some(newest) = self.newest.clone() else {
             return;
         };
@@ -188,11 +188,11 @@ impl History {
     }
 
     /// Faux quand la fenêtre doit se fermer.
-    pub fn show(&mut self, ctx: &Context, env: Shown<'_>, out: &mut Vec<Action>) -> bool {
+    pub fn show(&mut self, ctx: &Context, env: HistoryEnv<'_>, out: &mut Vec<Action>) -> bool {
         let lang = env.lang;
         let title = lang.tr("history.title");
         let close = lang.tr("app.close");
-        let ((), closed) = dialog::show(ctx, "history", title, close, 680.0, |ui, _| {
+        let ((), closed) = dialog::show_dialog(ctx, "history", title, close, 680.0, |ui, _| {
             let height = list_height(ui, 250.0, 500.0);
             match self.opened.take() {
                 Some(opened) => {
@@ -206,8 +206,14 @@ impl History {
         !closed
     }
 
-    fn show_commits(&mut self, ui: &mut Ui, env: Shown<'_>, height: f32, out: &mut Vec<Action>) {
-        let Shown { lang, now_ms, wake } = env;
+    fn show_commits(
+        &mut self,
+        ui: &mut Ui,
+        env: HistoryEnv<'_>,
+        height: f32,
+        out: &mut Vec<Action>,
+    ) {
+        let HistoryEnv { lang, now_ms, wake } = env;
         widgets::hint(ui, lang.tr("history.help"));
         ui.add_space(12.0);
         if self.entries.is_empty() {
@@ -238,7 +244,7 @@ impl History {
                 ui.add_space(8.0);
                 let more = lang.tr("history.older");
                 let button = ui.add_enabled_ui(!self.reading, |ui| {
-                    widgets::button(ui, Look::Outline, None, more)
+                    widgets::button(ui, ButtonStyle::Outline, None, more)
                 });
                 if button.inner.clicked() {
                     self.reading = true;
@@ -274,19 +280,19 @@ impl History {
         let by = entry.byline(lang, now_ms);
         let id = entry.short_id();
         // L'identifiant à droite, en police fixe, comme dans la liste.
-        widgets::row(
+        widgets::row_with_trailing_control(
             ui,
             &mut (),
             72.0,
             |_, ui| {
-                ui.add_space(widgets::CONTROL + 10.0);
+                ui.add_space(widgets::CONTROL_HEIGHT + 10.0);
                 widgets::hint(ui, &by);
             },
             |_, ui| {
                 let palette = Palette::of(ui.ctx());
                 let text = egui::RichText::new(&id)
                     .font(egui::FontId::monospace(11.5))
-                    .color(palette.ink_soft);
+                    .color(palette.secondary_text);
                 ui.label(text);
             },
         );
@@ -298,9 +304,9 @@ impl History {
             }
             None => widgets::busy(ui, lang.tr("review.reading")),
         });
-        dialog::buttons(ui, |ui| {
+        dialog::button_row(ui, |ui| {
             let revert = lang.tr("history.revert");
-            if widgets::button(ui, Look::Outline, Some(Icon::Undo), revert).clicked() {
+            if widgets::button(ui, ButtonStyle::Outline, Some(Icon::Undo), revert).clicked() {
                 out.push(Action::Revert(Box::new(entry.commit.clone())));
             }
         });
@@ -317,7 +323,7 @@ fn describe_page(
 ) -> DescribedPage {
     let newest = fresh.then(|| Arc::new(start.clone()));
     let mut after = start;
-    let mut complete = commits.len() < PAGE;
+    let mut complete = commits.len() < HISTORY_PAGE_SIZE;
     let mut damaged = false;
     let mut entries = Vec::new();
     // Un commit sépare toujours les deux projets. Une seule copie pour toute la page : sur un
@@ -374,14 +380,18 @@ fn commit_row(
     // Le fil relie les commits ; il s'arrête au dernier lu.
     let x = rect.left() + 18.0;
     let dot = egui::pos2(x, rect.top() + 17.0);
-    let thread = Stroke::new(2.0, palette.rule);
+    let thread = Stroke::new(2.0, palette.separator);
     let top = if first { dot.y } else { rect.top() };
     let bottom = if last { dot.y } else { rect.bottom() };
     if bottom > top {
         ui.painter().vline(x, top..=bottom, thread);
     }
-    ui.painter()
-        .circle(dot, 5.0, palette.sheet, Stroke::new(2.0, palette.control));
+    ui.painter().circle(
+        dot,
+        5.0,
+        palette.card_background,
+        Stroke::new(2.0, palette.control_outline),
+    );
     if hover > 0.0 {
         ui.painter().circle_filled(dot, 2.5 * hover, palette.accent);
     }
@@ -394,9 +404,9 @@ fn commit_row(
     if entry.commit.signature.by_ai || entry.commit.includes_ai {
         // Marque écrite, pas seulement colorée.
         let font = egui::FontId::new(11.5, theme::semibold_font());
-        let text = ui
-            .painter()
-            .layout_no_wrap(lang.tr("history.ai").to_owned(), font, palette.ink);
+        let text =
+            ui.painter()
+                .layout_no_wrap(lang.tr("history.ai").to_owned(), font, palette.text);
         let pill = Rect::from_min_size(
             egui::pos2(inner.right() - text.size().x - 14.0, inner.top()),
             text.size() + vec2(14.0, 4.0),
@@ -404,7 +414,7 @@ fn commit_row(
         ui.painter()
             .rect_filled(pill, pill.height() / 2.0, palette.selection_halo());
         ui.painter()
-            .galley(pill.center() - text.size() / 2.0, text, palette.ink);
+            .galley(pill.center() - text.size() / 2.0, text, palette.text);
         right = pill.left() - 10.0;
     }
     ui.painter().text(
@@ -412,17 +422,17 @@ fn commit_row(
         Align2::RIGHT_BOTTOM,
         entry.short_id(),
         egui::FontId::monospace(11.5),
-        palette.ink_soft,
+        palette.secondary_text,
     );
     let font = egui::FontId::new(14.0, theme::medium_font());
     let title = widgets::elided_line(ui, &entry.title, right - inner.left(), font);
-    ui.painter().galley(inner.min, title, palette.ink);
+    ui.painter().galley(inner.min, title, palette.text);
     ui.painter().text(
         inner.left_bottom(),
         Align2::LEFT_BOTTOM,
         by,
         TextStyle::Small.resolve(ui.style()),
-        palette.ink_soft,
+        palette.secondary_text,
     );
     response.clicked()
 }
@@ -434,15 +444,15 @@ mod tests {
     use archibald_store::{CommitId, ProjectAtRevision, Revision, Signature};
     use std::time::Duration;
 
-    fn wake() -> Waker {
+    fn wake() -> InterfaceWaker {
         Arc::new(|| {})
     }
 
     /// Fait vivre la fenêtre jusqu'à la fin des calculs ; vrai s'il a fallu tout relire.
-    fn wait(history: &mut History, lang: Lang) -> bool {
+    fn wait(history: &mut HistoryDialog, lang: Lang) -> bool {
         let mut again = false;
         for _ in 0..5000 {
-            again |= history.poll(lang, &wake());
+            again |= history.take_described(lang, &wake());
             if !history.pages.is_running() && !history.details.is_running() {
                 return again;
             }
@@ -451,7 +461,7 @@ mod tests {
         panic!("timeout");
     }
 
-    fn groups(history: &History) -> &[SystemChanges] {
+    fn groups(history: &HistoryDialog) -> &[SystemChanges] {
         let opened = history.opened.as_ref().unwrap();
         opened.groups.as_deref().unwrap()
     }
@@ -496,8 +506,8 @@ mod tests {
 
     #[test]
     fn commits_are_described_as_they_were_at_the_time() {
-        let mut history = History::new();
-        history.receive(renamed(), Lang::Fr, wake());
+        let mut history = HistoryDialog::new();
+        history.describe_received_page(renamed(), Lang::Fr, wake());
         assert!(
             history.entries.is_empty() && history.reading,
             "described apart"
@@ -513,20 +523,20 @@ mod tests {
 
     #[test]
     fn what_was_described_in_another_language_is_not_shown() {
-        let mut history = History::new();
-        history.receive(renamed(), Lang::Fr, wake());
+        let mut history = HistoryDialog::new();
+        history.describe_received_page(renamed(), Lang::Fr, wake());
         // La langue change pendant le calcul : tout est à relire.
         assert!(wait(&mut history, Lang::En));
         assert!(history.entries.is_empty());
 
-        let mut history = History::new();
-        history.receive(renamed(), Lang::En, wake());
+        let mut history = HistoryDialog::new();
+        history.describe_received_page(renamed(), Lang::En, wake());
         assert!(!wait(&mut history, Lang::En));
         history.open_commit(1, Lang::En, wake());
         assert!(!wait(&mut history, Lang::En));
         let english = groups(&history)[0].lines[0].title.clone();
         // Ce qui est affiché aussi : la liste est à relire, le détail se décrit à nouveau.
-        assert!(history.poll(Lang::Fr, &wake()));
+        assert!(history.take_described(Lang::Fr, &wake()));
         history.lang = Some(Lang::Fr);
         wait(&mut history, Lang::Fr);
         assert_ne!(groups(&history)[0].lines[0].title, english);
@@ -557,7 +567,7 @@ mod tests {
             number: 4,
             updated_at_ms: 0,
         };
-        let mut history = History::new();
+        let mut history = HistoryDialog::new();
         let page = HistoryPage {
             before: None,
             commits: vec![
@@ -567,7 +577,7 @@ mod tests {
             ],
             main: Some(ProjectAtRevision { project, revision }),
         };
-        history.receive(page, Lang::Fr, wake());
+        history.describe_received_page(page, Lang::Fr, wake());
         wait(&mut history, Lang::Fr);
         assert_eq!(history.entries.len(), 1);
         assert!(history.damaged && history.complete);
@@ -578,13 +588,13 @@ mod tests {
 
     #[test]
     fn a_page_that_does_not_follow_is_ignored() {
-        let mut history = History::new();
+        let mut history = HistoryDialog::new();
         let page = HistoryPage {
             before: Some(9),
             commits: vec![commit(8, ChangeSet::default(), "x")],
             main: None,
         };
-        history.receive(page, Lang::Fr, wake());
+        history.describe_received_page(page, Lang::Fr, wake());
         wait(&mut history, Lang::Fr);
         assert!(history.entries.is_empty() && history.reading);
     }

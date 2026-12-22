@@ -1,10 +1,9 @@
 //! Actions, points d'entrée et de sortie : méthode et route, quand et répétition, destination,
 //! entrée et sortie.
 
-use super::View;
+use super::InspectorView;
 use crate::{
-    draft::{FieldKey, Slot},
-    kinds,
+    draft::{EditedProperty, FieldKey},
     text_field::{Field, Label},
     widgets,
 };
@@ -75,13 +74,13 @@ impl IoWords {
     }
 }
 
-impl View<'_> {
+impl InspectorView<'_> {
     fn method_choice(&mut self, ui: &mut Ui, system: &System, label: &str) {
         // Les méthodes s'écrivent comme dans le protocole : rien à traduire.
         let methods = METHODS.map(|method| {
             let text = match method {
                 HttpMethod::Unspecified => self.tr("inspecting.no_method"),
-                method => kinds::method_text(method),
+                method => method.verb().unwrap_or_default(),
             };
             (method, text)
         });
@@ -127,20 +126,20 @@ impl View<'_> {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     self.method_choice(ui, system, method_label);
                     let texts = (label, "inspecting.route_hint");
-                    self.labelled_field(ui, key(Slot::Route), &system.route, texts, true);
+                    self.labelled_field(ui, key(EditedProperty::Route), &system.route, texts, true);
                 });
                 return;
             }
             SystemKind::Task => {
                 for (slot, text, label, hint) in [
                     (
-                        Slot::Schedule,
+                        EditedProperty::Schedule,
                         &system.schedule,
                         "inspecting.schedule",
                         "inspecting.schedule_hint",
                     ),
                     (
-                        Slot::Recurrence,
+                        EditedProperty::Recurrence,
                         &system.recurrence,
                         "inspecting.recurrence",
                         "inspecting.recurrence_hint",
@@ -153,25 +152,25 @@ impl View<'_> {
                 return;
             }
             SystemKind::HttpCall => (
-                Slot::Route,
+                EditedProperty::Route,
                 &system.route,
                 "inspecting.address",
                 "inspecting.address_hint",
             ),
             SystemKind::File => (
-                Slot::Destination,
+                EditedProperty::Destination,
                 &system.destination,
                 "inspecting.file_path",
                 "inspecting.file_path_hint",
             ),
             SystemKind::Message => (
-                Slot::Destination,
+                EditedProperty::Destination,
                 &system.destination,
                 "inspecting.channel",
                 "inspecting.channel_hint",
             ),
             SystemKind::Notification => (
-                Slot::Destination,
+                EditedProperty::Destination,
                 &system.destination,
                 "inspecting.recipient",
                 "inspecting.recipient_hint",
@@ -199,8 +198,8 @@ impl View<'_> {
     pub(super) fn io_section(&mut self, ui: &mut Ui, system: &System, direction: IoDirection) {
         let target = EntityId::System(system.id);
         let (text, slot) = match direction {
-            IoDirection::Input => (&system.input, Slot::Input),
-            IoDirection::Output => (&system.output, Slot::Output),
+            IoDirection::Input => (&system.input, EditedProperty::Input),
+            IoDirection::Output => (&system.output, EditedProperty::Output),
         };
         let words = IoWords::of(system.kind, direction);
         widgets::section(ui, self.tr(words.title));
@@ -210,7 +209,7 @@ impl View<'_> {
         let values = self.project.io_values(system.id, direction);
         let ids: Vec<_> = values.iter().map(|v| EntityId::IoValue(v.id)).collect();
         self.typed_member_list(ui, &ids);
-        let slot = Slot::NewIoValue(direction);
+        let slot = EditedProperty::NewIoValue(direction);
         self.quick_add(ui, target, slot, words.add, "inspector.add_parameter");
     }
 }

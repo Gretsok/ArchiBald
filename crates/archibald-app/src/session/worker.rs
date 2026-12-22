@@ -2,7 +2,7 @@
 
 use super::{
     SessionEvent,
-    backend::{self, Backend, Connector, Failure, FailureKind, Reviewed},
+    backend::{self, Backend, Connector, Failure, FailureKind, ReviewedTransaction},
     rebase::rebase_pending,
 };
 use archibald_core::{ChangeSet, Project};
@@ -61,7 +61,7 @@ pub enum Request {
     Begin(String),
     /// De quoi relire une transaction, ou annuler un commit (`None`).
     Review(Option<TransactionId>),
-    Apply(Box<Application>),
+    Apply(Box<MergeToApply>),
     Discard(TransactionId),
     /// Page de l'historique avant cette révision.
     History {
@@ -72,9 +72,9 @@ pub enum Request {
 }
 
 /// Résultat d'une fusion à écrire dans la version principale.
-pub struct Application {
+pub struct MergeToApply {
     /// `None` : annulation d'un commit.
-    pub transaction: Option<Reviewed>,
+    pub transaction: Option<ReviewedTransaction>,
     /// Version principale sur laquelle la fusion a été calculée.
     pub expected: Revision,
     pub merged: ChangeSet,
@@ -104,7 +104,7 @@ impl LoadedProject {
 }
 
 #[derive(Clone)]
-pub struct ReviewData {
+pub struct ReviewSnapshots {
     pub main: ProjectAtRevision,
     pub transaction: Option<TransactionSnapshot>,
 }
@@ -117,7 +117,7 @@ pub struct HistoryPage {
 }
 
 /// Commits par page d'historique.
-pub const PAGE: usize = 30;
+pub const HISTORY_PAGE_SIZE: usize = 30;
 
 pub enum Reply {
     Opened(Box<LoadedProject>),
@@ -191,13 +191,13 @@ impl OpenRequest {
 /// Adaptations successives de la file avant de signaler que l'écriture échoue.
 const MAX_QUEUE_ADAPTATIONS: u8 = 3;
 
-pub type Waker = Arc<dyn Fn() + Send + Sync>;
+pub type InterfaceWaker = Arc<dyn Fn() + Send + Sync>;
 
 pub fn spawn(
     request: OpenRequest,
     connector: Arc<dyn Connector>,
     timing: StoreTiming,
-    wake: Waker,
+    wake: InterfaceWaker,
     author: String,
 ) -> (Sender<Request>, Receiver<Reply>) {
     let (request_tx, request_rx) = channel();
@@ -266,7 +266,7 @@ pub fn spawn(
 
 struct ReplySender {
     tx: Sender<Reply>,
-    wake: Waker,
+    wake: InterfaceWaker,
 }
 
 impl ReplySender {
@@ -298,7 +298,7 @@ struct StoreWorker {
     /// Nom écrit dans l'historique.
     author: String,
     /// Transaction où vont les écritures, à la version connue ; `None` : version principale.
-    place: Option<Reviewed>,
+    place: Option<ReviewedTransaction>,
     /// Transaction terminée ailleurs que `place` prolonge.
     continued: Option<TransactionId>,
     known_pulse: ChangeCounters,
@@ -498,7 +498,7 @@ impl StoreWorker {
             return;
         }
         if self.place.map(|p| p.id) != place {
-            self.place = place.map(Reviewed::not_read_yet);
+            self.place = place.map(ReviewedTransaction::not_read_yet);
         }
     }
 
@@ -526,7 +526,7 @@ impl StoreWorker {
                 let closed = self.backend.read_transaction(place.id)?;
                 let by = self.signature(closed.transaction.signature.message);
                 let fresh = self.backend.begin_transaction(&by)?;
-                self.place = Some(Reviewed::from(&fresh.transaction));
+                self.place = Some(ReviewedTransaction::from(&fresh.transaction));
                 self.continued = Some(place.id);
                 self.out
                     .send(Reply::Notify(SessionEvent::ContinuedInNewTransaction));
@@ -536,7 +536,7 @@ impl StoreWorker {
             }
             Some(place) => {
                 let current = self.backend.read_transaction(place.id)?;
-                self.place = Some(Reviewed::from(&current.transaction));
+                self.place = Some(ReviewedTransaction::from(&current.transaction));
                 current.project
             }
         };
@@ -567,7 +567,7 @@ impl StoreWorker {
             let snapshot = self.read_with_retry(|b| b.read_transaction(place.id))?;
             let status = snapshot.transaction.status;
             if is_in_progress(status) {
-                self.place = Some(Reviewed::from(&snapshot.transaction));
+                self.place = Some(ReviewedTransaction::from(&snapshot.transaction));
                 let transaction = Some((snapshot.transaction, snapshot.base));
                 return Ok(LoadedProject::new(snapshot.project, main, transaction));
             }
@@ -607,7 +607,7 @@ impl StoreWorker {
     fn serve(&mut self, request: Request) -> Result<(), Failure> {
         match request {
             Request::Switch(id) => {
-                self.move_to(id.map(Reviewed::not_read_yet))?;
+                self.move_to(id.map(ReviewedTransaction::not_read_yet))?;
             }
             Request::Begin(title) => {
                 let by = self.signature(title);
@@ -615,14 +615,14 @@ impl StoreWorker {
                     .read_with_retry(|b| b.begin_transaction(&by))?
                     .transaction
                     .id;
-                self.move_to(Some(Reviewed::not_read_yet(id)))?;
+                self.move_to(Some(ReviewedTransaction::not_read_yet(id)))?;
             }
             Request::Review(id) => {
                 let main = self.read_with_retry(|b| b.read_project())?;
                 let transaction = id
                     .map(|id| self.read_with_retry(|b| b.read_transaction(id)))
                     .transpose()?;
-                let data = ReviewData { main, transaction };
+                let data = ReviewSnapshots { main, transaction };
                 self.out
                     .send(Reply::Notify(SessionEvent::ReviewReady(Box::new(data))));
             }
@@ -648,7 +648,7 @@ impl StoreWorker {
                     None => Some(self.read_with_retry(|b| b.read_project())?),
                     Some(_) => None,
                 };
-                let mut commits = self.read_with_retry(|b| b.history(before, PAGE))?;
+                let mut commits = self.read_with_retry(|b| b.history(before, HISTORY_PAGE_SIZE))?;
                 // Un commit arrivé entre les deux lectures serait en trop.
                 if let Some(main) = &main {
                     commits.retain(|c| c.revision <= Some(main.revision.number));
@@ -669,7 +669,7 @@ impl StoreWorker {
     }
 
     /// Change d'endroit et lit le projet qui s'y trouve ; reste sur place si c'est impossible.
-    fn move_to(&mut self, place: Option<Reviewed>) -> Result<(), Failure> {
+    fn move_to(&mut self, place: Option<ReviewedTransaction>) -> Result<(), Failure> {
         let previous = std::mem::replace(&mut self.place, place);
         match self.read_current_place() {
             Ok(snapshot) => {
@@ -690,7 +690,7 @@ impl StoreWorker {
 
     /// Comme `move_to`, mais une fois l'écriture faite : il n'y a plus rien à refuser. Si la lecture
     /// échoue, elle sera refaite.
-    fn move_to_after_write(&mut self, place: Option<Reviewed>) {
+    fn move_to_after_write(&mut self, place: Option<ReviewedTransaction>) {
         if let Err(failure) = self.move_to(place) {
             self.place = place;
             self.offline = true;

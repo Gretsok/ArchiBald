@@ -8,7 +8,7 @@
 
 use crate::{
     draft::FieldKey,
-    text_field::{FieldState, focus_and_select, update_draft},
+    text_field::{FieldEditing, focus_and_select, update_draft},
     types::{ClassLabels, close_brackets, type_being_typed},
     widgets,
 };
@@ -45,7 +45,7 @@ impl TypeField<'_> {
         ui: &mut Ui,
         project: &Project,
         labels: &ClassLabels,
-        state: &mut FieldState<'_>,
+        state: &mut FieldEditing<'_>,
     ) -> Response {
         let Self {
             key,
@@ -91,7 +91,7 @@ impl TypeField<'_> {
                 tab: false,
             });
         if is_class {
-            edit = edit.text_color(Palette::of(ui.ctx()).pencil);
+            edit = edit.text_color(Palette::of(ui.ctx()).project_type);
         }
         let response = keep_focus_over_list(ui, list.open, list_id, |ui| ui.add(edit));
         let response = response.accessible_name(name);

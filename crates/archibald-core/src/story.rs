@@ -1,6 +1,6 @@
 //! Raconte une différence : de quoi montrer un projet se transformer sous les yeux de quelqu'un.
 //!
-//! [`story`] découpe ce qui sépare deux versions en étapes compréhensibles (un nœud avec son
+//! [`steps_between`] découpe ce qui sépare deux versions en étapes compréhensibles (un nœud avec son
 //! contenu, une dépendance, un rangement) dans l'ordre où l'on aimerait les voir : graphe par
 //! graphe, de haut en bas, chaque lien dès que ses deux bouts existent, les suppressions à la fin.
 //! Entre deux étapes, le projet peut être parcouru sans risque : rien n'y vise une entité absente.
@@ -25,7 +25,7 @@ pub enum StoryStepKind {
 pub struct StoryStep {
     /// Graphe où elle se voit.
     pub graph: SystemId,
-    /// Ce dont elle parle : un système, une classe ou une dépendance. Pour [`StepKind::Moved`], le
+    /// Ce dont elle parle : un système, une classe ou une dépendance. Pour [`StoryStepKind::Moved`], le
     /// premier des nœuds déplacés.
     pub subject: EntityId,
     pub kind: StoryStepKind,

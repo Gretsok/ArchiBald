@@ -2,7 +2,7 @@
 
 mod common;
 
-use archibald_app::settings::{Motion, Settings, Wheel};
+use archibald_app::settings::{Motion, Settings, WheelAction};
 use archibald_core::{
     Command, Entity, EntityId, MetadataContent, NodeId, Passing, Project, System, TypeRef,
     Workspace,
@@ -415,13 +415,13 @@ fn reduced_motion_is_kept_and_windows_open_at_once() {
 #[test]
 fn wheel_choice_is_kept() {
     let mut app = App::home(Options::default());
-    assert_eq!(app.harness.state().settings().wheel, Wheel::Auto);
+    assert_eq!(app.harness.state().settings().wheel, WheelAction::Auto);
     app.click("Réglages");
     app.click("Molette de la souris");
     app.choose("Zoome");
-    assert_eq!(app.harness.state().settings().wheel, Wheel::Zoom);
+    assert_eq!(app.harness.state().settings().wheel, WheelAction::Zoom);
     let saved = Settings::load(&app.dir.path().join("settings.toml"));
-    assert_eq!(saved.wheel, Wheel::Zoom);
+    assert_eq!(saved.wheel, WheelAction::Zoom);
 }
 
 /// Les animations accompagnent un changement puis s'arrêtent : au repos, plus aucune image.

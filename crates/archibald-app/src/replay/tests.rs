@@ -134,7 +134,7 @@ fn speed_changes_the_gap() {
         replay.set_speed(speed, 0.0);
         count_played(&play_until(&mut replay, 0.0, 3.0, before.root()))
     };
-    let [half, normal, double, quadruple] = Speed::ALL.map(count);
+    let [half, normal, double, quadruple] = ReplaySpeed::ALL.map(count);
     assert_eq!((half, normal), (3, 5));
     assert!(
         double > normal && quadruple > double,

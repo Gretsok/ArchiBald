@@ -1,6 +1,6 @@
 //! La lecture en direct dans le graphe, et l'entrée automatique là où une IA travaille.
 
-use super::{Editor, actions::changes_project, transaction_title, updates::ai_working_text};
+use super::{Editor, actions::changes_project, title_or_untitled, updates::ai_working_text};
 use crate::{
     action::Action,
     diff::path_to_root,
@@ -60,7 +60,7 @@ impl Editor {
         // Sa propre transaction, il l'a choisie ; celle d'une IA où on l'a mené, non.
         (here.is_none() || here == self.auto_entered)
             && !self.has_dialog()
-            && !self.drafts.is_dirty()
+            && !self.drafts.has_unwritten_text()
             && !self.replay.is_playing()
             && !self.session.is_moving()
             && self.session.status() == SyncStatus::Saved
@@ -87,7 +87,7 @@ impl Editor {
             }
             return;
         }
-        let name = transaction_title(&transaction.signature.message, lang).to_owned();
+        let name = title_or_untitled(&transaction.signature.message, lang).to_owned();
         self.notices.remove(&ai_working_text(&name, lang));
         self.followed_transaction = None;
         self.auto_entered = Some(id);
@@ -178,7 +178,7 @@ impl Editor {
                 self.replay.set_paused(true, self.now);
                 self.replay.set_following(false);
             }
-            Action::OpenGraph(_) | Action::Zoom(_) | Action::Fit => {
+            Action::OpenGraph(_) | Action::Zoom(_) | Action::FitGraph => {
                 self.replay.set_following(false);
             }
             _ => {}
@@ -192,8 +192,8 @@ fn needs_actual_project(action: &Action) -> bool {
         || matches!(
             action,
             Action::Focus(_)
-                | Action::GoTo(_)
-                | Action::Watch(_)
+                | Action::SwitchVersion(_)
+                | Action::EnterAiTransaction(_)
                 | Action::Review(_)
                 | Action::RevealIn(..)
                 | Action::ShowHistory

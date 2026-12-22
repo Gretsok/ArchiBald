@@ -6,9 +6,9 @@ use crate::{
     icons::Icon,
     session::{
         Session,
-        analysis::{ExportSpec, Format},
+        analysis::{ExportFormat, ExportSpec},
     },
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_core::SystemId;
 use archibald_export::display_name;
@@ -22,7 +22,7 @@ pub struct ExportDialog {
     /// Système ouvert quand la fenêtre a été demandée.
     open: SystemId,
     whole_project: bool,
-    format: Format,
+    format: ExportFormat,
     /// Dernier export demandé, et pour quelle époque du projet : il n'est redemandé que si l'un
     /// des deux change.
     asked: Option<(ExportSpec, u64)>,
@@ -33,7 +33,7 @@ impl ExportDialog {
         Self {
             open,
             whole_project: true,
-            format: Format::Markdown,
+            format: ExportFormat::Markdown,
             asked: None,
         }
     }
@@ -48,7 +48,7 @@ impl ExportDialog {
     ) -> bool {
         let title = lang.tr("export_dialog.title");
         let close = lang.tr("app.close");
-        let ((), closed) = dialog::show(ctx, "export", title, close, 760.0, |ui, opened| {
+        let ((), closed) = dialog::show_dialog(ctx, "export", title, close, 760.0, |ui, opened| {
             self.show_content(ui, session, lang, opened, out);
         });
         !closed
@@ -86,7 +86,10 @@ impl ExportDialog {
             });
             ui.vertical(|ui| {
                 widgets::field_label(ui, lang.tr("export_dialog.format"));
-                let options = [(Format::Markdown, "Markdown"), (Format::Json, "JSON")];
+                let options = [
+                    (ExportFormat::Markdown, "Markdown"),
+                    (ExportFormat::Json, "JSON"),
+                ];
                 let id = ui.scope_id().with("format");
                 widgets::segmented(ui, id, &mut self.format, &options);
             });
@@ -103,8 +106,8 @@ impl ExportDialog {
             "{}.{}",
             file_stem(&display_name(lang, name)),
             match self.format {
-                Format::Markdown => "md",
-                Format::Json => "json",
+                ExportFormat::Markdown => "md",
+                ExportFormat::Json => "json",
             }
         );
         let spec = ExportSpec {
@@ -129,7 +132,7 @@ impl ExportDialog {
         let palette = archibald_canvas::theme::Palette::of(ui.ctx());
         egui::Frame::new()
             .fill(palette.field)
-            .stroke(egui::Stroke::new(1.0, palette.rule))
+            .stroke(egui::Stroke::new(1.0, palette.separator))
             .corner_radius(archibald_canvas::theme::RADIUS_CARD)
             .inner_margin(4)
             .show(ui, |ui| {
@@ -161,14 +164,14 @@ impl ExportDialog {
             ui.add_space(6.0);
             widgets::hint(ui, lang.tr("export_dialog.partial"));
         }
-        dialog::buttons(ui, |ui| {
+        dialog::button_row(ui, |ui| {
             ui.add_enabled_ui(ready.is_some(), |ui| {
                 let copy = lang.tr("app.copy");
-                if widgets::button(ui, Look::Accent, None, copy).clicked() {
+                if widgets::button(ui, ButtonStyle::Accent, None, copy).clicked() {
                     out.push(Action::Copy(text.to_owned()));
                 }
                 let save = lang.tr("export_dialog.save");
-                if widgets::button(ui, Look::Outline, Some(Icon::Folder), save).clicked() {
+                if widgets::button(ui, ButtonStyle::Outline, Some(Icon::Folder), save).clicked() {
                     out.push(Action::SaveText {
                         file_name,
                         text: text.to_owned(),

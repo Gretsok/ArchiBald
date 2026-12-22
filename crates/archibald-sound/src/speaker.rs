@@ -43,7 +43,7 @@ pub struct Speaker {
 }
 
 impl Speaker {
-    /// `tuning` vaut jusqu'au premier [`Output::tune`].
+    /// `tuning` vaut jusqu'au premier [`SoundOutput::apply_settings`].
     pub fn new(tuning: SoundSettings) -> Self {
         let (messages, inbox) = mpsc::channel();
         // Sans fil, l'envoi échoue et rien ne sonne : ce n'est pas une raison de ne pas démarrer.

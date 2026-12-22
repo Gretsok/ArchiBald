@@ -5,7 +5,7 @@ mod common;
 use archibald_app::{
     action::{Action, PickerPurpose},
     replay::Replay,
-    settings::{LiveChanges, Motion, Settings, Speed, ThemeChoice},
+    settings::{Motion, OutsideChangesDisplay, ReplaySpeed, Settings, ThemeChoice},
 };
 use archibald_canvas::{
     CanvasInput, CanvasState, EffectsIntensity, Selection, WheelMode, theme::Palette,
@@ -207,9 +207,9 @@ fn pausing_changing_speed_and_skipping() {
         .get_by_role_and_label(Role::RadioButton, "×4")
         .click();
     app.harness.run_steps(3);
-    assert_eq!(replay(&app).speed(), Speed::Quadruple);
+    assert_eq!(replay(&app).speed(), ReplaySpeed::Quadruple);
     let saved = Settings::load(&app.dir.path().join("settings.toml"));
-    assert_eq!(saved.live_speed, Speed::Quadruple);
+    assert_eq!(saved.live_speed, ReplaySpeed::Quadruple);
 
     app.harness.key_press_modifiers(CTRL_SHIFT, Key::L);
     app.harness.run_steps(35);
@@ -426,7 +426,7 @@ fn the_ai_is_announced_once_per_transaction() {
 #[test]
 fn direct_or_reduced_shows_the_result_at_once_and_keeps_the_list() {
     let direct = Settings {
-        live: LiveChanges::Direct,
+        live: OutsideChangesDisplay::Direct,
         ..Settings::default()
     };
     let reduced = Settings {
@@ -498,7 +498,7 @@ fn the_ai_is_followed_without_a_click() {
     assert!(has(displayed(&app), "Facturation"));
 
     // Partir, c'est refuser : la suite de cette transaction ne ramène pas.
-    perform_and_step(&mut app, Action::GoTo(None));
+    perform_and_step(&mut app, Action::SwitchVersion(None));
     app.wait_until("back", |a| !a.in_transaction());
     work.create("Relances", (300.0, 620.0));
     app.harness.run_steps(400);
@@ -582,7 +582,7 @@ fn a_transaction_of_ones_own_is_not_left() {
 fn without_replay_the_ai_is_joined_where_it_is() {
     let mut app = App::shop(Options {
         settings: Settings {
-            live: LiveChanges::Direct,
+            live: OutsideChangesDisplay::Direct,
             motion: Motion::Full,
             follow_ai: false,
             ..Settings::default()
@@ -688,7 +688,10 @@ fn project_with_everything() -> Project {
     add(shop.clone().into());
     add(office.clone().into());
     let mut leaves = Vec::new();
-    for (i, kind) in archibald_app::kinds::ALL.into_iter().enumerate() {
+    for (i, kind) in archibald_app::kinds::ALL_SYSTEM_KINDS
+        .into_iter()
+        .enumerate()
+    {
         if kind == SystemKind::Reference {
             continue;
         }
@@ -926,7 +929,7 @@ fn app_paused_halfway(options: Options) -> App {
     app.until_button(watch);
     click_and_step(&mut app, watch);
     app.wait_until("halfway", |a| replay(a).played_count() == 3);
-    perform_and_step(&mut app, Action::PauseLive);
+    perform_and_step(&mut app, Action::ToggleReplayPause);
     // Le temps que tout se pose, et que le message d'accueil s'efface.
     app.harness.run_steps(200);
     app
@@ -995,7 +998,7 @@ fn messages_stay_clear_of_the_bar() {
     add_elsewhere(&app, &["Un", "Deux", "Trois"]);
     wait_until_playing(&mut app);
     app.harness.run_steps(60);
-    perform_and_step(&mut app, Action::PauseLive);
+    perform_and_step(&mut app, Action::ToggleReplayPause);
     click_and_step(&mut app, "Liste");
     app.harness.key_press_modifiers(CTRL_SHIFT, Key::M);
     app.harness.run_steps(80);

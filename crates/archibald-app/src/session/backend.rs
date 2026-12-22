@@ -124,19 +124,19 @@ fn is_sqlite_busy(message: &str) -> bool {
 
 /// Transaction à appliquer, et version de celle-ci qui a été relue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reviewed {
+pub struct ReviewedTransaction {
     pub id: TransactionId,
     pub commits: i64,
 }
 
-impl Reviewed {
+impl ReviewedTransaction {
     /// Sa version sera connue à la prochaine lecture ; d'ici là, la base refuserait d'y écrire.
     pub fn not_read_yet(id: TransactionId) -> Self {
         Self { id, commits: 0 }
     }
 }
 
-impl From<&Transaction> for Reviewed {
+impl From<&Transaction> for ReviewedTransaction {
     fn from(transaction: &Transaction) -> Self {
         Self {
             id: transaction.id,
@@ -161,14 +161,14 @@ pub trait Backend: Send {
     fn read_transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure>;
     fn commit_to_transaction(
         &mut self,
-        to: Reviewed,
+        to: ReviewedTransaction,
         changes: &ChangeSet,
         by: &Signature,
     ) -> Result<Transaction, Failure>;
     fn discard_transaction(&mut self, id: TransactionId) -> Result<(), Failure>;
     fn apply_transaction(
         &mut self,
-        reviewed: Reviewed,
+        reviewed: ReviewedTransaction,
         expected: Revision,
         merged: &ChangeSet,
         by: &Signature,
@@ -244,7 +244,7 @@ impl Backend for Store {
     }
     fn commit_to_transaction(
         &mut self,
-        to: Reviewed,
+        to: ReviewedTransaction,
         changes: &ChangeSet,
         by: &Signature,
     ) -> Result<Transaction, Failure> {
@@ -258,12 +258,12 @@ impl Backend for Store {
     }
     fn apply_transaction(
         &mut self,
-        reviewed: Reviewed,
+        reviewed: ReviewedTransaction,
         expected: Revision,
         merged: &ChangeSet,
         by: &Signature,
     ) -> Result<RevisionChange, Failure> {
-        let Reviewed { id, commits } = reviewed;
+        let ReviewedTransaction { id, commits } = reviewed;
         Ok(Store::apply_transaction(
             self, id, commits, expected, merged, by,
         )?)

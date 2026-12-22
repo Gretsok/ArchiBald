@@ -4,7 +4,7 @@
 //! sur lui. L'interrompre, le passer ou le perdre ne perd donc rien. Ce module ne connaît ni egui
 //! ni l'horloge : on lui donne l'heure, il rend ce qui vient de se passer.
 
-use crate::{diff::ProjectDiff, settings::Speed};
+use crate::{diff::ProjectDiff, settings::ReplaySpeed};
 use archibald_canvas::ChangeMark;
 use archibald_core::{
     Change, ChangeSet, Command, Entity, EntityId, Position, Project, StoryStep, StoryStepKind,
@@ -273,7 +273,7 @@ impl Playback {
 #[derive(Default)]
 pub struct Replay {
     playback: Playback,
-    speed: Speed,
+    speed: ReplaySpeed,
     scene_version: u64,
 }
 
@@ -484,7 +484,7 @@ impl Replay {
         self.playback = Playback::default();
     }
 
-    pub fn set_speed(&mut self, speed: Speed, now: f64) {
+    pub fn set_speed(&mut self, speed: ReplaySpeed, now: f64) {
         if self.speed == speed {
             return;
         }
@@ -495,7 +495,7 @@ impl Replay {
         }
     }
 
-    pub fn speed(&self) -> Speed {
+    pub fn speed(&self) -> ReplaySpeed {
         self.speed
     }
 
