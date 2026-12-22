@@ -7,7 +7,8 @@ mod versions;
 
 use archibald_core::{Project, Severity, SystemId, diagnose};
 use archibald_export::{
-    describe, display_name, one_line, ordered_children, path_label, to_json, to_markdown,
+    describe, display_name, one_line, ordered_children, path_label, system_label, to_json,
+    to_markdown,
 };
 use archibald_i18n::Lang;
 use archibald_store::{Location, Snapshot, Store, StoreError, TransactionId};
@@ -526,9 +527,10 @@ fn draw(project: &Project, parent: SystemId, prefix: &str, lang: Lang, out: &mut
         } else {
             ("├── ", "│   ")
         };
+        // Le genre et la cible d'une référence : sans eux, un renvoi passerait pour un système vide.
         out.push_str(&format!(
             "{prefix}{branch}{}\n",
-            one_line(&display_name(lang, &child.name))
+            one_line(&system_label(project, child.id, lang))
         ));
         draw(project, child.id, &format!("{prefix}{next}"), lang, out);
     }
@@ -593,5 +595,35 @@ fn resolve_system(project: &Project, query: &str, lang: Lang) -> Result<SystemId
                 &[("query", query), ("ids", &ids.join(", "))],
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use archibald_core::{Position, System, SystemKind};
+
+    #[test]
+    fn the_tree_names_kinds_and_reference_targets() {
+        let mut project = Project::new("P");
+        let root = project.root();
+        let mut app = System::new(Some(root), "Serveur", Position::new(0.0, 0.0));
+        app.kind = SystemKind::Application;
+        let plain = System::new(Some(root), "Compta", Position::new(10.0, 0.0));
+        let mut reference = System::new(Some(app.id), "", Position::default());
+        reference.kind = SystemKind::Reference;
+        reference.target = Some(plain.id);
+        let all =
+            project
+                .entities()
+                .into_iter()
+                .chain([app.into(), plain.into(), reference.into()]);
+        project = Project::from_entities(all).expect("one root");
+        let mut text = String::new();
+        draw(&project, root, "", Lang::Fr, &mut text);
+        assert_eq!(
+            text,
+            "├── Serveur (application)\n│   └── → P / Compta\n└── Compta\n"
+        );
     }
 }
