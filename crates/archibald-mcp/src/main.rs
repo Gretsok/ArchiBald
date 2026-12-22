@@ -13,6 +13,9 @@ mod session;
 mod text;
 mod view;
 
+/// Réponse à l'IA. L'erreur lui est destinée : elle dit ce qui s'est passé et quoi faire.
+type ResultForAi<T = ()> = Result<T, String>;
+
 use archibald_i18n::Lang;
 use archibald_store::{Location, PostgresConfig, Store};
 use clap::Parser;
@@ -46,7 +49,7 @@ struct Args {
     lang: String,
 }
 
-fn location(project: &str, password: Option<String>) -> Result<Location, Box<dyn Error>> {
+fn parse_location(project: &str, password: Option<String>) -> Result<Location, Box<dyn Error>> {
     if !project.starts_with("postgres://") && !project.starts_with("postgresql://") {
         return Ok(Location::Sqlite(PathBuf::from(project)));
     }
@@ -57,8 +60,8 @@ fn location(project: &str, password: Option<String>) -> Result<Location, Box<dyn
     Ok(Location::Postgres(config))
 }
 
-fn run(args: &Args) -> Result<(), Box<dyn Error>> {
-    let location = location(&args.project, std::env::var(PASSWORD_VARIABLE).ok())?;
+fn serve_project(args: &Args) -> Result<(), Box<dyn Error>> {
+    let location = parse_location(&args.project, std::env::var(PASSWORD_VARIABLE).ok())?;
     // En lecture seule, la base elle-même refuse d'écrire, même pour se mettre à jour.
     let open = if args.read_only {
         Store::open_read_only
@@ -67,8 +70,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
     };
     let (store, snapshot) = open(&location)?;
     let lang = Lang::from_locale(&args.lang).unwrap_or_default();
-    let mut session = session::Session::new(store, snapshot, lang, args.read_only);
-    session.allow_local_paths(matches!(location, Location::Sqlite(_)));
+    let session = session::Session::new(store, snapshot, lang, args.read_only);
     // Gardée ici jusqu'à la fin : le client PostgreSQL ne doit pas être libéré dans le contexte
     // asynchrone, il y paniquerait.
     let session = Arc::new(Mutex::new(session));
@@ -97,7 +99,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> ExitCode {
-    match run(&Args::parse()) {
+    match serve_project(&Args::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("archibald-mcp: {e}");
@@ -112,19 +114,19 @@ mod tests {
 
     #[test]
     fn the_password_comes_from_the_url_then_the_environment() {
-        let password = |url: &str| match location(url, Some("env".into())) {
+        let password = |url: &str| match parse_location(url, Some("env".into())) {
             Ok(Location::Postgres(c)) => c.password,
             _ => panic!("expected postgres"),
         };
         assert_eq!(password("postgres://u:url@h/d"), "url");
         assert_eq!(password("postgres://u@h/d"), "env");
-        let file = location("a.archibald", None).unwrap();
+        let file = parse_location("a.archibald", None).unwrap();
         assert!(matches!(file, Location::Sqlite(_)));
     }
 
     #[test]
     fn a_bad_url_is_refused_without_repeating_it() {
-        let e = location("postgres://u:secret@h", None).err().unwrap();
+        let e = parse_location("postgres://u:secret@h", None).err().unwrap();
         assert!(!e.to_string().contains("secret"));
     }
 }

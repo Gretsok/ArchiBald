@@ -47,31 +47,10 @@ pub fn is_named(name: &str, wanted: &str) -> bool {
         || (name.chars().find(first) == wanted.chars().next() && one_line(name, SHORT) == wanted)
 }
 
-/// Pour comparer sans tenir compte de la casse ni des accents : une IA écrit souvent sans eux.
+/// Pour comparer sans tenir compte de la casse ni des accents : une IA écrit souvent sans eux, ou
+/// les décompose en une lettre et un accent combinant, que le cœur garde.
 pub fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars().flat_map(char::to_lowercase) {
-        let plain = match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => "a",
-            'ç' => "c",
-            'è' | 'é' | 'ê' | 'ë' => "e",
-            'ì' | 'í' | 'î' | 'ï' => "i",
-            'ñ' => "n",
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => "o",
-            'ù' | 'ú' | 'û' | 'ü' => "u",
-            'ý' | 'ÿ' => "y",
-            'œ' => "oe",
-            'æ' => "ae",
-            // Accent combinant, dans un texte décomposé.
-            '\u{300}'..='\u{36f}' => "",
-            c => {
-                out.push(c);
-                continue;
-            }
-        };
-        out.push_str(plain);
-    }
-    out
+    archibald_core::fold(text).replace(|c| matches!(c, '\u{300}'..='\u{36f}'), "")
 }
 
 #[cfg(test)]
