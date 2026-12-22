@@ -48,7 +48,7 @@ pub fn read(ctx: &Context, place: Place) -> Vec<Action> {
                 on(CTRL_SHIFT, Key::N, Action::NewClass);
                 on(CTRL, Key::N, Action::NewSystem);
                 // Avant Ctrl+E, qui accepterait aussi Ctrl+Maj+E.
-                on(CTRL_SHIFT, Key::E, Action::ShowEntryPoints);
+                on(CTRL_SHIFT, Key::E, Action::ShowBoundary);
                 on(CTRL, Key::E, Action::ShowExport);
                 on(Modifiers::NONE, Key::F5, Action::Refresh);
                 on(CTRL, Key::P, Action::Pick(PickerPurpose::Search));
@@ -71,7 +71,7 @@ const PROJECT: [(&str, &str); 11] = [
     ("keys.redo", "bar.redo"),
     ("keys.search", "bar.search"),
     ("keys.export", "bar.export"),
-    ("entry_points.keys", "entry_points.title"),
+    ("boundary.keys", "boundary.title"),
     ("refresh.keys", "refresh.button"),
     ("keys.open", "home.open"),
     ("keys.new_project", "shortcuts.new_project"),
@@ -221,9 +221,9 @@ mod tests {
     }
 
     #[test]
-    fn entry_points_and_refresh_have_their_own_keys() {
+    fn entries_and_exits_and_refresh_have_their_own_keys() {
         let editor = Place::Editor { typing: false };
-        assert_eq!(press(editor, CTRL_SHIFT, Key::E), [Action::ShowEntryPoints]);
+        assert_eq!(press(editor, CTRL_SHIFT, Key::E), [Action::ShowBoundary]);
         assert_eq!(press(editor, CTRL, Key::E), [Action::ShowExport]);
         assert_eq!(press(editor, Modifiers::NONE, Key::F5), [Action::Refresh]);
         let typing = Place::Editor { typing: true };

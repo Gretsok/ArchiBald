@@ -243,11 +243,11 @@ impl TopBar<'_> {
                 Action::Pick(PickerPurpose::Search),
             ),
             (
-                Icon::Endpoint,
-                "entry_points.title",
-                "entry_points.keys",
+                Icon::Swap,
+                "boundary.title",
+                "boundary.keys",
                 true,
-                Action::ShowEntryPoints,
+                Action::ShowBoundary,
             ),
         ] {
             let name = format!("{} ({})", tr(name), keys(ui.ctx(), self.lang, shortcut));
@@ -303,11 +303,17 @@ impl TopBar<'_> {
         let name = self.lang.tr("node.menu_other");
         ui.add_enabled_ui(!others.is_empty(), |ui| {
             widgets::menu_below(ui, Icon::ChevronDown, name, |ui| {
-                for new in others {
-                    if widgets::menu_item(ui, self.lang.tr(new.name_key()), None, true) {
-                        out.push(Action::NewNode(new));
+                // Une douzaine de genres : à 200 % ou en petite fenêtre, la liste défile au lieu de
+                // sortir de l'écran.
+                let room = ui.ctx().content_rect().height() - 90.0;
+                let list = egui::ScrollArea::vertical().max_height(room.max(120.0));
+                list.show(ui, |ui| {
+                    for new in others {
+                        if widgets::menu_item(ui, self.lang.tr(new.name_key()), None, true) {
+                            out.push(Action::NewNode(new));
+                        }
                     }
-                }
+                });
             });
         });
     }

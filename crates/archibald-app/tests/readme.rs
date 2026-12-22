@@ -432,8 +432,8 @@ fn subscriptions(
             s.output = t("Payé, ou refusé.", "Paid, or declined.").into();
         },
     );
-    for (target, y) in [(accounts, 0.0), (payments, 200.0)] {
-        node(b, SystemKind::Reference, "", (800.0, y), &|s| {
+    for (target, at) in [(accounts, (800.0, 0.0)), (payments, (1200.0, 200.0))] {
+        node(b, SystemKind::Reference, "", at, &|s| {
             s.target = Some(target);
         });
     }
@@ -444,7 +444,66 @@ fn subscriptions(
         accounts,
         t("Rattacher au compte", "Attach to the account"),
     );
-    b.link(charge, payments, t("Débiter la carte", "Charge the card"));
+
+    // Ce qui sort du service, à droite de ce qui le déclenche.
+    let debit = node(
+        b,
+        SystemKind::HttpCall,
+        t("Débiter la carte", "Charge the card"),
+        (800.0, 200.0),
+        &|s| {
+            s.http_method = HttpMethod::Post;
+            s.description = t("Demande le débit.", "Asks for the charge.").into();
+            s.route = "https://api.pay.example/charges".into();
+            s.input = t("Le montant et la carte.", "The amount and the card.").into();
+            s.output = t("Payé, ou refusé.", "Paid, or declined.").into();
+        },
+    );
+    let exit = |b: &mut Builder, kind, at, [name, text, destination, content]: [&str; 4]| {
+        node(b, kind, name, at, &|s| {
+            s.description = text.into();
+            s.destination = destination.into();
+            s.input = content.into();
+        })
+    };
+    let invoice = exit(
+        b,
+        SystemKind::File,
+        (800.0, 420.0),
+        [
+            t("Écrire la facture", "Write the invoice"),
+            t("Une par mois payé.", "One per paid month."),
+            t("factures/{mois}.pdf", "invoices/{month}.pdf"),
+            t("Le mois payé.", "The month paid."),
+        ],
+    );
+    let started = exit(
+        b,
+        SystemKind::Message,
+        (800.0, -180.0),
+        [
+            t("Annoncer l'essai", "Announce the trial"),
+            t("Pour les autres services.", "For the other services."),
+            t("abonnements.ouverts", "subscriptions.opened"),
+            t("L'abonnement.", "The subscription."),
+        ],
+    );
+    let warned = exit(
+        b,
+        SystemKind::Notification,
+        (800.0, 600.0),
+        [
+            t("Prévenir d'un refus", "Report a declined card"),
+            t("Avant de couper l'écoute.", "Before playback stops."),
+            t("e-mail à l'abonné", "email to the subscriber"),
+            t("Comment changer de carte.", "How to change cards."),
+        ],
+    );
+    b.link(open, started, "");
+    b.link(charge, debit, "");
+    b.link(charge, invoice, "");
+    b.link(charge, warned, "");
+    b.link(debit, payments, "");
 
     let data = |b: &mut Builder, kind, name: &str, text: &str, x: f32| {
         let mut class = Class::new(plans, name, Position::new(x, 400.0));

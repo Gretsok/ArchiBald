@@ -21,7 +21,10 @@ use archibald_core::{
 use archibald_i18n::Lang;
 use archibald_store::Location;
 use egui::accesskit::Role;
-use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
+use egui_kittest::{
+    Harness, SnapshotResults,
+    kittest::{NodeT, Queryable},
+};
 use std::collections::HashSet;
 
 pub struct Bench {
@@ -96,6 +99,8 @@ pub struct Shop {
     pub pay: SystemId,
     pub reindex: SystemId,
     pub endpoint: SystemId,
+    /// Appel HTTP, fichier, message, notification.
+    pub exits: [SystemId; 4],
     pub bank: SystemId,
     pub reference: SystemId,
     pub order: ClassId,
@@ -272,6 +277,45 @@ pub fn shop() -> Shop {
             s.route = "/commandes".into();
         },
     );
+    let call = system(
+        &mut w,
+        server,
+        "Débiter la carte",
+        SystemKind::HttpCall,
+        |s| {
+            s.http_method = HttpMethod::Post;
+            s.route = "https://api.paiement.exemple/debits".into();
+            s.output = "Payé, ou refusé".into();
+        },
+    );
+    let sent = TypeRef::External("Montant".into());
+    io(&mut w, call, IoDirection::Input, "montant", sent);
+    let receipt = TypeRef::External("Recu".into());
+    io(&mut w, call, IoDirection::Output, "reçu", receipt);
+    let file = system(
+        &mut w,
+        server,
+        "Écrire la facture",
+        SystemKind::File,
+        |s| {
+            s.destination = "factures/{mois}.pdf".into();
+            s.input = "La facture mise en page".into();
+        },
+    );
+    let message = system(
+        &mut w,
+        server,
+        "Annoncer le paiement",
+        SystemKind::Message,
+        |s| s.destination = "commandes.payees".into(),
+    );
+    let notification = system(
+        &mut w,
+        server,
+        "Confirmer la commande",
+        SystemKind::Notification,
+        |s| s.destination = "e-mail au client".into(),
+    );
     let bank = system(&mut w, root, "Banque", SystemKind::External, |_| {});
     let office = system(&mut w, root, "Back-office", SystemKind::Standard, |_| {});
     let reference = system(&mut w, office, "", SystemKind::Reference, |s| {
@@ -284,6 +328,7 @@ pub fn shop() -> Shop {
         pay,
         reindex,
         endpoint,
+        exits: [call, file, message, notification],
         bank,
         reference,
         order,
@@ -321,6 +366,7 @@ pub fn bench(
         .renderer(gpu::renderer())
         .with_context_setup(|ctx| {
             theme::install(ctx);
+            crate::widgets::install(ctx);
             motion::set_enabled(ctx, false);
             super::set_location(
                 ctx,
@@ -389,6 +435,143 @@ fn every_kind_has_its_own_fields() {
     assert!(
         h.query_by_label("Responsabilité").is_none(),
         "a reference has no description"
+    );
+}
+
+#[test]
+fn exit_points_name_what_leaves_and_where_it_goes() {
+    let shop = shop();
+    let [call, file, message, notification] = shop.exits;
+    let h = bench(shop.project.clone(), Subject::System(call), Lang::Fr, false);
+    assert!(h.query_by_label("Méthode HTTP").is_some());
+    assert_eq!(has_named(&h, Role::TextInput, "Adresse"), 1);
+    assert_eq!(has_named(&h, Role::TextInput, "Route"), 0);
+    for title in ["→ Ce qui est envoyé", "← Réponse"] {
+        assert_eq!(has_named(&h, Role::Heading, title), 1, "{title}");
+    }
+    assert_eq!(
+        has_named(&h, Role::MultilineTextInput, "Réponse en langage naturel"),
+        1
+    );
+
+    for (id, label) in [
+        (file, "Chemin ou nom"),
+        (message, "Canal"),
+        (notification, "Moyen et destinataire"),
+    ] {
+        let h = bench(shop.project.clone(), Subject::System(id), Lang::Fr, false);
+        assert_eq!(has_named(&h, Role::TextInput, label), 1, "{label}");
+        assert_eq!(has_named(&h, Role::Heading, "→ Contenu"), 1, "{label}");
+        assert!(h.query_by_label("Méthode HTTP").is_none(), "{label}");
+        let headings = h.query_all_by(|n| {
+            n.role() == Role::Heading && n.label().is_some_and(|l| l.starts_with('←'))
+        });
+        assert_eq!(headings.count(), 0, "{label}: nothing comes back");
+    }
+}
+
+#[test]
+fn a_destination_is_typed_and_written() {
+    let mut shop = shop();
+    let mut w = Workspace::new(shop.project.clone());
+    let file = system(&mut w, shop.server, "Exporter", SystemKind::File, |_| {});
+    shop.project = w.project().clone();
+    let mut h = bench(shop.project, Subject::System(file), Lang::Fr, false);
+    h.get_by_role_and_label(Role::TextInput, "Chemin ou nom")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Chemin ou nom")
+        .type_text("exports/{jour}.csv");
+    // Sans valider : ouvrir le choix du genre suffit, la saisie n'est ni perdue ni gardée à part.
+    h.get_by_label("Genre").click();
+    h.run();
+    h.get_by_role_and_label(Role::RadioButton, "Message")
+        .click();
+    h.run();
+    let system = h.state().project().system(file).unwrap().clone();
+    assert_eq!(system.kind, SystemKind::Message, "nothing to lose");
+    assert_eq!(system.destination, "exports/{jour}.csv");
+    assert!(!h.state().drafts.is_dirty());
+    assert!(h.state().errors.is_empty(), "{:?}", h.state().errors);
+    assert_eq!(has_named(&h, Role::TextInput, "Canal"), 1);
+}
+
+#[test]
+fn leaving_an_http_call_announces_the_answer_and_the_address() {
+    let shop = shop();
+    let [call, ..] = shop.exits;
+    let mut h = bench(shop.project, Subject::System(call), Lang::Fr, false);
+    h.get_by_label("Genre").click();
+    h.run();
+    h.get_by_role_and_label(Role::RadioButton, "Fichier")
+        .click();
+    h.run();
+    let kind = |h: &Harness<'_, Bench>| h.state().project().system(call).unwrap().kind;
+    assert_eq!(kind(&h), SystemKind::HttpCall, "asks first");
+    assert!(
+        h.query_by_label_contains("la réponse, la méthode et l'adresse")
+            .is_some()
+    );
+    h.get_by_label("Changer le genre").click();
+    h.run();
+    assert_eq!(kind(&h), SystemKind::File);
+    let project = h.state().project();
+    assert!(project.io_values(call, IoDirection::Output).is_empty());
+    assert_eq!(project.io_values(call, IoDirection::Input).len(), 1);
+}
+
+#[test]
+fn every_kind_is_offered_by_family_and_reached_with_the_keyboard() {
+    let mut shop = shop();
+    let mut w = Workspace::new(shop.project.clone());
+    let draft = system(
+        &mut w,
+        shop.server,
+        "Prévenir",
+        SystemKind::Standard,
+        |_| {},
+    );
+    shop.project = w.project().clone();
+    let mut h = bench(shop.project, Subject::System(draft), Lang::Fr, false);
+    h.get_by_label("Genre").focus();
+    h.run();
+    h.key_press(egui::Key::Space);
+    h.run();
+    let offered: Vec<_> = h
+        .query_all_by(|n| n.role() == Role::RadioButton)
+        .filter_map(|n| n.accesskit_node().label())
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            "Système",
+            "Application",
+            "Système externe",
+            "Action",
+            "Renvoi",
+            "Tâche",
+            "Endpoint HTTP",
+            "Appel HTTP",
+            "Fichier",
+            "Message",
+            "Notification",
+        ]
+    );
+    for family in ["Points d'entrée", "Points de sortie"] {
+        assert!(h.query_by_label(family).is_some(), "{family}");
+    }
+    h.get_by_role_and_label(Role::RadioButton, "Endpoint HTTP")
+        .focus();
+    h.run();
+    for _ in 0..4 {
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+    }
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(
+        h.state().project().system(draft).unwrap().kind,
+        SystemKind::Notification
     );
 }
 
@@ -491,6 +674,8 @@ fn a_system_becomes_a_reference_once_its_target_is_chosen() {
         h.state().project().system(draft).unwrap().kind,
         SystemKind::Standard
     );
+    h.get_by_label("Filtrer les systèmes").click();
+    h.run();
     h.get_by_label("Filtrer les systèmes").type_text("Payer");
     h.run();
     h.get_by_label_contains("Payer la commande").click();
@@ -617,6 +802,10 @@ fn snapshots_of_every_kind() {
         ("action", Subject::System(shop.pay)),
         ("task", Subject::System(shop.reindex)),
         ("endpoint", Subject::System(shop.endpoint)),
+        ("http_call", Subject::System(shop.exits[0])),
+        ("file", Subject::System(shop.exits[1])),
+        ("message", Subject::System(shop.exits[2])),
+        ("notification", Subject::System(shop.exits[3])),
         ("reference", Subject::System(shop.reference)),
         ("class", Subject::Class(shop.order)),
         ("struct", Subject::Class(shop.line)),
@@ -633,6 +822,36 @@ fn snapshots_of_every_kind() {
                 .max_failed_pixels(16);
             shots.add(h.try_snapshot_options(format!("inspector_{name}_fr_{theme}"), &options));
         }
+    }
+}
+
+#[test]
+fn snapshots_of_the_choice_of_a_kind() {
+    let shop = shop();
+    let mut shots = SnapshotResults::new();
+    for (dark, theme) in [(false, "light"), (true, "dark")] {
+        let mut h = bench(
+            shop.project.clone(),
+            Subject::System(shop.exits[0]),
+            Lang::Fr,
+            dark,
+        );
+        h.get_by_label("Genre").click();
+        h.run();
+        h.remove_cursor();
+        h.run();
+        let options = egui_kittest::SnapshotOptions::new()
+            .threshold(1.5)
+            .max_failed_pixels(16);
+        shots.add(h.try_snapshot_options(format!("inspector_kinds_fr_{theme}"), &options));
+        // Le clic n'atteint la dernière ligne que si la liste la montre sans défiler. Puis ce que
+        // le changement efface, dit avec les mots du genre quitté.
+        h.get_by_role_and_label(Role::RadioButton, "Notification")
+            .click();
+        h.run();
+        h.remove_cursor();
+        h.run();
+        shots.add(h.try_snapshot_options(format!("inspector_losses_fr_{theme}"), &options));
     }
 }
 

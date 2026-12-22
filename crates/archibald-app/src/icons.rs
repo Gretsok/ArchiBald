@@ -36,6 +36,14 @@ pub enum Icon {
     Task,
     /// « Entrer » : un endpoint HTTP.
     Endpoint,
+    /// « Sortir » : un appel HTTP, le pendant de l'endpoint.
+    HttpCall,
+    /// Feuille au coin plié : un fichier écrit.
+    File,
+    /// Enveloppe : un message publié.
+    Message,
+    /// Cloche : quelqu'un est prévenu.
+    Notification,
     /// Flèche courbe d'un renvoi.
     Reference,
 }
@@ -216,6 +224,53 @@ impl Icon {
                 &[(7.0, 5.0), (10.0, 8.0), (7.0, 11.0)],
                 &[(11.0, 3.0), (13.5, 3.0), (13.5, 13.0), (11.0, 13.0)],
             ],
+            Self::HttpCall => &[
+                &[(5.0, 3.0), (2.5, 3.0), (2.5, 13.0), (5.0, 13.0)],
+                &[(6.0, 8.0), (14.0, 8.0)],
+                &[(11.0, 5.0), (14.0, 8.0), (11.0, 11.0)],
+            ],
+            Self::File => &[
+                &[
+                    (4.0, 2.0),
+                    (9.5, 2.0),
+                    (12.5, 5.0),
+                    (12.5, 14.0),
+                    (4.0, 14.0),
+                    (4.0, 2.0),
+                ],
+                &[(9.5, 2.0), (9.5, 5.0), (12.5, 5.0)],
+                &[(6.5, 8.5), (10.0, 8.5)],
+                &[(6.5, 11.0), (10.0, 11.0)],
+            ],
+            Self::Message => &[
+                &[
+                    (2.5, 4.0),
+                    (13.5, 4.0),
+                    (13.5, 12.0),
+                    (2.5, 12.0),
+                    (2.5, 4.0),
+                ],
+                &[(2.5, 4.5), (8.0, 9.0), (13.5, 4.5)],
+            ],
+            // Le haut de la cloche est un demi-cercle de rayon 4, échantillonné.
+            Self::Notification => &[
+                &[
+                    (4.0, 11.0),
+                    (4.0, 7.5),
+                    (4.54, 5.5),
+                    (6.0, 4.04),
+                    (8.0, 3.5),
+                    (10.0, 4.04),
+                    (11.46, 5.5),
+                    (12.0, 7.5),
+                    (12.0, 11.0),
+                    (13.2, 12.0),
+                    (2.8, 12.0),
+                    (4.0, 11.0),
+                ],
+                &[(6.8, 14.0), (9.2, 14.0)],
+                &[(8.0, 2.2), (8.0, 3.4)],
+            ],
             // Courbe quadratique (3,13) → (11,6), contrôle (3,6), échantillonnée.
             Self::Reference => &[
                 &[
@@ -239,11 +294,11 @@ impl Icon {
             SystemKind::External => Self::External,
             SystemKind::Action => Self::Action,
             SystemKind::Task => Self::Task,
-            SystemKind::HttpEndpoint
-            | SystemKind::HttpCall
-            | SystemKind::File
-            | SystemKind::Message
-            | SystemKind::Notification => Self::Endpoint,
+            SystemKind::HttpEndpoint => Self::Endpoint,
+            SystemKind::HttpCall => Self::HttpCall,
+            SystemKind::File => Self::File,
+            SystemKind::Message => Self::Message,
+            SystemKind::Notification => Self::Notification,
             SystemKind::Reference => Self::Reference,
         }
     }
@@ -396,6 +451,14 @@ fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_kind_has_its_own_icon() {
+        let icons: Vec<Icon> = crate::kinds::ALL.map(Icon::of_kind).into();
+        for (index, icon) in icons.iter().enumerate() {
+            assert!(!icons[..index].contains(icon), "{icon:?} is used twice");
+        }
+    }
 
     #[test]
     fn the_window_icon_is_a_rounded_square() {

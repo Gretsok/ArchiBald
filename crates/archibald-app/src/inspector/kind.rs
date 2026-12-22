@@ -5,7 +5,7 @@ use super::View;
 use crate::{
     action::Action,
     icons::Icon,
-    rank,
+    kinds, rank,
     widgets::{self, Look},
 };
 use archibald_core::{
@@ -14,15 +14,32 @@ use archibald_core::{
 use archibald_export::path_label;
 use egui::{Id, Ui};
 
-/// Tous les genres de système, dans l'ordre où on les propose.
-pub(super) const SYSTEM_KINDS: [SystemKind; 7] = [
-    SystemKind::Standard,
-    SystemKind::Application,
-    SystemKind::External,
-    SystemKind::Action,
-    SystemKind::Task,
-    SystemKind::HttpEndpoint,
-    SystemKind::Reference,
+/// Tous les genres de système, dans l'ordre où on les propose : par famille, sous son titre
+/// quand elle en a un. Onze genres à la suite ne se parcourraient plus d'un coup d'œil.
+const FAMILIES: [(Option<&str>, &[SystemKind]); 3] = [
+    (
+        None,
+        &[
+            SystemKind::Standard,
+            SystemKind::Application,
+            SystemKind::External,
+            SystemKind::Action,
+            SystemKind::Reference,
+        ],
+    ),
+    (
+        Some("inspecting.family_entries"),
+        &[SystemKind::Task, SystemKind::HttpEndpoint],
+    ),
+    (
+        Some("inspecting.family_exits"),
+        &[
+            SystemKind::HttpCall,
+            SystemKind::File,
+            SystemKind::Message,
+            SystemKind::Notification,
+        ],
+    ),
 ];
 
 const CLASS_KINDS: [ClassKind; 3] = [ClassKind::Class, ClassKind::Struct, ClassKind::Enumeration];
@@ -38,10 +55,10 @@ pub(super) fn system_kind_key(kind: SystemKind) -> &'static str {
         SystemKind::Action => "inspecting.kind_action",
         SystemKind::Task => "inspecting.kind_task",
         SystemKind::HttpEndpoint => "inspecting.kind_http_endpoint",
-        SystemKind::HttpCall => "nodes.http_call",
-        SystemKind::File => "nodes.file",
-        SystemKind::Message => "nodes.message",
-        SystemKind::Notification => "nodes.notification",
+        SystemKind::HttpCall
+        | SystemKind::File
+        | SystemKind::Message
+        | SystemKind::Notification => kinds::label_key(kind),
         SystemKind::Reference => "inspecting.kind_reference",
     }
 }
@@ -84,7 +101,7 @@ pub(super) fn allowed_kinds(
         }
     };
     let mut allowed = Vec::new();
-    for kind in SYSTEM_KINDS {
+    for kind in FAMILIES.iter().flat_map(|(_, kinds)| kinds.iter().copied()) {
         let fits_parent = parent.is_none_or(|p| p.accepts_child(kind));
         let holds_content = children.iter().all(|c| kind.accepts_child(*c))
             && (!has_classes || kind.accepts_classes());
@@ -104,8 +121,12 @@ pub(super) fn allowed_kinds(
 pub(super) enum Loss {
     /// Entrée et sortie : texte libre et valeurs typées.
     Io,
+    /// La sortie seule : le nouveau genre garde l'entrée.
+    Output,
     Schedule,
     Route,
+    /// Chemin, canal ou destinataire d'un point de sortie.
+    Destination,
     Target,
     Dependencies(usize),
     /// Valeurs de métadonnées du système et champs qu'il définit.
@@ -117,18 +138,27 @@ pub(super) fn losses(project: &Project, system: &System, new: SystemKind) -> Vec
     if new == system.kind {
         return out;
     }
-    let values = |d| project.io_values(system.id, d).len();
-    let typed = values(IoDirection::Input) + values(IoDirection::Output);
-    if !new.has_io() && (typed > 0 || !system.input.is_empty() || !system.output.is_empty()) {
+    let lost = |direction, text: &str| {
+        let filled = !text.is_empty() || !project.io_values(system.id, direction).is_empty();
+        filled && !new.accepts_io(direction)
+    };
+    let input = lost(IoDirection::Input, &system.input);
+    let output = lost(IoDirection::Output, &system.output);
+    if input || (output && !new.has_io()) {
         out.push(Loss::Io);
+    } else if output {
+        out.push(Loss::Output);
     }
     if new != SystemKind::Task && !(system.schedule.is_empty() && system.recurrence.is_empty()) {
         out.push(Loss::Schedule);
     }
-    if new != SystemKind::HttpEndpoint
+    if !new.has_route()
         && (!system.route.is_empty() || system.http_method != HttpMethod::Unspecified)
     {
         out.push(Loss::Route);
+    }
+    if !new.has_destination() && !system.destination.is_empty() {
+        out.push(Loss::Destination);
     }
     if system.target.is_some() && new != SystemKind::Reference {
         out.push(Loss::Target);
@@ -214,12 +244,21 @@ impl View<'_> {
         let combo = widgets::combo(("system_kind", system.id))
             .selected_text(self.tr(system_kind_key(shown)))
             .width(ui.available_width())
-            // Tous les genres d'un coup d'œil, sans défilement.
-            .height(f32::INFINITY)
+            // Tous les genres d'un coup d'œil ; la liste ne défile que si la fenêtre est trop
+            // basse pour elle.
+            .height((ui.ctx().content_rect().height() - 48.0).max(120.0))
             .show_ui(ui, |ui| {
-                for kind in &allowed {
-                    if widgets::menu_choice(ui, self.tr(system_kind_key(*kind)), shown == *kind) {
-                        chosen = Some(*kind);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (title, kinds) in FAMILIES {
+                    let offered = || kinds.iter().filter(|k| allowed.contains(k));
+                    if let (Some(title), Some(_)) = (title, offered().next()) {
+                        widgets::menu_heading(ui, self.tr(title));
+                    }
+                    for kind in offered() {
+                        let name = self.tr(system_kind_key(*kind));
+                        if widgets::menu_choice(ui, name, shown == *kind) {
+                            chosen = Some(*kind);
+                        }
                     }
                 }
             });
@@ -245,7 +284,7 @@ impl View<'_> {
             let lost = losses(self.project, system, kind);
             if !lost.is_empty() {
                 ui.add_space(6.0);
-                widgets::caution(ui, &self.loss_text(&lost));
+                widgets::caution(ui, &self.loss_text(system.kind, &lost));
             }
             if kind != SystemKind::Reference {
                 ui.add_space(6.0);
@@ -273,13 +312,38 @@ impl View<'_> {
         ui.data_mut(|d| d.insert_temp(state_id, pending));
     }
 
-    fn loss_text(&self, lost: &[Loss]) -> String {
+    /// Ce qui se perd, avec les mots que l'inspecteur emploie pour le genre quitté.
+    fn loss_text(&self, from: SystemKind, lost: &[Loss]) -> String {
         let parts: Vec<String> = lost
             .iter()
             .map(|loss| match loss {
-                Loss::Io => self.tr("inspecting.loses_io").to_owned(),
+                Loss::Io => self
+                    .tr(match from {
+                        SystemKind::HttpCall => "inspecting.loses_exchange",
+                        kind if kind.has_destination() => "inspecting.loses_content",
+                        _ => "inspecting.loses_io",
+                    })
+                    .to_owned(),
+                Loss::Output => self
+                    .tr(match from {
+                        SystemKind::HttpCall => "inspecting.loses_answer",
+                        _ => "inspecting.loses_output",
+                    })
+                    .to_owned(),
                 Loss::Schedule => self.tr("inspecting.loses_schedule").to_owned(),
-                Loss::Route => self.tr("inspecting.loses_route").to_owned(),
+                Loss::Route => self
+                    .tr(match from {
+                        SystemKind::HttpCall => "inspecting.loses_address",
+                        _ => "inspecting.loses_route",
+                    })
+                    .to_owned(),
+                Loss::Destination => self
+                    .tr(match from {
+                        SystemKind::File => "inspecting.loses_path",
+                        SystemKind::Message => "inspecting.loses_channel",
+                        _ => "inspecting.loses_recipient",
+                    })
+                    .to_owned(),
                 Loss::Target => self.tr("inspecting.loses_target").to_owned(),
                 Loss::Dependencies(n) => self
                     .lang
@@ -549,6 +613,36 @@ mod tests {
             [Loss::Io, Loss::Schedule]
         );
         assert!(losses(f.project(), &system, SystemKind::Task).is_empty());
+
+        // D'une action à un fichier, le contenu reste et seule la sortie se perd ; d'un fichier à
+        // une notification, rien.
+        let mut action = f.get(task);
+        action.kind = SystemKind::Action;
+        action.output = "Le catalogue à jour".into();
+        f.workspace.execute(Command::Update(action.into())).unwrap();
+        let action = f.get(task);
+        assert_eq!(
+            losses(f.project(), &action, SystemKind::File),
+            [Loss::Output]
+        );
+        assert!(losses(f.project(), &action, SystemKind::HttpCall).is_empty());
+        let mut file = action;
+        file.kind = SystemKind::File;
+        file.destination = "catalogue.csv".into();
+        f.workspace.execute(Command::Update(file.into())).unwrap();
+        let file = f.get(task);
+        assert!(losses(f.project(), &file, SystemKind::Notification).is_empty());
+        assert_eq!(
+            losses(f.project(), &file, SystemKind::HttpCall),
+            [Loss::Destination]
+        );
+        assert_eq!(
+            losses(f.project(), &file, SystemKind::Standard),
+            [Loss::Io, Loss::Destination]
+        );
+        let mut back = file;
+        back.kind = SystemKind::Task;
+        f.workspace.execute(Command::Update(back.into())).unwrap();
 
         let other = f.system(root, "Autre", SystemKind::Standard);
         f.workspace

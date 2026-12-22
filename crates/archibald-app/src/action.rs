@@ -41,8 +41,8 @@ pub enum Action {
     GoToTarget(SystemId),
     /// Montre les renvois qui visent ce système.
     ShowReferences(SystemId),
-    /// La fenêtre des points d'entrée.
-    ShowEntryPoints,
+    /// La fenêtre « Entrées et sorties ».
+    ShowBoundary,
     /// Relit tout de suite le projet depuis la base.
     Refresh,
     /// Montre l'élément dans son graphe et le sélectionne.

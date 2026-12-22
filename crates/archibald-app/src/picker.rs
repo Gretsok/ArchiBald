@@ -173,16 +173,7 @@ fn is_system(kind: &str) -> bool {
 }
 
 fn system_icon(kind: &str) -> Icon {
-    use archibald_core::SystemKind;
-    let all = [
-        SystemKind::Application,
-        SystemKind::External,
-        SystemKind::Action,
-        SystemKind::Task,
-        SystemKind::HttpEndpoint,
-        SystemKind::Reference,
-    ];
-    let found = all
+    let found = crate::kinds::ALL
         .into_iter()
         .find(|k| crate::kinds::label_key(*k) == kind);
     found.map_or(Icon::System, Icon::of_kind)
@@ -268,4 +259,18 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &Entry, highlighted: bool) -> egui:
     let at = inner.left_bottom() - vec2(0.0, place.size().y);
     ui.painter().galley(at, place, palette.ink_soft);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_of_system_shows_its_own_icon() {
+        for kind in crate::kinds::ALL {
+            let key = crate::kinds::label_key(kind);
+            assert_eq!(system_icon(key), Icon::of_kind(kind), "{kind:?}");
+        }
+        assert_eq!(system_icon("common.system"), Icon::System);
+    }
 }
