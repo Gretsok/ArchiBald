@@ -88,6 +88,8 @@ const DATA_TABLES: &[&str] = &[
     "parameters",
     "return_values",
     "type_references",
+    "io_values",
+    "context_links",
     "transactions",
     "transaction_snapshots",
     "commits",

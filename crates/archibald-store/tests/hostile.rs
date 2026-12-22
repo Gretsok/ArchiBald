@@ -115,7 +115,8 @@ fn unsound_contents_are_refused() {
         ("type inconnu", |_| {
             let (id, ghost) = (AttributeId::new(), ClassId::new());
             format!(
-                "INSERT INTO attributes SELECT '{id}', id, 'x', '', NULL, 'copy', 0 FROM classes;
+                "INSERT INTO attributes (id, class_id, name, description, type_external, passing, sort_order)
+                 SELECT '{id}', id, 'x', '', NULL, 'copy', 0 FROM classes;
                  INSERT INTO type_references (attribute_id, target_class_id)
                  VALUES ('{id}', '{ghost}');"
             )
@@ -152,7 +153,8 @@ fn unsound_contents_are_refused() {
             for _ in 0..5_000 {
                 let id = SystemId::new();
                 sql += &format!(
-                    "INSERT INTO systems VALUES ('{id}', '{parent}', 0, 's', '', 0, 0, 0);"
+                    "INSERT INTO systems (id, parent_id, is_root, name, description, \
+                     strict_dependencies, pos_x, pos_y) VALUES ('{id}', '{parent}', 0, 's', '', 0, 0, 0);"
                 );
                 parent = id;
             }
@@ -378,4 +380,78 @@ fn read_only_never_writes() {
     assert_eq!(before.len(), bytes.len());
     drop(Store::open_read_only(&t.location).unwrap());
     assert!(std::fs::read(&t.path).unwrap() == before);
+}
+
+/// Champs du format 5 : un genre inconnu, un type trop profond ou illisible, une cible absente
+/// donnent `Corrupt`, jamais une panique ni un débordement de pile.
+#[test]
+fn hostile_kinds_and_types_are_corrupt() {
+    fn nested(depth: usize) -> String {
+        "{\"List\":".repeat(depth - 1) + "\"Unspecified\"" + &"}".repeat(depth - 1)
+    }
+    let attribute = |shape: &str| {
+        format!(
+            "INSERT INTO attributes (id, class_id, name, description, type_external, passing, \
+             sort_order, comment, type_shape) \
+             SELECT '{}', id, 'x', '', NULL, 'copy', 0, '', '{shape}' FROM classes;",
+            AttributeId::new()
+        )
+    };
+    let traps: Vec<(&str, String)> = vec![
+        (
+            "genre de système inconnu",
+            "UPDATE systems SET kind = 'sorcier';".into(),
+        ),
+        (
+            "genre de classe inconnu",
+            "UPDATE classes SET kind = 'trait';".into(),
+        ),
+        (
+            "méthode HTTP inconnue",
+            "UPDATE systems SET http_method = 'BREW';".into(),
+        ),
+        ("type trop profond", attribute(&nested(MAX_TYPE_DEPTH + 1))),
+        ("type démesuré", attribute(&nested(5_000))),
+        ("type illisible", attribute("pas du JSON")),
+        ("type d'un autre genre", attribute("{\"Tuple\":[]}")),
+    ];
+    let t = trap();
+    let a = t.a;
+    let mut traps = traps;
+    traps.push((
+        "cible absente",
+        format!(
+            "UPDATE systems SET kind = 'reference', target_id = '{}' WHERE id = '{a}';",
+            SystemId::new()
+        ),
+    ));
+    traps.push((
+        "cible qui est elle-même une référence",
+        format!("UPDATE systems SET kind = 'reference', target_id = '{a}' WHERE id = '{a}';"),
+    ));
+    traps.push((
+        "lien d'un genre inconnu",
+        format!(
+            "INSERT INTO context_links (id, system_id, class_id, kind, target, label, sort_order) \
+             VALUES ('{}', '{a}', NULL, 'ftp', 'x', '', 0);",
+            ContextLinkId::new()
+        ),
+    ));
+    traps.push((
+        "sens d'entrée inconnu",
+        format!(
+            "INSERT INTO io_values (id, owner_id, direction, name, description, comment, \
+             type_external, type_shape, passing, sort_order) \
+             VALUES ('{}', '{a}', 'travers', 'v', '', '', NULL, NULL, 'copy', 0);",
+            IoValueId::new()
+        ),
+    ));
+    drop(t);
+    for (what, sql) in traps {
+        let t = trap();
+        // Les identifiants de A changent d'un piège à l'autre : on les remplace.
+        let sql = sql.replace(&a.to_string(), &t.a.to_string());
+        t.sql(&sql);
+        t.is_corrupt(what);
+    }
 }
