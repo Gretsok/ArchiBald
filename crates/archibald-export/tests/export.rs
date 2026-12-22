@@ -581,3 +581,25 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
         "[info] Boutique / Catalogue / Produit / prix: empty name"
     );
 }
+
+#[test]
+fn system_label_names_the_kind_and_follows_references() {
+    let root = system(1, None, "P", 0.0, 0.0, "");
+    let mut app = system(2, Some(root.id), "Serveur", 0.0, 0.0, "");
+    app.kind = SystemKind::Application;
+    let plain = system(3, Some(root.id), "Compta", 0.0, 0.0, "");
+    let mut reference = system(4, Some(app.id), "", 0.0, 0.0, "");
+    reference.kind = SystemKind::Reference;
+    reference.target = Some(plain.id);
+    let p = Project::from_entities([
+        root.into(),
+        app.clone().into(),
+        plain.clone().into(),
+        reference.clone().into(),
+    ])
+    .expect("root");
+    use archibald_export::system_label;
+    assert_eq!(system_label(&p, app.id, Lang::Fr), "Serveur (application)");
+    assert_eq!(system_label(&p, plain.id, Lang::Fr), "Compta");
+    assert_eq!(system_label(&p, reference.id, Lang::En), "→ P / Compta");
+}

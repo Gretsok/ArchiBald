@@ -18,7 +18,7 @@ pub use changes::{ChangeAction, ChangeLine, FieldChange, describe_changes, summa
 pub use conflict::{ConflictText, describe_conflict};
 pub use describe::describe;
 pub use names::one_line;
-pub use view::{display_name, ordered_children, path_label};
+pub use view::{display_name, ordered_children, path_label, system_label};
 
 /// Version du format JSON ; à incrémenter à tout changement incompatible.
 pub const JSON_FORMAT_VERSION: u32 = json::FORMAT_VERSION;

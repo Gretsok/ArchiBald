@@ -213,13 +213,8 @@ impl Renderer<'_> {
 
     /// `` `chemin` `` suivi du genre en minuscules, `` `chemin` (application) ``.
     fn tagged(&self, code: String, kind: SystemKind) -> String {
-        let tag = match kind {
-            SystemKind::Application => "export.tag_application",
-            SystemKind::External => "export.tag_external",
-            SystemKind::Action => "export.tag_action",
-            SystemKind::Task => "export.tag_task",
-            SystemKind::HttpEndpoint => "export.tag_http_endpoint",
-            SystemKind::Standard | SystemKind::Reference => return code,
+        let Some(tag) = system_kind_tag(kind) else {
+            return code;
         };
         self.kind_guide(kind);
         format!("{code} ({})", self.t(tag))

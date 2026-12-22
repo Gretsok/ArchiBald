@@ -76,6 +76,34 @@ pub fn path_label(project: &Project, id: SystemId, lang: Lang) -> String {
     names.join(" / ")
 }
 
+/// Nom d'un système suivi de son genre, `Serveur (application)` ; une référence se lit `→ chemin
+/// de la cible`. Pour les listes et les arbres, où chaque nœud n'a qu'une ligne.
+pub fn system_label(project: &Project, id: SystemId, lang: Lang) -> String {
+    let Some(s) = project.system(id) else {
+        return display_name(lang, "");
+    };
+    if let Some(target) = reference_target(s).filter(|t| project.system(*t).is_some()) {
+        return format!("→ {}", path_label(project, target, lang));
+    }
+    let name = display_name(lang, &s.name);
+    match system_kind_tag(s.kind) {
+        Some(tag) => format!("{name} ({})", lang.tr(tag)),
+        None => name,
+    }
+}
+
+/// Genre en minuscules, à la suite d'un nom ; `None` pour le système classique et la référence.
+pub(crate) fn system_kind_tag(kind: SystemKind) -> Option<&'static str> {
+    Some(match kind {
+        SystemKind::Standard | SystemKind::Reference => return None,
+        SystemKind::Application => "export.tag_application",
+        SystemKind::External => "export.tag_external",
+        SystemKind::Action => "export.tag_action",
+        SystemKind::Task => "export.tag_task",
+        SystemKind::HttpEndpoint => "export.tag_http_endpoint",
+    })
+}
+
 /// Cible d'une référence ; `None` pour tout autre système.
 pub(crate) fn reference_target(s: &System) -> Option<SystemId> {
     (s.kind == SystemKind::Reference)
