@@ -8,13 +8,14 @@ pub fn fold(text: &str) -> String {
         if c.is_ascii() {
             out.push(c.to_ascii_lowercase());
         } else {
-            c.to_lowercase().for_each(|c| push_plain(&mut out, c));
+            c.to_lowercase()
+                .for_each(|c| push_without_accent(&mut out, c));
         }
     }
     out
 }
 
-fn push_plain(out: &mut String, c: char) {
+fn push_without_accent(out: &mut String, c: char) {
     out.push(match c {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
         'ç' => 'c',

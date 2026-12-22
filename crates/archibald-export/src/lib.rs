@@ -7,6 +7,7 @@ mod changes;
 mod conflict;
 mod describe;
 mod json;
+mod labels;
 mod markdown;
 mod names;
 mod view;

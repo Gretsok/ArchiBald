@@ -92,7 +92,9 @@ impl Project {
             return None;
         }
         let mut project = Self::with_root(root);
-        entities.into_iter().for_each(|e| project.put(e));
+        entities
+            .into_iter()
+            .for_each(|e| project.insert_or_replace(e));
         project.is_valid().then_some(project)
     }
 
@@ -130,29 +132,30 @@ impl Project {
         let system = |id| self.systems.contains_key(&id);
         let class = |id| self.classes.contains_key(&id);
         let method = |id| self.methods.contains_key(&id);
-        let typed = |spec: &TypeSpec| spec.classes().into_iter().all(class);
         // Une cible ne mène nulle part plus loin : `resolve` ne fait qu'un pas.
-        let target = |id| {
-            self.system(id)
-                .is_some_and(|s| s.kind != SystemKind::Reference)
-        };
+        let target = |id| system(id) && !self.is_reference(id);
         (self.systems.values()).all(|s| s.target.is_none_or(target))
             && self.metadata_fields.values().all(|f| system(f.owner))
             && (self.dependencies.values()).all(|d| system(d.from) && system(d.to))
             && self.classes.values().all(|c| system(c.system))
-            && (self.attributes.values()).all(|a| class(a.class) && typed(&a.spec))
+            && self.attributes.values().all(|a| class(a.class))
             && self.methods.values().all(|m| class(m.class))
-            && (self.parameters.values()).all(|p| method(p.method) && typed(&p.spec))
-            && (self.return_values.values()).all(|r| method(r.method) && typed(&r.spec))
-            && (self.io_values.values()).all(|v| system(v.owner) && typed(&v.spec))
+            && self.parameters.values().all(|p| method(p.method))
+            && self.return_values.values().all(|r| method(r.method))
+            && self.io_values.values().all(|v| system(v.owner))
+            && (self.type_specs()).all(|spec| spec.classes().into_iter().all(class))
     }
 
     fn types_are_bounded(&self) -> bool {
-        let bounded = |spec: &TypeSpec| spec.ty.depth() <= MAX_TYPE_DEPTH;
-        self.attributes.values().all(|a| bounded(&a.spec))
-            && self.parameters.values().all(|p| bounded(&p.spec))
-            && self.return_values.values().all(|r| bounded(&r.spec))
-            && self.io_values.values().all(|v| bounded(&v.spec))
+        (self.type_specs()).all(|spec| spec.ty.depth() <= MAX_TYPE_DEPTH)
+    }
+
+    fn type_specs(&self) -> impl Iterator<Item = &TypeSpec> {
+        let attributes = self.attributes.values().map(|a| &a.spec);
+        let parameters = self.parameters.values().map(|p| &p.spec);
+        let returns = self.return_values.values().map(|r| &r.spec);
+        let io_values = self.io_values.values().map(|v| &v.spec);
+        attributes.chain(parameters).chain(returns).chain(io_values)
     }
 
     /// Suppose la hiérarchie valide.
@@ -205,13 +208,13 @@ impl Project {
 
     pub(crate) fn apply_change(&mut self, change: &Change) {
         match (&change.before, &change.after) {
-            (_, Some(entity)) => self.put(entity.clone()),
+            (_, Some(entity)) => self.insert_or_replace(entity.clone()),
             (Some(entity), None) => drop(self.remove(entity.id())),
             (None, None) => {}
         }
     }
 
-    fn put(&mut self, entity: Entity) {
+    fn insert_or_replace(&mut self, entity: Entity) {
         // Retirer d'abord : l'index oublie les liens de l'ancienne version.
         self.remove(entity.id());
         self.index.add(&entity);
@@ -466,7 +469,7 @@ impl Project {
         self.fields_of(system, MetadataScope::Own)
     }
 
-    fn is_reference(&self, system: SystemId) -> bool {
+    pub fn is_reference(&self, system: SystemId) -> bool {
         self.system(system)
             .is_some_and(|s| s.kind == SystemKind::Reference)
     }
@@ -582,6 +585,14 @@ impl Project {
     }
 
     // --- Parcours internes, pour les commandes ---
+
+    /// Système dont le graphe montre ce nœud ; `None` pour la racine ou un nœud absent.
+    pub(crate) fn graph_of_node(&self, node: NodeId) -> Option<SystemId> {
+        match node {
+            NodeId::System(id) => self.system(id)?.parent,
+            NodeId::Class(id) => Some(self.class(id)?.system),
+        }
+    }
 
     pub(crate) fn system_count(&self) -> usize {
         self.systems.len()
