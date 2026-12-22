@@ -1,14 +1,27 @@
 //! Panneau de droite : tout ce qu'on peut lire et modifier de la sélection.
 
+#[cfg(test)]
+mod bench;
 mod class;
+mod context_links;
 mod dependency;
 mod fields;
+mod io;
+mod kind;
 mod links;
 mod members;
 mod metadata;
 mod multi;
 mod removed;
 mod system;
+
+// À brancher par l'écran d'édition à l'ouverture d'un projet : sans cela, l'inspecteur ne
+// propose pas de chemin local.
+#[cfg_attr(
+    not(test),
+    expect(unused_imports, reason = "branché par l'écran d'édition")
+)]
+pub use context_links::set_location;
 
 use crate::{
     action::{Action, PickerPurpose},
@@ -200,6 +213,41 @@ impl<'a> View<'a> {
         .show(ui, &mut self.fields);
     }
 
+    /// Commentaire d'un nœud : notes libres pour l'IA, plus longues que la description.
+    fn comment_field(&mut self, ui: &mut Ui, target: EntityId, text: &str, owner: &str) {
+        widgets::section(ui, self.tr("inspecting.comment"));
+        widgets::hint(ui, self.tr("inspecting.comment_help"));
+        ui.add_space(4.0);
+        let name = self
+            .lang
+            .tr_with("inspecting.comment_of", &[("name", owner)]);
+        Field::new(
+            FieldKey::new(target, Slot::Comment),
+            text,
+            Label::Named(&name),
+        )
+        .hint(self.tr("inspecting.comment_hint"))
+        .multiline()
+        .show(ui, &mut self.fields);
+    }
+
+    /// Commentaire d'un membre déplié : son nom accessible dit de quel membre il parle.
+    fn member_comment(&mut self, ui: &mut Ui, target: EntityId, text: &str, owner: &str) {
+        ui.add_space(4.0);
+        widgets::field_label(ui, self.tr("inspecting.comment"));
+        let name = self
+            .lang
+            .tr_with("inspecting.comment_of", &[("name", owner)]);
+        Field::new(
+            FieldKey::new(target, Slot::Comment),
+            text,
+            Label::Named(&name),
+        )
+        .hint(self.tr("inspecting.comment_help"))
+        .multiline()
+        .show(ui, &mut self.fields);
+    }
+
     /// Champ d'ajout rapide : Entrée crée l'élément et reste prête pour le suivant.
     fn quick_add(&mut self, ui: &mut Ui, target: EntityId, slot: Slot, name: &'static str) {
         let name = self.tr(name);
@@ -333,6 +381,7 @@ fn reorder(project: &Project, ids: &[EntityId], from: usize, to: usize) -> Comma
             Entity::Attribute(e) => &mut e.order,
             Entity::Method(e) => &mut e.order,
             Entity::Parameter(e) => &mut e.order,
+            Entity::IoValue(e) => &mut e.order,
             _ => return None,
         };
         *order = rank;

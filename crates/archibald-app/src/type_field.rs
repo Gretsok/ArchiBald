@@ -2,11 +2,14 @@
 //!
 //! Entrée et Tab gardent le texte tel quel, sauf si une suggestion a été désignée avec les flèches :
 //! taper `String` n'est jamais remplacé d'office par une classe au nom voisin.
+//!
+//! Dans une collection (`Map<String, Comm`), les suggestions portent sur le type en cours
+//! d'écriture ; en choisir une referme les chevrons restés ouverts.
 
 use crate::{
     draft::FieldKey,
     text_field::{FieldState, focus_and_select, settle},
-    types::ClassLabels,
+    types::{ClassLabels, closed, current_part},
     widgets,
 };
 use archibald_canvas::theme::Palette;
@@ -65,13 +68,16 @@ impl TypeField<'_> {
         let mut list: ListState = ui.data(|d| d.get_temp(list_id)).unwrap_or_default();
         let mut chosen = None;
         if list.open {
-            let count = labels.suggestions(&list.text, MAX_SUGGESTIONS).len();
+            let count = labels
+                .suggestions(current_part(&list.text).1, MAX_SUGGESTIONS)
+                .len();
             chosen = take_keys(ui, &mut list, count);
         }
         // Tab déplace déjà le focus ; Entrée et le clic le rendent.
         let leaves_by_tab = ui.input(|i| i.key_pressed(Key::Tab));
 
-        let is_class = matches!(labels.parse(&text, from), TypeRef::Class(_));
+        // Une classe du projet, même au fond d'une collection, se lit au crayon.
+        let is_class = !labels.parse(&text, from).classes().is_empty();
         let mut edit = TextEdit::singleline(&mut text)
             .id(id)
             .hint_text(hint)
@@ -98,7 +104,8 @@ impl TypeField<'_> {
             list.text.clone_from(&text);
         }
 
-        let suggestions = labels.suggestions(&text, MAX_SUGGESTIONS);
+        let (start, part) = current_part(&text);
+        let suggestions = labels.suggestions(part, MAX_SUGGESTIONS);
         list.open = response.has_focus()
             && (state.drafts.text(key).is_some() || response.changed())
             && !list.dismissed
@@ -117,7 +124,9 @@ impl TypeField<'_> {
         if let Some(index) = chosen.or(clicked)
             && let Some((_, label)) = suggestions.get(index)
         {
-            state.drafts.edit(key, (*label).to_owned());
+            state
+                .drafts
+                .edit(key, closed(&format!("{}{label}", &text[..start])));
             state.drafts.validate();
             list = ListState::default();
             if !leaves_by_tab {
