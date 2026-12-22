@@ -8,12 +8,14 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et les n
 
 ## [Non publié]
 
+## [0.2.0] - 2026-12-22
+
 ### Sécurité
 
 - `archibald-launcher install-file` refuse une archive que rien ne permet de vérifier, sauf si vous
   ajoutez `--unverified`.
-- Le lanceur contrôle la signature du projet, dès que les versions en portent une, avant d'installer
-  une version ou de se mettre à jour. Les fichiers des versions déjà publiées ne peuvent plus être
+- Les versions sont désormais signées : le lanceur contrôle qu'elles viennent bien du projet avant
+  d'en installer une ou de se mettre à jour. Les fichiers des versions déjà publiées ne peuvent plus être
   remplacés sans que cela se voie.
 
 ## [0.1.0] - 2026-12-19
@@ -26,5 +28,6 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et les n
 - **`archibald-launcher`** liste, installe et retire les versions, choisit celle par défaut et met
   le lanceur lui-même à jour.
 
-[Non publié]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.1.0...HEAD
+[Non publié]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.2.0...HEAD
+[0.2.0]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.1.0...launcher-v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/launcher-v0.1.0
