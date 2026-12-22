@@ -8,41 +8,103 @@ use std::collections::{BTreeMap, BTreeSet};
 /// dépend des polices, que seule l'interface connaît ; un majorant suffit à éviter tout
 /// chevauchement.
 fn node_size(project: &Project, node: NodeId) -> (f32, f32) {
-    const SYSTEM_WIDTH: f32 = 280.0;
-    const CLASS_WIDTH: f32 = 352.0;
-    const CLASS_FRAME: f32 = 128.0;
-    const CLASS_ROW: f32 = 17.0;
     // Pas de la trame du graphe : les nœuds rangés ici y restent alignés.
     const GRID: f32 = 8.0;
     let (width, height) = match node {
-        NodeId::System(id) => {
-            let mut height = 108.0;
-            if project
-                .system(id)
-                .is_some_and(|s| !s.description.is_empty())
-            {
-                height += 54.0;
+        NodeId::System(id) => project.system(id).map_or((280.0, 0.0), |s| {
+            match s.kind.is_leaf() && s.kind != SystemKind::Reference {
+                true => (320.0, leaf_height(project, s)),
+                false => (280.0, system_height(project, s)),
             }
-            match project.fields_applicable_to(id).len() {
-                0 => {}
-                // Trois champs au plus sont affichés, puis leur nombre.
-                fields => height += 7.0 + 16.0 * fields.min(4) as f32,
-            }
-            (SYSTEM_WIDTH, height)
-        }
-        NodeId::Class(id) => {
-            // Une signature trop longue prend une ligne par paramètre, plus deux.
-            let method_rows = |m: &Method| match project.parameters_of(m.id).len() {
-                0 => 1,
-                parameters => parameters + 2,
-            };
-            let methods = project.methods_of(id);
-            let rows = methods.into_iter().map(method_rows).sum::<usize>()
-                + project.attributes_of(id).len();
-            (CLASS_WIDTH, CLASS_FRAME + CLASS_ROW * rows as f32)
-        }
+        }),
+        NodeId::Class(id) => (352.0, class_height(project, id)),
     };
     (width, (height / GRID).ceil() * GRID)
+}
+
+/// Une ligne si le texte y tient à coup sûr, deux sinon : la carte coupe au-delà.
+fn lines(text: &str, sure: usize) -> f32 {
+    match text.chars().count() <= sure {
+        true => 1.0,
+        false => 2.0,
+    }
+}
+
+/// Action, point d'entrée ou de sortie.
+fn leaf_height(project: &Project, system: &System) -> f32 {
+    const FRAME: f32 = 26.0;
+    const PILL: f32 = 32.0;
+    const LINE: f32 = 18.0;
+    let row = |shown: bool| if shown { LINE } else { 0.0 };
+    // Une ligne pour les valeurs, une pour le texte.
+    let io = |direction, text: &str| {
+        row(!project.io_values(system.id, direction).is_empty()) + row(!text.is_empty())
+    };
+    let sent = io(IoDirection::Input, &system.input);
+    let received = io(IoDirection::Output, &system.output);
+    let inside = match system.kind {
+        SystemKind::Task => {
+            PILL + 2.0 + row(!system.schedule.is_empty()) + row(!system.recurrence.is_empty())
+        }
+        SystemKind::HttpEndpoint => PILL + 26.0,
+        kind if kind.is_exit_point() => {
+            let place = match kind.has_destination() {
+                true => &system.destination,
+                false => &system.route,
+            };
+            PILL + 10.0 + 20.0 * lines(place, 20) + sent + received
+        }
+        // Une action montre toujours ses deux lignes, vides comprises.
+        _ => 15.0 + sent.max(LINE) + received.max(LINE),
+    };
+    let description = match system.description.is_empty() {
+        true => 0.0,
+        false => 36.0,
+    };
+    let notes = match system.comment.is_empty() && system.links.is_empty() {
+        true => 0.0,
+        false => LINE,
+    };
+    FRAME + 20.0 * lines(&system.name, 16) + inside + description + notes
+}
+
+/// Système, application, système externe ou renvoi.
+fn system_height(project: &Project, system: &System) -> f32 {
+    let mut height = 92.0 + 23.0 * lines(&system.name, 12);
+    if !system.description.is_empty() {
+        height += 61.0;
+    }
+    match project.fields_applicable_to(system.id).len() {
+        0 => {}
+        // Trois champs au plus sont affichés, puis leur nombre.
+        fields => height += 8.0 + 18.0 * fields.min(4) as f32,
+    }
+    let children = || project.child_systems(system.id).map(|s| s.kind);
+    match children().filter(|k| *k == SystemKind::Action).count() {
+        0 => {}
+        // De même pour les actions.
+        actions => height += 16.0 + 18.0 * actions.min(4) as f32,
+    }
+    // Points d'entrée et de sortie, chacun sur sa ligne si la place manque. Une application
+    // compte aussi ceux de ses descendants : on ne les cherche pas, on garde la place.
+    if system.kind == SystemKind::Application || children().any(|k| k.is_leaf()) {
+        height += 36.0;
+    }
+    height
+}
+
+fn class_height(project: &Project, id: ClassId) -> f32 {
+    const FRAME: f32 = 128.0;
+    const ROW: f32 = 17.0;
+    // Une signature trop longue prend une ligne par paramètre, plus deux.
+    let method_rows = |m: &Method| match project.parameters_of(m.id).len() {
+        0 => 1,
+        parameters => parameters + 2,
+    };
+    let methods = project.methods_of(id);
+    let rows =
+        methods.into_iter().map(method_rows).sum::<usize>() + project.attributes_of(id).len();
+    FRAME + ROW * rows as f32
 }
 
 /// Position de chaque nœud de `new`, graphe par graphe, sans toucher aux autres.
@@ -122,4 +184,43 @@ fn visible_links(project: &Project, graph: SystemId) -> BTreeSet<(NodeId, NodeId
         .filter_map(|(user, used)| Some((user?, used?)))
         .filter(|(user, used)| user != used)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hauteurs réelles relevées sur les captures d'`archibald-canvas` (cartes à 100 %).
+    #[test]
+    fn a_leaf_gets_the_room_its_card_takes() {
+        let mut project = Project::new("p");
+        let mut add = |kind, fill: fn(&mut System)| {
+            let mut system = System::new(
+                Some(project.root()),
+                "Débiter la carte",
+                Position::default(),
+            );
+            system.kind = kind;
+            fill(&mut system);
+            let node = NodeId::System(system.id);
+            project.apply(&ChangeSet(vec![Change::created(system)]));
+            node
+        };
+        let call = add(SystemKind::HttpCall, |s| {
+            s.route = "https://api.paiement.exemple/v1/debits".into();
+            s.input = "Le montant et la carte.".into();
+            s.output = "Payé, ou refusé.".into();
+        });
+        let file = add(SystemKind::File, |s| {
+            s.destination = "factures/{mois}.pdf".into();
+            s.input = "La facture.".into();
+        });
+        let bare = add(SystemKind::Message, |_| {});
+        let (_, call) = node_size(&project, call);
+        let (_, file) = node_size(&project, file);
+        let (width, bare) = node_size(&project, bare);
+        assert!(call >= 168.0 && file >= 120.0, "{call} {file}");
+        assert!(call > file && file > bare, "{call} {file} {bare}");
+        assert_eq!(width, 320.0);
+    }
 }

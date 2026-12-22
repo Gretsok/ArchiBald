@@ -90,10 +90,11 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] Maquette Claude Design, claire et sombre, avant le code
 - [x] `core` : appel HTTP, fichier, message, notification ; destination ; diagnostics
 - [x] `store` : format 6 (un projet au format 5 garde ses genres)
-- [ ] `canvas` : silhouette à encoche, de près et de loin
-- [ ] `app` : inspecteur, fenêtre « Entrées et sorties » (Ctrl+Maj+E)
-- [ ] `export`, `cli`, `mcp` : section « Points de sortie », création par une IA
-- [ ] Essai avec les vrais exécutables ; images du README
+- [x] `canvas` : silhouette à encoche, de près et de loin
+- [x] `app` : inspecteur, fenêtre « Entrées et sorties » (Ctrl+Maj+E)
+- [x] `export`, `cli`, `mcp` : section « Points de sortie », création par une IA
+- [x] Consigne aux IA : recenser toutes les entrées et sorties nécessaires, à la conception comme au codage
+- [x] Essai avec les vrais exécutables : création par le serveur MCP, application, export, annulation, vraie fenêtre ; images du README
 - [ ] Non vérifié ici : format 6 sur un vrai serveur PostgreSQL (la CI le fait)
 
 ## Décisions

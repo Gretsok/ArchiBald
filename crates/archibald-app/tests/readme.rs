@@ -757,6 +757,7 @@ fn readme_images() {
             !editor.session.transactions().is_empty()
         });
         app.settle();
+        app.until_button(lang.tr("notice.review"));
         app.click(lang.tr("notice.review"));
         app.until_button(lang.tr("review.apply"));
         picture(&mut app, &mut shots, lang, "review");

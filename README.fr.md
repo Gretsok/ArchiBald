@@ -59,7 +59,7 @@ reçoit avec les specs.
 
 ### Montrer ce qui entre et ce qui sort
 
-![Dans le service d'abonnements : un endpoint HTTP et une tâche planifiée appellent deux actions, qui s'appuient sur des renvois vers Comptes et Paiement ; en dessous, une structure et une énumération](docs/images/fr/nodes.png)
+![Dans le service d'abonnements : à gauche, un endpoint HTTP et une tâche planifiée appellent deux actions ; à droite, ce qui en sort : un message, un appel HTTP vers Paiement, une facture en fichier et un e-mail ; en dessous, une structure et une énumération](docs/images/fr/nodes.png)
 
 Marquez ce qui tourne en un seul exécutable comme une **application**, les services tiers comme
 **systèmes externes**, et posez les **tâches** planifiées et les **endpoints HTTP** là où ils vivent.

@@ -58,7 +58,7 @@ links** to a web page or a project file. Your AI assistant gets them along with 
 
 ### Show what comes in and what goes out
 
-![Inside the subscription service: an HTTP endpoint and a scheduled task call two actions, which rely on references to Accounts and Payments; below them, a structure and an enumeration](docs/images/en/nodes.png)
+![Inside the subscription service: on the left, an HTTP endpoint and a scheduled task call two actions; on the right, what comes out: a message, an HTTP call to Payments, an invoice file and an email; below, a structure and an enumeration](docs/images/en/nodes.png)
 
 Mark whatever runs as a single executable as an **application**, third-party services as **external
 systems**, and place scheduled **tasks** and **HTTP endpoints** where they live.
