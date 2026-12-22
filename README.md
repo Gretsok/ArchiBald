@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/Gretsok/ArchiBald/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/Gretsok/ArchiBald?filter=v*&label=version&color=f26b3a"></a>
-  <a href="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml/badge.svg?branch=develop"></a>
+  <a href="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -146,8 +146,51 @@ changes show up within about two seconds, without moving your view or interrupti
   against a real PostgreSQL server. Dependencies are scanned for known vulnerabilities and
   incompatible licenses. ArchiBald is written in Rust, with no `unsafe` code of its own.
 
-ArchiBald is still young: the version number starts with 0, and it moves fast. This page follows
-development, so what [What's new](CHANGELOG.md) lists under "Unreleased" arrives with the next version.
+## Every feature
+
+**Describing the project**
+
+| | |
+|---|---|
+| Structure | Systems, applications and external systems, nested up to 64 levels deep |
+| Behaviour | Actions, with a typed or free-text input and output |
+| Entry points | HTTP endpoints (method, route) and tasks (when they run, how often they repeat) |
+| Exit points | HTTP calls (address, what is sent, the response), files, messages (queue, event, webhook) and notifications (email, SMS, push) |
+| Data | Classes, structures and enumerations; attributes, methods, parameters and return values; `List<…>` and `Map<…>`, nested if needed; passing by copy or by reference |
+| Dependencies | With their reason. **Strict** ones forbid the AI from using anything else |
+| References | Show a system in another graph without copying it, and find every place that refers to it |
+| Metadata | Your own fields, free text or a list of choices, required or not, passed down to the content or kept for one system |
+| Context | Comments on every node and member, input and output; links to web pages and, for a project in a file, to local files |
+| Checks | Missing names, descriptions, required fields, routes, destinations or schedules; duplicate names; dependency cycles; types used without the matching dependency; entries and exits outside any application |
+
+**Working in the graph**
+
+| | |
+|---|---|
+| Navigation | Zoom, pan, fit to view, path back to the parent systems, search across systems, classes, attributes and methods |
+| Editing | Create, rename, link, reverse a link, change a node's kind, undo and redo |
+| Reorganizing | Copy, cut and paste between systems, and copy from one project to another; drag items into a system; "Move to…" |
+| Overview | Every entry and exit of the project in one window, with filters |
+| Comfort | Light, dark or system theme, interface size, mouse wheel behaviour, animations, graph effects, sounds (volume and tone) |
+
+**Reviewing and going back**
+
+| | |
+|---|---|
+| Transactions | Yours or an AI's: open several, switch between them, apply or discard |
+| Review | Every addition, change and deletion, field by field; conflicts are settled one item at a time |
+| Live changes | The AI's or a colleague's, replayed one by one: pause, speed from ×½ to ×4, list of changes, skip; or shown at once |
+| History | Who changed what and when, with the AI's work marked; undo any change, even an old one |
+| Connection lost | Unsaved changes are kept and can be retried; ArchiBald warns you before you leave |
+
+**AI, command line and versions**
+
+| | |
+|---|---|
+| AI assistants | Read the specs, search, list entries and exits, check, read the history, and propose any change you could make yourself. Read-only mode available |
+| Exports | Whole project or one system, Markdown or JSON, English or French, with a preview |
+| Command line | Create, export, check, browse, review, apply, undo, pin and update projects without opening the app |
+| Versions | Install, remove and choose versions; pin a project to one; update an older project only when you agree, keeping a copy if you like, or just read it |
 
 ## Installation
 
@@ -214,11 +257,24 @@ project file without going through it. The [server's documentation](crates/archi
 ## Command line
 
 ```sh
-archibald-cli export my-project.archibald -o specs.md   # specs as Markdown (or --format json)
-archibald-cli check my-project.archibald                # list what's missing
-archibald-cli transaction list my-project.archibald     # transactions waiting for review
-archibald-cli --help                                    # every command
+archibald-cli export my-project.archibald -o specs.md         # specs as Markdown (or --format json)
+archibald-cli export my-project.archibald --system "Orders"   # a single system
+archibald-cli check my-project.archibald                      # list what's missing
+archibald-cli transaction list my-project.archibald           # transactions waiting for review
 ```
+
+| Command | What it does |
+|---|---|
+| `new` | Create an empty project |
+| `export`, `tree` | Write the specs, print the system hierarchy |
+| `check` | List what's missing; the exit code lets a script or CI fail on errors (`--strict` includes warnings) |
+| `transaction` | List, show, apply or discard transactions |
+| `history`, `revert` | List the changes, undo one |
+| `pin`, `upgrade` | Pin the project to a version, update its format |
+| `grants` | Print the PostgreSQL rights a team member needs |
+
+`archibald-cli <command> --help` lists the options. Wherever a project
+is expected, you can give a file or the address of a shared project.
 
 ## Work as a team
 
@@ -232,14 +288,16 @@ PostgreSQL server that everyone can reach:
 3. Everyone else clicks **Remote database…**, chooses **Open the project in this database**,
    enters the same details with their own account, and clicks **Connect**.
 
+4. The person who created the project gives the others their rights: `archibald-cli grants <role>`
+   prints the statements to run on the database.
+
 Then work as usual: the others' changes come in by themselves, and **⋯ › History…** shows who
 did what.
 
 - The password is never saved: the app asks for it each time you open the project.
 - Keep **Encrypted connection (TLS)** ticked, as it is by default, whenever the database is reached
   over the internet.
-- Anyone who can connect to the database can change the project: access is managed with
-  PostgreSQL accounts.
+- Access is managed with PostgreSQL accounts: anyone with these rights can change the project.
 - The command-line tool and the AI server take an address such as
   `postgres://lea@db.example.com/music` and read the password from the `ARCHIBALD_PGPASSWORD`
   environment variable.

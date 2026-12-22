@@ -14,8 +14,8 @@ une session.
 
 | Branche | Rôle |
 |---|---|
-| `develop` | La prochaine version. Branche par défaut. Reçoit les pull requests, par **squash**. |
-| `main` | La dernière version publiée. Ne reçoit que `develop` ou `hotfix/…`, par **commit de fusion**, et chaque fusion **publie**. |
+| `develop` | La prochaine version. Reçoit les pull requests, par **squash**. |
+| `main` | La dernière version publiée. Branche par défaut du dépôt : préciser toujours `--base develop`. Ne reçoit que `develop` ou `hotfix/…`, par **commit de fusion**, et chaque fusion **publie**. |
 | `feature/…` `fix/…` `docs/…` `chore/…` | Un changement, une branche, partie de `develop`. |
 | `release/vX.Y.Z`, `hotfix/vX.Y.Z` | Voir `archibald-publier-version`. |
 

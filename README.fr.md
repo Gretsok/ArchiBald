@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/Gretsok/ArchiBald/releases/latest"><img alt="Dernière version" src="https://img.shields.io/github/v/release/Gretsok/ArchiBald?filter=v*&label=version&color=f26b3a"></a>
-  <a href="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml/badge.svg?branch=develop"></a>
+  <a href="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="LICENSE"><img alt="Licence MIT" src="https://img.shields.io/badge/licence-MIT-blue"></a>
 </p>
 
@@ -152,9 +152,51 @@ vous tapez.
   Linux, et sur un vrai serveur PostgreSQL. Les failles connues et les licences incompatibles sont
   recherchées dans les dépendances. ArchiBald est écrit en Rust, sans code `unsafe` à lui.
 
-ArchiBald est encore jeune : son numéro de version commence par 0, et il avance vite. Cette page suit
-le développement : ce que les [nouveautés](CHANGELOG.fr.md) rangent sous « Non publié » arrive avec la
-prochaine version.
+## Toutes les fonctions
+
+**Décrire le projet**
+
+| | |
+|---|---|
+| Structure | Systèmes, applications et systèmes externes, imbriqués jusqu'à 64 niveaux |
+| Comportement | Actions, avec une entrée et une sortie typées ou en texte libre |
+| Points d'entrée | Endpoints HTTP (méthode, route) et tâches (quand elles se lancent, à quel rythme elles se répètent) |
+| Points de sortie | Appels HTTP (adresse, ce qui est envoyé, la réponse), fichiers, messages (file, événement, webhook) et notifications (e-mail, SMS, push) |
+| Données | Classes, structures et énumérations ; attributs, méthodes, paramètres et retours ; `List<…>` et `Map<…>`, imbriqués au besoin ; passage par copie ou par référence |
+| Dépendances | Avec leur raison. **Strictes**, elles interdisent à l'IA d'utiliser autre chose |
+| Renvois | Montrer un système dans un autre graphe sans le recopier, et retrouver tous les endroits qui le désignent |
+| Métadonnées | Vos propres champs, en texte libre ou en liste de choix, obligatoires ou non, transmis au contenu ou réservés à un système |
+| Contexte | Commentaires sur chaque nœud, membre, entrée et sortie ; liens vers des pages web et, pour un projet en fichier, vers des fichiers locaux |
+| Contrôles | Noms, descriptions, champs obligatoires, routes, destinations ou horaires manquants ; noms en double ; cycles de dépendances ; types utilisés sans la dépendance correspondante ; entrées et sorties hors de toute application |
+
+**Travailler dans le graphe**
+
+| | |
+|---|---|
+| Navigation | Zoom, déplacement, cadrage, chemin vers les systèmes parents, recherche parmi les systèmes, classes, attributs et méthodes |
+| Édition | Créer, renommer, relier, inverser un lien, changer le genre d'un nœud, annuler et rétablir |
+| Réorganisation | Copier, couper et coller entre systèmes, et copier d'un projet à l'autre ; glisser des éléments dans un système ; « Déplacer vers… » |
+| Vue d'ensemble | Toutes les entrées et sorties du projet dans une fenêtre, avec des filtres |
+| Confort | Thème clair, sombre ou celui du système, taille de l'interface, rôle de la molette, animations, effets du graphe, sons (volume et timbre) |
+
+**Relire et revenir en arrière**
+
+| | |
+|---|---|
+| Transactions | Les vôtres ou celles d'une IA : ouvrez-en plusieurs, passez de l'une à l'autre, appliquez ou abandonnez |
+| Relecture | Chaque ajout, modification et suppression, champ par champ ; les conflits se règlent élément par élément |
+| Changements en direct | Ceux de l'IA ou d'un collègue, rejoués un par un : pause, vitesse de ×½ à ×4, liste des changements, « Passer » ; ou montrés d'un coup |
+| Historique | Qui a changé quoi et quand, avec le travail de l'IA signalé ; annulez n'importe quel changement, même ancien |
+| Connexion perdue | Les changements non enregistrés sont gardés et peuvent être réessayés ; ArchiBald vous prévient avant de quitter |
+
+**IA, ligne de commande et versions**
+
+| | |
+|---|---|
+| Assistants IA | Lire les specs, chercher, lister les entrées et sorties, contrôler, lire l'historique, et proposer tout changement que vous pourriez faire vous-même. Mode lecture seule disponible |
+| Exports | Tout le projet ou un système, Markdown ou JSON, français ou anglais, avec un aperçu |
+| Ligne de commande | Créer, exporter, contrôler, parcourir, relire, appliquer, annuler, figer et mettre à jour des projets sans ouvrir l'application |
+| Versions | Installer, retirer et choisir des versions ; figer un projet sur l'une d'elles ; mettre à jour un ancien projet seulement avec votre accord, en gardant une copie si vous voulez, ou simplement le lire |
 
 ## Installation
 
@@ -226,11 +268,24 @@ modifier le fichier du projet sans passer par lui. La
 ## En ligne de commande
 
 ```sh
-archibald-cli export mon-projet.archibald -o specs.md   # specs en Markdown (ou --format json)
-archibald-cli check mon-projet.archibald                # ce qui manque
-archibald-cli transaction list mon-projet.archibald     # transactions à relire
-archibald-cli --help                                    # toutes les commandes
+archibald-cli export mon-projet.archibald -o specs.md            # specs en Markdown (ou --format json)
+archibald-cli export mon-projet.archibald --system "Commandes"   # un seul système
+archibald-cli check mon-projet.archibald                         # ce qui manque
+archibald-cli transaction list mon-projet.archibald              # transactions à relire
 ```
+
+| Commande | Rôle |
+|---|---|
+| `new` | Créer un projet vide |
+| `export`, `tree` | Écrire les specs, afficher l'arborescence des systèmes |
+| `check` | Lister ce qui manque ; le code de sortie permet à un script ou à une CI d'échouer sur une erreur (`--strict` compte aussi les avertissements) |
+| `transaction` | Lister, montrer, appliquer ou abandonner des transactions |
+| `history`, `revert` | Lister les changements, en annuler un |
+| `pin`, `upgrade` | Figer le projet sur une version, mettre à jour son format |
+| `grants` | Afficher les droits PostgreSQL dont un membre de l'équipe a besoin |
+
+`archibald-cli <commande> --help` détaille les options. Un projet se désigne par son
+fichier ou par l'adresse d'un projet partagé.
 
 ## Travailler en équipe
 
@@ -244,14 +299,16 @@ un serveur PostgreSQL que tout le monde peut joindre :
 3. Les autres cliquent sur **Base distante…**, choisissent **Ouvrir le projet de cette base**,
    saisissent les mêmes informations avec leur propre compte, puis cliquent sur **Se connecter**.
 
+4. La personne qui a créé le projet donne leurs droits aux autres : `archibald-cli grants <rôle>`
+   affiche les instructions à exécuter sur la base.
+
 Ensuite, travaillez comme d'habitude : les changements des autres arrivent d'eux-mêmes, et
 **⋯ › Historique…** montre qui a fait quoi.
 
 - Le mot de passe n'est jamais enregistré : l'application le demande à chaque ouverture.
 - Gardez **Connexion chiffrée (TLS)** cochée, comme au départ, dès que la base est jointe par
   Internet.
-- Quiconque peut se connecter à la base peut modifier le projet : les accès se gèrent avec les
-  comptes PostgreSQL.
+- Les accès se gèrent avec les comptes PostgreSQL : quiconque a ces droits peut modifier le projet.
 - L'outil en ligne de commande et le serveur pour les IA prennent une adresse comme
   `postgres://lea@db.example.com/musique` et lisent le mot de passe dans la variable
   d'environnement `ARCHIBALD_PGPASSWORD`.
