@@ -8,6 +8,14 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et les n
 
 ## [Non publié]
 
+### Sécurité
+
+- `archibald-launcher install-file` refuse une archive que rien ne permet de vérifier, sauf si vous
+  ajoutez `--unverified`.
+- Le lanceur contrôle la signature du projet, dès que les versions en portent une, avant d'installer
+  une version ou de se mettre à jour. Les fichiers des versions déjà publiées ne peuvent plus être
+  remplacés sans que cela se voie.
+
 ## [0.1.0] - 2026-12-19
 
 ### Ajouts

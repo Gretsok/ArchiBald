@@ -24,7 +24,7 @@ updated = "The launcher is updated to {version}."
 up_to_date = "The launcher is up to date ({version})."
 too_old = "ArchiBald {version} needs launcher {needed} or newer; this one is {current}. Update it: archibald-launcher self-update"
 not_an_archive = "{path} is not an ArchiBald archive (.zip or .tar.gz)."
-unverified = "No SHA256SUMS next to the archive: it is installed without being checked."
+unverified = "Nothing next to {path} allows it to be checked: it was not installed. Download SHA256SUMS and, if published, SHA256SUMS.sig into the same folder too. To install it anyway, if you are sure where it comes from, add --unverified."
 install_file_failed = "{path} could not be installed: {reason}"
 usage = """
 Usage: archibald-launcher <command>
@@ -32,8 +32,9 @@ Usage: archibald-launcher <command>
   list               installed versions
   available          published versions
   install <version>  install a version: 0.3.2, 0.3 (newest patch) or latest
-  install-file <archive>
-                     install a downloaded archive (checked against SHA256SUMS beside it)
+  install-file <archive> [--unverified]
+                     install a downloaded archive, checked against SHA256SUMS beside it
+                     (--unverified: install it even with nothing to check it against)
   uninstall <version>
   default <version>  version to start by default (none: the newest installed)
   self-update        update the launcher
@@ -47,6 +48,7 @@ io = "file system error: {reason}"
 network = "GitHub cannot be reached ({reason}). Check the connection, then try again."
 answer = "unexpected answer from GitHub: {reason}"
 checksum = "the download does not match its published SHA-256 checksum: it was not installed."
+signature = "this version is not signed by the ArchiBald project, or its signature is wrong: it was not installed."
 no_archive = "version {version} has no archive for this system."
 archive = "invalid archive: {reason}"
 manifest = "invalid version manifest: {reason}"

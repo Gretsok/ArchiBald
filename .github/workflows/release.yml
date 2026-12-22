@@ -108,6 +108,13 @@ jobs:
           path: version.toml
           if-no-files-found: error
 
+      # La clé publique que contiennent les binaires : `publish` ne lit pas le dépôt.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-key
+          path: crates/archibald-versions/release-key.pem
+          if-no-files-found: error
+
   build:
     name: Compiler (${{ matrix.target }})
     needs: plan
@@ -243,6 +250,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    # Seul ce travail, sur les branches que l'environnement autorise, lit la clé de signature.
+    environment: publication
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -255,10 +264,16 @@ jobs:
           name: notes
           path: notes
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-key
+          path: key
+
       - name: Créer les tags et les versions
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           APP_VERSION: ${{ needs.plan.outputs.app_version }}
           APP_PUBLISH: ${{ needs.plan.outputs.app_publish }}
           APP_PRERELEASE: ${{ needs.plan.outputs.app_prerelease }}
@@ -267,6 +282,35 @@ jobs:
           LAUNCHER_PRERELEASE: ${{ needs.plan.outputs.launcher_prerelease }}
         run: |
           set -euo pipefail
+          # Signer dès que les binaires l'exigent (voir CONTRIBUTING.md, « Signature des versions »).
+          public_key=$PWD/key/release-key.pem
+          private_key=$RUNNER_TEMP/release-key
+          signed=false
+          if grep -q -- '-----BEGIN' "$public_key"; then signed=true; fi
+          if [ "$signed" = true ]; then
+            if [ -z "$SIGNING_KEY" ]; then
+              echo "::error::Clé publique présente, mais secret RELEASE_SIGNING_KEY absent de l'environnement « publication »."
+              exit 1
+            fi
+            trap 'rm -f "$private_key"' EXIT
+            (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$private_key")
+          else
+            echo "::warning::Versions publiées sans signature : aucune clé dans release-key.pem."
+          fi
+          unset SIGNING_KEY
+          # SHA256SUMS et, s'il y a une clé, SHA256SUMS.sig : le tag, puis la signature. Le format
+          # est celui de crates/archibald-versions/src/signature.rs. La vérification qui suit
+          # arrête tout si la clé privée n'est pas celle que les binaires attendent.
+          sums() {
+            local tag=$1 message=$RUNNER_TEMP/message signature=$RUNNER_TEMP/signature
+            sha256sum -- * > "$RUNNER_TEMP/sums"
+            mv "$RUNNER_TEMP/sums" SHA256SUMS
+            if [ "$signed" = false ]; then return; fi
+            { printf 'ArchiBald release %s\n' "$tag"; cat SHA256SUMS; } > "$message"
+            openssl pkeyutl -sign -rawin -inkey "$private_key" -in "$message" -out "$signature"
+            openssl pkeyutl -verify -rawin -pubin -inkey "$public_key" -in "$message" -sigfile "$signature"
+            { echo "$tag"; od -An -v -tx1 "$signature" | tr -d ' \n'; echo; } > SHA256SUMS.sig
+          }
           mkdir app launcher
           mv dist/ArchiBald-Launcher-* launcher/
           mv dist/ArchiBald-* app/
@@ -275,18 +319,24 @@ jobs:
           if [ "$APP_PUBLISH" = true ]; then
             flags=(--latest=false)
             if [ "$APP_PRERELEASE" = true ]; then flags+=(--prerelease); fi
-            (cd app && sha256sum -- * > SHA256SUMS && gh release create "v$APP_VERSION" ./* \
+            cd app
+            sums "v$APP_VERSION"
+            gh release create "v$APP_VERSION" ./* \
               --target "$GITHUB_SHA" \
               --title "ArchiBald $APP_VERSION" \
               --notes-file ../notes/app.md \
-              "${flags[@]}")
+              "${flags[@]}"
+            cd ..
           fi
           if [ "$LAUNCHER_PUBLISH" = true ]; then
             flags=(--latest)
             if [ "$LAUNCHER_PRERELEASE" = true ]; then flags=(--prerelease --latest=false); fi
-            (cd launcher && sha256sum -- * > SHA256SUMS && gh release create "launcher-v$LAUNCHER_VERSION" ./* \
+            cd launcher
+            sums "launcher-v$LAUNCHER_VERSION"
+            gh release create "launcher-v$LAUNCHER_VERSION" ./* \
               --target "$GITHUB_SHA" \
               --title "ArchiBald Launcher $LAUNCHER_VERSION" \
               --notes-file ../notes/launcher.md \
-              "${flags[@]}")
+              "${flags[@]}"
+            cd ..
           fi

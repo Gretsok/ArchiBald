@@ -920,6 +920,78 @@ fn local_paths_must_stay_inside_the_project_folder() {
 }
 
 #[test]
+fn links_are_judged_by_their_target() {
+    let reach = |kind, target: &str| {
+        ContextLink {
+            id: ContextLinkId::new(),
+            kind,
+            target: target.into(),
+            label: "https://exemple.fr".into(),
+        }
+        .reach()
+    };
+    for good in [
+        "https://exemple.fr",
+        " HTTP://exemple.fr ",
+        "mailto:a@exemple.fr",
+    ] {
+        assert_eq!(reach(LinkKind::Url, good), LinkReach::Expected, "{good}");
+    }
+    for file in ["file:///C:/x.exe", "FILE://serveur/partage/x"] {
+        assert_eq!(reach(LinkKind::Url, file), LinkReach::LocalFile, "{file}");
+    }
+    for bad in [
+        "",
+        "exemple.fr",
+        "javascript:alert(1)",
+        "ms-msdt:/id",
+        "\\\\serveur\\x.exe",
+        "C:\\x.exe",
+        "https:x",
+    ] {
+        assert_eq!(reach(LinkKind::Url, bad), LinkReach::Unsupported, "{bad}");
+    }
+    let path = |target| reach(LinkKind::LocalPath, target);
+    assert_eq!(path("docs/a.md"), LinkReach::Expected);
+    assert_eq!(path("../a.md"), LinkReach::OutsideProject);
+}
+
+#[test]
+fn suspicious_addresses_are_reported() {
+    let mut f = Fixture::new();
+    let id = f.system(f.root, "A");
+    let link = |target: &str| ContextLink {
+        id: ContextLinkId::new(),
+        kind: LinkKind::Url,
+        target: target.into(),
+        label: String::new(),
+    };
+    let links = [
+        link("https://exemple.fr"),
+        link("file:///etc/passwd"),
+        link("ms-msdt:/id"),
+        link(""),
+    ];
+    let mut system = f.project().system(id).expect("A").clone();
+    system.links = links.to_vec();
+    f.update(system);
+    let kinds = kinds_on(f.project(), id);
+    let count = |wanted: DiagnosticKind| kinds.iter().filter(|k| **k == wanted).count();
+    assert_eq!(
+        count(DiagnosticKind::LinkToLocalFile { link: links[1].id }),
+        1
+    );
+    assert_eq!(
+        count(DiagnosticKind::LinkUnsupported { link: links[2].id }),
+        1
+    );
+    assert_eq!(
+        count(DiagnosticKind::LinkUnsupported { link: links[3].id }),
+        0
+    );
+}
+
+#[test]
 fn references_ask_for_neither_name_nor_description() {
     let mut f = Fixture::new();
     let target = f.system(f.root, "Cible");

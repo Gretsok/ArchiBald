@@ -25,10 +25,13 @@ archibald-canvas = { path = "crates/archibald-canvas" }
 archibald-sound = { path = "crates/archibald-sound" }
 archibald-versions = { path = "crates/archibald-versions" }
 
+base64 = "0.23"
 clap = { version = "4.6", features = ["derive"] }
 cpal = "0.17"
 directories = "6"
 flate2 = "1"
+# Pour vérifier la signature des versions ; ses options (clés aléatoires…) ne servent pas.
+ed25519-dalek = { version = "3", default-features = false }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu", "x11"] }
 egui = "0.38.1"
 # Partager un périphérique graphique entre les tests (voir tests/common/gpu.rs).

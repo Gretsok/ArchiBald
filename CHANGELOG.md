@@ -6,6 +6,15 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **Context links no longer open just anything.** Only web pages, email addresses and files open;
+  an address that could start a program is refused, and the inspector says why. A link to a file on
+  your computer or outside the project folder still opens, but shows a warning with its real target.
+- **Installed versions can be signed.** When a release is signed by the project, "ArchiBald
+  versions" checks the signature before installing. Files of versions already published can no
+  longer be swapped unnoticed.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

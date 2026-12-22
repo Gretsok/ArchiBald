@@ -6,6 +6,7 @@ use crate::install::{InstallFolder, Manifest, matches_sha256};
 use crate::release::{
     ArchiveKind, Asset, CHECKSUMS, Platform, Release, expected_sha256, parse_releases,
 };
+use crate::signature::{SIGNATURE, check_release};
 use std::time::Duration;
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -97,7 +98,14 @@ impl ReleaseClient {
             .map_err(network_error)
     }
 
-    /// L'archive d'une version pour une plateforme, vérifiée par le `SHA256SUMS` publié avec elle.
+    /// Un petit fichier texte joint à une version.
+    fn text_asset(&self, asset: &Asset) -> Result<String, VersionError> {
+        String::from_utf8(self.download_asset(asset, MAX_TEXT_BYTES)?)
+            .map_err(|_| VersionError::Answer(format!("{} is not text", asset.name)))
+    }
+
+    /// L'archive d'une version pour une plateforme, vérifiée par le `SHA256SUMS` publié avec elle,
+    /// lui-même authentifié par sa signature (voir [`check_release`]).
     pub fn download_verified(
         &self,
         release: &Release,
@@ -109,8 +117,17 @@ impl ReleaseClient {
         let sums = release.asset(CHECKSUMS).ok_or_else(|| {
             VersionError::Answer(format!("no {CHECKSUMS} in {}", release.version))
         })?;
-        let sums = String::from_utf8(self.download_asset(sums, MAX_TEXT_BYTES)?)
-            .map_err(|_| VersionError::Answer(format!("{CHECKSUMS} is not text")))?;
+        let sums = self.text_asset(sums)?;
+        let signature = release
+            .asset(SIGNATURE)
+            .map(|asset| self.text_asset(asset))
+            .transpose()?;
+        check_release(
+            release.family,
+            &release.version,
+            &sums,
+            signature.as_deref(),
+        )?;
         let expected = expected_sha256(&sums, &archive.name).ok_or(VersionError::Checksum)?;
         let bytes = self.download_asset(archive, MAX_ARCHIVE_BYTES)?;
         if !matches_sha256(&bytes, &expected) {

@@ -6,6 +6,16 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+### Sécurité
+
+- **Les liens de contexte n'ouvrent plus n'importe quoi.** Seuls s'ouvrent les pages web, les
+  adresses de courriel et les fichiers ; une adresse qui pourrait lancer un programme est refusée,
+  et l'inspecteur dit pourquoi. Un lien vers un fichier de votre machine ou hors du dossier du
+  projet s'ouvre toujours, mais avec un avertissement qui montre sa vraie cible.
+- **Les versions installées peuvent être signées.** Quand une version est signée par le projet,
+  « Versions d'ArchiBald » contrôle la signature avant d'installer. Les fichiers des versions déjà
+  publiées ne peuvent plus être remplacés sans que cela se voie.
+
 ## [0.3.0] - 2026-12-22
 
 ### Ajouts

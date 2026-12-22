@@ -7,12 +7,16 @@ use crate::{
 };
 use archibald_i18n::Lang;
 use archibald_versions::{
-    ArchiveKind, CHECKSUMS, InstallFolder, Manifest, Platform, ReleaseClient, ReleaseFamily,
-    Version, VersionError, VersionLine, WantedVersion, expected_sha256, matches_sha256,
+    ArchiveKind, CHECKSUMS, InstallFolder, Manifest, Origin, Platform, ReleaseClient,
+    ReleaseFamily, SIGNATURE, Version, VersionError, VersionLine, WantedVersion, expected_sha256,
+    matches_sha256, origin,
 };
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+
+/// Option d'`install-file` : installer quand même ce que rien ne permet de vérifier.
+const UNVERIFIED: &str = "--unverified";
 
 /// Ce que désigne `install` : `latest`, une version exacte, ou une lignée (`0.3`).
 pub fn parse_wanted_version(text: &str) -> Option<WantedVersion> {
@@ -53,7 +57,10 @@ pub fn run_command(layout: &InstallFolder, lang: Lang, args: Vec<OsString>) -> E
         ["list"] => list_installed(layout, lang),
         ["available"] => list_available(lang),
         ["install", spec] => install_published(layout, lang, spec),
-        ["install-file", path] => install_archive_file(layout, lang, Path::new(path)),
+        ["install-file", path] => install_archive_file(layout, lang, Path::new(path), false),
+        ["install-file", UNVERIFIED, path] | ["install-file", path, UNVERIFIED] => {
+            install_archive_file(layout, lang, Path::new(path), true)
+        }
         ["uninstall", version] => uninstall(layout, lang, version),
         ["default", version] => set_default(layout, lang, version),
         ["self-update"] => self_update(lang),
@@ -148,34 +155,71 @@ pub fn archive_kind_from_name(path: &Path) -> Option<ArchiveKind> {
     }
 }
 
-/// Installe une archive téléchargée à la main (sans réseau). Si le `SHA256SUMS` de la version est
-/// à côté, l'archive doit lui correspondre ; sinon elle s'installe, avec un avertissement.
-fn install_archive_file(layout: &InstallFolder, lang: Lang, path: &Path) -> Result<(), String> {
-    let shown = path.display().to_string();
-    let kind = archive_kind_from_name(path)
-        .ok_or_else(|| lang.tr_with("launcher.not_an_archive", &[("path", &shown)]))?;
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+/// Contrôle une archive par les fichiers posés à côté d'elle. Rend la version qu'elle doit
+/// contenir, si elle est connue ; une archive que rien ne permet de vérifier n'est acceptée que
+/// si `unverified` le demande, une archive **fausse** jamais.
+fn check_file(path: &Path, bytes: &[u8], unverified: bool) -> Result<Option<Version>, FileError> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    let sums = path.with_file_name(CHECKSUMS);
-    match std::fs::read_to_string(&sums)
-        .ok()
-        .and_then(|text| expected_sha256(&text, name))
-    {
-        Some(expected) if !matches_sha256(&bytes, &expected) => {
-            return Err(VersionError::Checksum.describe(lang));
-        }
-        Some(_) => {}
-        None => eprintln!("{}", lang.tr("launcher.unverified")),
+    let beside = |name: &str| std::fs::read_to_string(path.with_file_name(name)).ok();
+    let unchecked = || match unverified {
+        true => Ok(None),
+        false => Err(FileError::Unverified),
+    };
+    let Some(sums) = beside(CHECKSUMS) else {
+        return unchecked();
+    };
+    let Some(expected) = expected_sha256(&sums, name) else {
+        return unchecked();
+    };
+    if !matches_sha256(bytes, &expected) {
+        return Err(FileError::Wrong(VersionError::Checksum));
     }
-    let manifest = layout.install_archive(&bytes, kind, None).map_err(|e| {
-        lang.tr_with(
-            "launcher.install_file_failed",
-            &[("path", &shown), ("reason", &e.describe(lang))],
-        )
+    let signature = beside(SIGNATURE);
+    match origin(&sums, signature.as_deref()) {
+        Ok(Origin::Known(ReleaseFamily::App, version)) => Ok(Some(version)),
+        Ok(Origin::Known(ReleaseFamily::Launcher, _)) => {
+            Err(FileError::Wrong(VersionError::Signature))
+        }
+        Ok(Origin::Unknown) => Ok(None),
+        Err(_) if signature.is_none() => unchecked(),
+        Err(e) => Err(FileError::Wrong(e)),
+    }
+}
+
+#[derive(Debug)]
+enum FileError {
+    /// Rien ne permet de vérifier l'archive.
+    Unverified,
+    /// L'archive n'est pas celle qui a été publiée.
+    Wrong(VersionError),
+}
+
+/// Installe une archive téléchargée à la main (sans réseau), contrôlée par [`check_file`].
+fn install_archive_file(
+    layout: &InstallFolder,
+    lang: Lang,
+    path: &Path,
+    unverified: bool,
+) -> Result<(), String> {
+    let shown = path.display().to_string();
+    let kind = archive_kind_from_name(path)
+        .ok_or_else(|| lang.tr_with("launcher.not_an_archive", &[("path", &shown)]))?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let expected = check_file(path, &bytes, unverified).map_err(|e| match e {
+        FileError::Unverified => lang.tr_with("launcher.unverified", &[("path", &shown)]),
+        FileError::Wrong(e) => e.describe(lang),
     })?;
+    let manifest = layout
+        .install_archive(&bytes, kind, expected.as_ref())
+        .map_err(|e| {
+            lang.tr_with(
+                "launcher.install_file_failed",
+                &[("path", &shown), ("reason", &e.describe(lang))],
+            )
+        })?;
     print_installed(lang, &manifest);
     Ok(())
 }
@@ -227,4 +271,34 @@ fn self_update(lang: Lang) -> Result<(), String> {
     };
     println!("{message}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_archive_needs_its_checksums_or_an_explicit_yes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ArchiBald-linux-x86_64.tar.gz");
+        let check = |yes| check_file(&path, b"abc", yes);
+        assert!(matches!(check(false), Err(FileError::Unverified)));
+        assert!(matches!(check(true), Ok(None)));
+
+        // Des sommes qui ne parlent pas de cette archive ne la vérifient pas.
+        let sums = dir.path().join(CHECKSUMS);
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        std::fs::write(&sums, format!("{abc}  autre.zip\n")).unwrap();
+        assert!(matches!(check(false), Err(FileError::Unverified)));
+
+        // Une archive fausse est refusée, même avec l'option.
+        let wrong = "0".repeat(64);
+        std::fs::write(&sums, format!("{wrong}  ArchiBald-linux-x86_64.tar.gz\n")).unwrap();
+        for yes in [false, true] {
+            assert!(matches!(
+                check(yes),
+                Err(FileError::Wrong(VersionError::Checksum))
+            ));
+        }
+    }
 }

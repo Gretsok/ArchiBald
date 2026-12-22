@@ -204,6 +204,27 @@ jamais. Si une version de l'application demande un lanceur plus récent, monter 
 dans `[workspace.metadata.archibald]` du `Cargo.toml` racine, et publier ce lanceur avant ou avec
 elle.
 
+### Signature des versions
+
+Les sommes SHA-256 sont publiées au même endroit que les archives : elles ne protègent pas contre
+quelqu'un qui remplacerait les fichiers d'une version sur GitHub. `SHA256SUMS` est donc signé
+(Ed25519), et l'application comme le lanceur contrôlent cette signature avant d'installer. La
+signature n'est **exigée qu'une fois la clé publique présente** dans
+`crates/archibald-versions/release-key.pem`. Mise en place, une seule fois, sur votre machine :
+
+1. Créer la paire (OpenSSL 3) : `openssl genpkey -algorithm ed25519 -out release-key`, puis
+   `openssl pkey -in release-key -pubout`.
+2. GitHub, *Settings › Environments* : environnement `publication`, limité à la branche `main`, avec
+   une approbation manuelle si possible. Y ajouter le secret `RELEASE_SIGNING_KEY` : tout le contenu
+   du fichier `release-key`.
+3. Garder `release-key` hors ligne (gestionnaire de mots de passe), jamais dans le dépôt.
+4. Ajouter le bloc `BEGIN PUBLIC KEY` à la fin de `release-key.pem`, par une pull request.
+
+Une version publiée **sans** signature avant l'étape 4 serait refusée ensuite : mettre la clé en
+place avant la prochaine publication, ou ajouter la somme de son `SHA256SUMS` à la liste `UNSIGNED`
+de `signature.rs`. Le lanceur 0.1.0 ne connaît pas la signature : la protection commence au lanceur
+suivant. Changer de clé oblige les utilisateurs à retélécharger le lanceur : ne pas la perdre.
+
 ### Un correctif ne change jamais le format des données
 
 Les projets d'une ligne figée (0.3) reçoivent ses correctifs sans qu'on leur demande rien : un

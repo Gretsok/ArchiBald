@@ -7,6 +7,13 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+### Security
+
+- `archibald-launcher install-file` refuses an archive that nothing allows it to check, unless you
+  add `--unverified`.
+- The launcher checks the project's signature, once releases carry one, before installing a version
+  or updating itself. Files of versions already published can no longer be swapped unnoticed.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

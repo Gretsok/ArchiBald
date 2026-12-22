@@ -546,6 +546,12 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
         DiagnosticKind::LinkOutsideProject {
             link: ContextLinkId(uuid(500)),
         },
+        DiagnosticKind::LinkToLocalFile {
+            link: ContextLinkId(uuid(500)),
+        },
+        DiagnosticKind::LinkUnsupported {
+            link: ContextLinkId(uuid(500)),
+        },
     ];
     let targets = [
         EntityId::System(r.catalog),

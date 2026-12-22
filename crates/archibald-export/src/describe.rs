@@ -73,7 +73,9 @@ fn message(project: &Project, d: &Diagnostic, lang: Lang) -> String {
             let names: Vec<_> = systems.iter().map(|s| path(*s)).collect();
             return lang.tr_with("export.diag_cycle", &[("cycle", &names.join(", "))]);
         }
-        DiagnosticKind::LinkOutsideProject { link } => {
+        DiagnosticKind::LinkOutsideProject { link }
+        | DiagnosticKind::LinkToLocalFile { link }
+        | DiagnosticKind::LinkUnsupported { link } => {
             let links = match d.target {
                 EntityId::System(id) => project.system(id).map(|s| &s.links),
                 EntityId::Class(id) => project.class(id).map(|c| &c.links),
@@ -81,7 +83,12 @@ fn message(project: &Project, d: &Diagnostic, lang: Lang) -> String {
             };
             let found = links.into_iter().flatten().find(|l| l.id == *link);
             let target = found.map_or("?", |l| l.target.as_str());
-            return lang.tr_with("export.diag_link_outside_project", &[("path", target)]);
+            let key = match d.kind {
+                DiagnosticKind::LinkToLocalFile { .. } => "export.diag_link_to_local_file",
+                DiagnosticKind::LinkUnsupported { .. } => "export.diag_link_unsupported",
+                _ => "export.diag_link_outside_project",
+            };
+            return lang.tr_with(key, &[("path", target)]);
         }
     };
     lang.tr(key).to_owned()
