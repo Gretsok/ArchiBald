@@ -16,15 +16,15 @@ const FLOOR: f32 = 1e-4;
 /// Son en mono. `variant` choisit le désaccord, `degree` la hauteur dans la gamme.
 pub(crate) fn render(cue: Cue, timbre: Timbre, variant: usize, degree: u8, rate: u32) -> Vec<f32> {
     let voicing = timbre.voicing();
-    let notes = cue.notes();
     let rate = rate as f32;
-    let tail = (notes.iter())
+    let tail = cue
+        .notes()
         .map(|n| n.delay + n.decay * voicing.length * 7.0)
         .fold(0.0, f32::max);
     let len = (rate * (tail.min(LONGEST) + 0.09)).ceil() as usize;
     let mut out = vec![0.0f32; len];
     let detune = (VARIANTS[variant % VARIANTS.len()] / 1200.0 + semitones(degree) / 12.0).exp2();
-    for note in notes {
+    for note in cue.notes() {
         let start = ((note.delay * rate) as usize).min(len);
         let decay = note.decay * voicing.length;
         for &(ratio, level, span) in voicing.partials {
@@ -50,7 +50,7 @@ pub(crate) fn render(cue: Cue, timbre: Timbre, variant: usize, degree: u8, rate:
                 *sample += (TAU * phase).sin() * note.gain * level * envelope;
             }
         }
-        breath(
+        add_breath(
             &mut out[start..],
             note.gain * note.breath * voicing.breath,
             decay,
@@ -58,12 +58,12 @@ pub(crate) fn render(cue: Cue, timbre: Timbre, variant: usize, degree: u8, rate:
             rate,
         );
     }
-    room(&mut out, rate);
+    add_reflections(&mut out, rate);
     out
 }
 
 /// Souffle filtré de l'attaque.
-fn breath(out: &mut [f32], gain: f32, decay: f32, cutoff: f32, rate: f32) {
+fn add_breath(out: &mut [f32], gain: f32, decay: f32, cutoff: f32, rate: f32) {
     if gain <= 0.0 {
         return;
     }
@@ -84,7 +84,7 @@ fn breath(out: &mut [f32], gain: f32, decay: f32, cutoff: f32, rate: f32) {
 }
 
 /// Deux réflexions sourdes : le son semble posé dans une petite pièce, et non dans l'oreille.
-fn room(out: &mut [f32], rate: f32) {
+fn add_reflections(out: &mut [f32], rate: f32) {
     let dry = out.to_vec();
     let (near, far) = ((0.023 * rate) as usize, (0.037 * rate) as usize);
     let back = |i: usize, delay: usize| i.checked_sub(delay).map_or(0.0, |i| dry[i]);

@@ -1,4 +1,4 @@
-//! CardTransitions décoratives des cartes : apparition, ressort de la sélection, survol.
+//! Animations décoratives des cartes : apparition, ressort de la sélection, survol.
 //!
 //! Tout dépend de l'instant de l'image et de ce qui a changé depuis la précédente. Sans `motion`,
 //! chaque valeur est d'emblée à sa cible et rien ne demande de nouvelle image.

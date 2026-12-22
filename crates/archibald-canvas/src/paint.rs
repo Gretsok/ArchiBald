@@ -77,7 +77,7 @@ pub struct Highlight {
     pub faded: HashSet<NodeId>,
     /// Système qui recevra les nœuds portés : dessiné par-dessus eux, il reste lisible.
     pub target: Option<usize>,
-    /// CardTransitions décoratives permises.
+    /// Animations décoratives permises.
     pub motion: bool,
     /// Flèches nouvelles, par rang, et la part déjà tracée.
     pub traced: HashMap<usize, f32>,
@@ -85,7 +85,7 @@ pub struct Highlight {
 
 /// Silhouette d'une carte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
+enum CardForm {
     /// Rectangle arrondi.
     Sheet,
     /// Bord droit en pointe : un point d'entrée pousse vers la droite.
@@ -94,7 +94,7 @@ enum Form {
     Notch,
 }
 
-impl Form {
+impl CardForm {
     /// Ce que la pointe ou l'encoche prend sur la largeur de la carte.
     fn depth(self) -> f32 {
         match self {
@@ -117,8 +117,8 @@ impl Form {
 
 /// Apparence d'une carte, selon son genre.
 #[derive(Clone, Copy)]
-struct Card {
-    form: Form,
+struct CardStyle {
+    form: CardForm,
     /// Rayon à l'écran.
     radius: f32,
     fill: Color32,
@@ -138,7 +138,7 @@ struct Card {
 /// Forme d'une carte à l'écran. Un rectangle arrondi et un polygone ne se dessinent pas de la même
 /// façon : elle le cache à ceux qui remplissent la carte ou l'entourent.
 struct Silhouette {
-    form: Form,
+    form: CardForm,
     radius: f32,
     /// Profondeur de la pointe ou de l'encoche.
     depth: f32,
@@ -148,7 +148,7 @@ struct Silhouette {
 
 impl Silhouette {
     fn new(kind: NodeKind, zoom: f32, radius: f32, advance: f32) -> Self {
-        let form = Form::of(kind);
+        let form = CardForm::of(kind);
         Self {
             form,
             radius,
@@ -159,15 +159,15 @@ impl Silhouette {
 
     /// Un rectangle arrondi se dessine sans polygone, à moindre coût.
     fn is_sheet(&self) -> bool {
-        self.form == Form::Sheet
+        self.form == CardForm::Sheet
     }
 
     /// Polygone de la silhouette, élargi de `grow` (négatif : rétréci). Il se remplit en éventail
     /// depuis son premier point.
     fn points(&self, rect: Rect, grow: f32) -> Vec<Pos2> {
         match self.form {
-            Form::Notch => self.notch(rect, grow),
-            Form::Arrow | Form::Sheet => self.arrow(rect, grow),
+            CardForm::Notch => self.notched_points(rect, grow),
+            CardForm::Arrow | CardForm::Sheet => self.arrow_points(rect, grow),
         }
     }
 
@@ -175,7 +175,7 @@ impl Silhouette {
     /// premier point : celui-ci est au milieu du bord droit, d'où l'on voit tout le contour. Les
     /// triangles couvrent alors la forme exactement. Le sens horaire compte : egui retournerait
     /// la liste, et changerait de premier point.
-    fn notch(&self, rect: Rect, grow: f32) -> Vec<Pos2> {
+    fn notched_points(&self, rect: Rect, grow: f32) -> Vec<Pos2> {
         let r = rect.expand(grow);
         let round = (self.radius + grow).max(0.0);
         let joint = 3.0 * (self.depth / NOTCH_DEPTH).min(1.0);
@@ -191,7 +191,7 @@ impl Silhouette {
     }
 
     /// Flèche, convexe.
-    fn arrow(&self, rect: Rect, grow: f32) -> Vec<Pos2> {
+    fn arrow_points(&self, rect: Rect, grow: f32) -> Vec<Pos2> {
         let r = rect.expand(grow);
         let tip_x = r.right() - self.depth * 0.05 + self.advance;
         let shoulder = r.right() - self.depth;
@@ -242,7 +242,7 @@ impl Silhouette {
 
 /// Ce que les cartes et leurs flèches partagent pendant une image.
 struct ShownCards<'a> {
-    light: &'a Highlight,
+    highlight: &'a Highlight,
     /// Aspect de chaque carte, par rang.
     looks: Vec<CardLook>,
     /// Partie visible du graphe.
@@ -258,7 +258,7 @@ impl ShownCards<'_> {
     }
 }
 
-pub struct Pencil<'a> {
+pub struct GraphPainter<'a> {
     pub painter: Painter,
     pub view: Rect,
     pub camera: Camera,
@@ -266,17 +266,17 @@ pub struct Pencil<'a> {
     pub flagged: &'a HashSet<EntityId>,
 }
 
-impl Pencil<'_> {
+impl GraphPainter<'_> {
     pub(crate) fn zoom(&self) -> f32 {
         self.camera.zoom
     }
 
-    fn detailed(&self) -> bool {
+    fn shows_details(&self) -> bool {
         self.zoom() >= DETAIL_ZOOM
     }
 
     /// Échelle des signes et pastilles : ils suivent le zoom, sans devenir illisibles ni énormes.
-    fn soft(&self) -> f32 {
+    fn sign_scale(&self) -> f32 {
         self.zoom().clamp(0.6, 1.25)
     }
 
@@ -302,14 +302,14 @@ impl Pencil<'_> {
     }
 
     /// Épaisseur en nombre entier de pixels : un trait net, sans bord grisé.
-    fn weight(&self, width: f32) -> f32 {
+    fn whole_pixel_width(&self, width: f32) -> f32 {
         let ppp = self.painter.pixels_per_point();
         (width * ppp).round().max(1.0) / ppp
     }
 
     /// Épaisseur des flèches de dépendance.
-    fn edge_weight(&self) -> f32 {
-        self.weight(if self.zoom() < 0.3 { 1.0 } else { 1.5 })
+    fn edge_width(&self) -> f32 {
+        self.whole_pixel_width(if self.zoom() < 0.3 { 1.0 } else { 1.5 })
     }
 
     /// Centre d'un trait d'épaisseur impaire : au milieu d'un pixel.
@@ -322,7 +322,7 @@ impl Pencil<'_> {
     }
 
     /// Hauteur dont une carte est soulevée, en points d'écran ; entière une fois posée.
-    fn lift(&self, look: CardLook) -> f32 {
+    fn lift_height(&self, look: CardLook) -> f32 {
         let held = look.pose.held;
         let height = LIFT * look.lift.max(0.0) + HELD_LIFT * held;
         let lift = height * self.zoom().clamp(0.5, 1.0);
@@ -334,7 +334,7 @@ impl Pencil<'_> {
     }
 
     /// Profondeur visible du feuillet sous un système, s'il est dessiné à ce zoom.
-    fn stack(&self) -> f32 {
+    fn under_sheet_depth(&self) -> f32 {
         if self.zoom() < MARK_ZOOM {
             return 0.0;
         }
@@ -343,7 +343,7 @@ impl Pencil<'_> {
 
     /// Lignes fines de la trame, sur des multiples du pas d'accroche. En dézoomant, le pas double
     /// et les lignes qui disparaissent s'effacent d'abord ; toute la trame s'éclaircit au loin.
-    pub fn grid(&self) {
+    pub fn draw_grid(&self) {
         let zoom = self.zoom();
         let mut step = GRID_STEP;
         while step * zoom < GRID_MIN {
@@ -383,23 +383,23 @@ impl Pencil<'_> {
     }
 
     /// Dessine la scène. Vrai si un pointillé avance et demande une autre image.
-    pub fn scene(
+    pub fn draw_scene(
         &self,
         scene: &mut Scene,
-        light: &Highlight,
+        highlight: &Highlight,
         anim: &CardTransitions,
         effects: &mut GestureEffects,
         m: &mut FontMeasure<'_>,
     ) -> bool {
         let looks = (scene.content.nodes.iter().enumerate()).map(|(i, n)| {
-            let selected = light.selected.contains(&n.id);
+            let selected = highlight.selected.contains(&n.id);
             CardLook {
                 pose: effects.pose(n.id),
-                ..anim.look(n.id, selected, light.hovered == Some(i))
+                ..anim.look(n.id, selected, highlight.hovered == Some(i))
             }
         });
         let shown = ShownCards {
-            light,
+            highlight,
             looks: looks.collect(),
             visible: self.camera.visible(self.view).expand(12.0 / self.zoom()),
             flow: anim.motion().then(|| (anim.now() * FLOW_SPEED) as f32),
@@ -407,12 +407,13 @@ impl Pencil<'_> {
         let looks = &shown.looks;
         let mut out = Vec::new();
         // Sous les flèches et les cartes : un effet ne cache jamais rien.
-        self.gesture_effects(effects, &mut out);
-        let mut late = Vec::new();
-        self.type_arrows(scene, &shown, false, &mut out);
-        let is_lit = |i: usize| light.hovered_edge == Some(i) || light.selected_edge == Some(i);
+        self.draw_gesture_effects(effects, &mut out);
+        let mut above_arrows = Vec::new();
+        self.draw_type_arrows(scene, &shown, false, &mut out);
+        let is_lit =
+            |i: usize| highlight.hovered_edge == Some(i) || highlight.selected_edge == Some(i);
         let edges = scene.content.edges.len();
-        if !self.flagged.is_empty() || scene.marks.any_edge() {
+        if !self.flagged.is_empty() || scene.marks.has_edge() {
             let flagged = self.flagged;
             scene.place_signs(|kind| match kind {
                 EdgeKind::Direct { id, .. } => flagged.contains(&EntityId::Dependency(*id)),
@@ -425,57 +426,57 @@ impl Pencil<'_> {
             .filter(|i| !is_lit(*i))
             .chain((0..edges).filter(|i| is_lit(*i)))
         {
-            flowing |= self.edge(scene, i, &shown, &mut out, &mut late);
+            flowing |= self.draw_edge(scene, i, &shown, &mut out, &mut above_arrows);
         }
-        out.append(&mut late);
+        out.append(&mut above_arrows);
         let is_top = |i: usize| {
-            light.selected.contains(&scene.content.nodes[i].id)
-                || light.hovered == Some(i)
-                || light.focused == Some(i)
+            highlight.selected.contains(&scene.content.nodes[i].id)
+                || highlight.hovered == Some(i)
+                || highlight.focused == Some(i)
         };
-        let is_target = |i: usize| light.target == Some(i);
+        let is_target = |i: usize| highlight.target == Some(i);
         let nodes = 0..scene.rects.len();
         let order: Vec<usize> = nodes
             .clone()
             .filter(|i| !is_top(*i) && !is_target(*i))
             .chain(nodes.filter(|i| is_top(*i) && !is_target(*i)))
-            .chain(light.target)
+            .chain(highlight.target)
             .filter(|i| {
                 let rect = scene.rects[*i].translate(looks[*i].pose.offset);
                 rect.expand(16.0).intersects(shown.visible)
             })
             .collect();
-        self.departed_cards(effects, m, &mut out);
+        self.draw_departed_cards(effects, m, &mut out);
         for i in order {
             let start = out.len();
-            self.node(scene, i, light, looks[i], m, &mut out);
-            if light.faded.contains(&scene.content.nodes[i].id) {
+            self.draw_card(scene, i, highlight, looks[i], m, &mut out);
+            if highlight.faded.contains(&scene.content.nodes[i].id) {
                 fade_all(&mut out[start..], FADED_INK);
             }
             let center = self.rect(scene.rects[i]).center();
             let scale = looks[i].pose.scale;
             // Une carte qui jaillit prend corps deux fois plus vite.
             let hurry = if scale == 1.0 { 1.0 } else { 2.0 };
-            appear(&mut out[start..], center, looks[i].appear * hurry);
+            grow_in(&mut out[start..], center, looks[i].appear * hurry);
             if scale != 1.0 {
-                let center = center + self.drift(looks[i]);
-                resize(&mut out[start..], center, scale);
+                let center = center + self.screen_offset(looks[i]);
+                scale_shapes(&mut out[start..], center, scale);
             }
         }
-        self.type_arrows(scene, &shown, true, &mut out);
-        self.handles(scene, light, looks, &mut out);
+        self.draw_type_arrows(scene, &shown, true, &mut out);
+        self.draw_link_handles(scene, highlight, looks, &mut out);
         self.painter.extend(out);
         flowing
     }
 
     /// Écart d'une carte à sa place, à l'écran, sans son soulèvement.
-    fn drift(&self, look: CardLook) -> Vec2 {
+    fn screen_offset(&self, look: CardLook) -> Vec2 {
         look.pose.offset * self.zoom()
     }
 
     /// Contour d'une carte de ce genre, élargi de `grow`.
     pub(crate) fn contour(&self, rect: Rect, kind: NodeKind, grow: f32, stroke: Stroke) -> Shape {
-        let radius = self.card(kind).radius;
+        let radius = self.card_style(kind).radius;
         let shape = Silhouette::new(kind, self.zoom(), radius, 0.0);
         shape.stroked(rect, grow, stroke, StrokeKind::Middle)
     }
@@ -483,7 +484,7 @@ impl Pencil<'_> {
     // --- Flèches ---
 
     /// De combien le bout `at` d'une flèche suit sa carte, déplacée ou agrandie à l'écran.
-    fn pull(&self, rect: Rect, look: CardLook, at: Option<&Pos2>) -> Vec2 {
+    fn end_shift(&self, rect: Rect, look: CardLook, at: Option<&Pos2>) -> Vec2 {
         let pose = look.pose;
         match at {
             Some(at) if pose.offset != Vec2::ZERO || pose.scale != 1.0 => {
@@ -495,7 +496,7 @@ impl Pencil<'_> {
 
     /// Fait suivre leurs cartes aux deux bouts d'un tracé. Vide si rien ne bouge ; sinon le
     /// déplacement de chaque point.
-    fn follow(
+    fn shift_to_cards(
         &self,
         scene: &Scene,
         looks: &[CardLook],
@@ -503,12 +504,12 @@ impl Pencil<'_> {
         route: &Route,
         points: &mut [Pos2],
     ) -> Vec<Vec2> {
-        let start = self.pull(scene.rects[from], looks[from], route.points.first());
-        let end = self.pull(scene.rects[to], looks[to], route.points.last());
+        let start = self.end_shift(scene.rects[from], looks[from], route.points.first());
+        let end = self.end_shift(scene.rects[to], looks[to], route.points.last());
         if start == Vec2::ZERO && end == Vec2::ZERO {
             return Vec::new();
         }
-        let shifts = spread(points, start, end);
+        let shifts = spread_shift(points, start, end);
         for (point, shift) in points.iter_mut().zip(&shifts) {
             *point += *shift;
         }
@@ -516,7 +517,7 @@ impl Pencil<'_> {
     }
 
     /// Tracé d'écran aux coudes arrondis.
-    fn bend(&self, points: &[Pos2]) -> Vec<Pos2> {
+    fn rounded_path(&self, points: &[Pos2]) -> Vec<Pos2> {
         let radius = BEND * self.zoom().min(1.0);
         let mut out = Vec::with_capacity(points.len() * 4);
         for (i, at) in points.iter().enumerate() {
@@ -599,41 +600,46 @@ impl Pencil<'_> {
 
     /// Une dépendance. Ses textes et ses signes vont dans `late`, peint après toutes les flèches.
     /// Vrai si son pointillé avance.
-    fn edge(
+    fn draw_edge(
         &self,
         scene: &Scene,
         i: usize,
         shown: &ShownCards<'_>,
         out: &mut Vec<Shape>,
-        late: &mut Vec<Shape>,
+        above_arrows: &mut Vec<Shape>,
     ) -> bool {
-        let ShownCards { light, looks, .. } = shown;
+        let ShownCards {
+            highlight, looks, ..
+        } = shown;
         let route = scene.edge_route(i);
-        if !bounds(&route.points).intersects(shown.visible) {
+        if !bounds_of_points(&route.points).intersects(shown.visible) {
             return false;
         }
-        let (start, late_start) = (out.len(), late.len());
+        let (start, above_start) = (out.len(), above_arrows.len());
         let p = self.palette;
         let edge = &scene.content.edges[i];
-        let selected = light.selected_edge == Some(i);
-        let hovered = light.hovered_edge == Some(i);
+        let selected = highlight.selected_edge == Some(i);
+        let hovered = highlight.hovered_edge == Some(i);
         let mark = scene.marks.of_edge(i);
         let grouped = matches!(edge.kind, EdgeKind::Grouped(_));
         let width = if selected {
-            self.weight(2.5)
+            self.whole_pixel_width(2.5)
         } else {
-            self.edge_weight()
+            self.edge_width()
         };
-        let lifts = (self.lift(looks[edge.from]), self.lift(looks[edge.to]));
+        let lifts = (
+            self.lift_height(looks[edge.from]),
+            self.lift_height(looks[edge.to]),
+        );
         let (mut points, shifts) = self.lifted_route(route, width, lifts, scene.edge_notches(i));
         let ends = (edge.from, edge.to);
-        let pulled = self.follow(scene, looks, ends, route, &mut points);
+        let pulled = self.shift_to_cards(scene, looks, ends, route, &mut points);
 
         // La pointe touche la carte, sous le feuillet d'un système si elle arrive par-dessous.
         let n = route.to.normal();
         let mut gap = 0.5;
-        if route.to == Side::Bottom && self.card(scene.content.nodes[edge.to].kind()).stack {
-            gap += self.stack();
+        if route.to == Side::Bottom && self.card_style(scene.content.nodes[edge.to].kind()).stack {
+            gap += self.under_sheet_depth();
         }
         let (length, half) = self.head_size();
         let Some(&end) = points.last() else {
@@ -641,12 +647,12 @@ impl Pencil<'_> {
         };
         let mut tip = end + n * gap;
         shorten_end(&mut points, gap + length * 0.6);
-        let mut path = self.bend(&points);
+        let mut path = self.rounded_path(&points);
         // Une flèche nouvelle se trace, sa pointe en tête.
         let mut back = n;
-        let traced = light.traced.get(&i).copied();
+        let traced = highlight.traced.get(&i).copied();
         if let Some(part) = traced {
-            let Some(dir) = cut_path(&mut path, part) else {
+            let Some(dir) = keep_path_start(&mut path, part) else {
                 return false;
             };
             back = -dir;
@@ -660,7 +666,7 @@ impl Pencil<'_> {
             _ if hovered => p.ink_soft,
             _ => p.control,
         };
-        if light.focused_edge == Some(i) {
+        if highlight.focused_edge == Some(i) {
             out.push(Shape::line(
                 path.clone(),
                 Stroke::new(width + 8.0, p.pencil),
@@ -677,19 +683,19 @@ impl Pencil<'_> {
         let mut flowing = false;
         match mark {
             // Pointillé serré, distinct du tireté des dépendances regroupées.
-            Some(ChangeMark::Removed) => self.dashes(&path, stroke, 4.0, 4.0, out),
+            Some(ChangeMark::Removed) => self.draw_dashes(&path, stroke, 4.0, 4.0, out),
             Some(ChangeMark::Added) if !selected => {
                 let offset = shown.flow.unwrap_or(0.0);
-                let any = self.dots(&path, color, width * 0.75, offset, out);
+                let any = self.draw_dots(&path, color, width * 0.75, offset, out);
                 flowing = any && shown.flow.is_some();
             }
-            _ if grouped => self.dashes(&path, stroke, 8.0, 5.0, out),
+            _ if grouped => self.draw_dashes(&path, stroke, 8.0, 5.0, out),
             _ => out.push(Shape::line(path, stroke)),
         }
         let round = if self.zoom() < SHADOW_ZOOM { 0.0 } else { 1.6 };
-        out.push(head(tip, back, length, half, round, color));
+        out.push(arrow_head(tip, back, length, half, round, color));
 
-        if self.detailed()
+        if self.shows_details()
             && let Some(label) = &scene.labels[i]
         {
             // La pastille déborde d'un point en haut et en bas : la place réservée l'y autorise.
@@ -706,41 +712,48 @@ impl Pencil<'_> {
                 (pulled, None) => pulled[pulled.len() / 2],
             };
             let rect = screen.translate(vec2(0.0, dy) + pull);
-            self.label(&label.text, rect, selected, hovered, late);
+            self.draw_edge_label(&label.text, rect, selected, hovered, above_arrows);
             let mut aside = rect.left_center();
             if let Some(mark) = mark {
-                let size = pill_size(self.soft());
+                let size = pill_size(self.sign_scale());
                 let at = aside - vec2(size.x / 2.0 + 5.0, 0.0);
-                self.mark_pill(at, mark, late);
+                self.draw_mark(at, mark, above_arrows);
                 aside.x -= size.x + 5.0;
             }
-            if self.edge_flagged(scene, i) {
-                self.alert(
-                    aside - vec2(11.0 * self.soft(), 0.0),
-                    14.0 * self.soft(),
-                    late,
+            if self.is_edge_flagged(scene, i) {
+                self.draw_alert(
+                    aside - vec2(11.0 * self.sign_scale(), 0.0),
+                    14.0 * self.sign_scale(),
+                    above_arrows,
                 );
             }
         } else if self.zoom() >= MARK_ZOOM {
-            let middle = scene.sign_place(i);
+            let middle = scene.sign_position(i);
             if shown.visible.contains(middle) {
                 let at = self.point(middle);
                 if let Some(mark) = mark {
-                    self.mark_pill(at, mark, late);
+                    self.draw_mark(at, mark, above_arrows);
                 }
-                if self.edge_flagged(scene, i) {
-                    let aside = if mark.is_some() { 22.0 } else { 0.0 } * self.soft();
-                    self.alert(at - vec2(aside, 0.0), 14.0 * self.soft(), late);
+                if self.is_edge_flagged(scene, i) {
+                    let aside = if mark.is_some() { 22.0 } else { 0.0 } * self.sign_scale();
+                    self.draw_alert(
+                        at - vec2(aside, 0.0),
+                        14.0 * self.sign_scale(),
+                        above_arrows,
+                    );
                 }
             }
         }
         let opacity = shown.arrow_opacity(edge.from, edge.to);
         fade_all(&mut out[start..], opacity);
-        fade_all(&mut late[late_start..], opacity * traced.unwrap_or(1.0));
+        fade_all(
+            &mut above_arrows[above_start..],
+            opacity * traced.unwrap_or(1.0),
+        );
         flowing
     }
 
-    fn edge_flagged(&self, scene: &Scene, i: usize) -> bool {
+    fn is_edge_flagged(&self, scene: &Scene, i: usize) -> bool {
         match &scene.content.edges[i].kind {
             EdgeKind::Direct { id, .. } => self.flagged.contains(&EntityId::Dependency(*id)),
             EdgeKind::Grouped(_) => false,
@@ -748,7 +761,14 @@ impl Pencil<'_> {
     }
 
     /// Texte d'une flèche, dans une pastille qui interrompt son trait.
-    fn label(&self, text: &str, rect: Rect, selected: bool, hovered: bool, out: &mut Vec<Shape>) {
+    fn draw_edge_label(
+        &self,
+        text: &str,
+        rect: Rect,
+        selected: bool,
+        hovered: bool,
+        out: &mut Vec<Shape>,
+    ) {
         let p = self.palette;
         let radius = (rect.height() / 2.0).min(10.0 * self.zoom().min(1.0));
         let (fill, ring, ink) = if selected {
@@ -779,8 +799,8 @@ impl Pencil<'_> {
     }
 
     /// Tireté limité à la partie visible du tracé : une flèche peut être immense.
-    fn dashes(&self, path: &[Pos2], stroke: Stroke, on: f32, off: f32, out: &mut Vec<Shape>) {
-        self.pattern(path, on + off, 0.0, |from, dir, at, length| {
+    fn draw_dashes(&self, path: &[Pos2], stroke: Stroke, on: f32, off: f32, out: &mut Vec<Shape>) {
+        self.visit_pattern(path, on + off, 0.0, |from, dir, at, length| {
             let (start, end) = (at.max(0.0), (at + on).min(length));
             if end > start {
                 out.push(Shape::line_segment(
@@ -792,7 +812,7 @@ impl Pencil<'_> {
     }
 
     /// Pointillé de points ronds. Vrai si au moins un point est visible.
-    fn dots(
+    fn draw_dots(
         &self,
         path: &[Pos2],
         color: Color32,
@@ -801,7 +821,7 @@ impl Pencil<'_> {
         out: &mut Vec<Shape>,
     ) -> bool {
         let mut any = false;
-        self.pattern(path, FLOW_GAP, offset, |from, dir, at, length| {
+        self.visit_pattern(path, FLOW_GAP, offset, |from, dir, at, length| {
             if (0.0..=length).contains(&at) {
                 out.push(Shape::circle_filled(from + dir * at, radius, color));
                 any = true;
@@ -813,7 +833,7 @@ impl Pencil<'_> {
     /// Parcourt les motifs de période `period` le long de la partie visible du tracé, décalés de
     /// `offset` vers son arrivée. `visit` reçoit le départ et la direction du segment, la position
     /// du motif sur ce segment et sa longueur.
-    fn pattern(
+    fn visit_pattern(
         &self,
         path: &[Pos2],
         period: f32,
@@ -850,19 +870,27 @@ impl Pencil<'_> {
         }
     }
 
-    fn type_arrows(&self, scene: &Scene, shown: &ShownCards<'_>, lit: bool, out: &mut Vec<Shape>) {
+    fn draw_type_arrows(
+        &self,
+        scene: &Scene,
+        shown: &ShownCards<'_>,
+        lit: bool,
+        out: &mut Vec<Shape>,
+    ) {
         if self.zoom() < MARK_ZOOM {
             return;
         }
-        let ShownCards { light, looks, .. } = shown;
+        let ShownCards {
+            highlight, looks, ..
+        } = shown;
         let is_lit = |i: usize| {
-            light.hovered == Some(i)
-                || light.focused == Some(i)
-                || light.selected.contains(&scene.content.nodes[i].id)
+            highlight.hovered == Some(i)
+                || highlight.focused == Some(i)
+                || highlight.selected.contains(&scene.content.nodes[i].id)
         };
         for (i, arrow) in scene.types.iter().enumerate() {
             let route = scene.type_route(i);
-            let is_visible = bounds(&route.points).intersects(shown.visible);
+            let is_visible = bounds_of_points(&route.points).intersects(shown.visible);
             if !is_visible || (is_lit(arrow.from) || is_lit(arrow.to)) != lit {
                 continue;
             }
@@ -873,10 +901,13 @@ impl Pencil<'_> {
                 self.palette.pencil_faint()
             };
             let stroke = Stroke::new(1.0, color);
-            let lifts = (self.lift(looks[arrow.from]), self.lift(looks[arrow.to]));
+            let lifts = (
+                self.lift_height(looks[arrow.from]),
+                self.lift_height(looks[arrow.to]),
+            );
             let (mut points, _) = self.lifted_route(route, 1.0, lifts, scene.type_notches(i));
-            self.follow(scene, looks, (arrow.from, arrow.to), route, &mut points);
-            out.push(Shape::line(self.bend(&points), stroke));
+            self.shift_to_cards(scene, looks, (arrow.from, arrow.to), route, &mut points);
+            out.push(Shape::line(self.rounded_path(&points), stroke));
             if let (Some(first), Some(last)) = (points.first(), points.last()) {
                 let n = route.to.normal();
                 let size = (7.0 * self.zoom()).clamp(3.0, 9.0);
@@ -884,7 +915,7 @@ impl Pencil<'_> {
                 let tip = *last + n * 0.5;
                 out.push(Shape::line(
                     vec![tip + n * size + wing, tip, tip + n * size - wing],
-                    Stroke::new(self.weight(1.5), color),
+                    Stroke::new(self.whole_pixel_width(1.5), color),
                 ));
                 let dot = (2.2 * self.zoom()).clamp(1.2, 3.0);
                 out.push(Shape::circle_filled(*first, dot, color));
@@ -895,11 +926,11 @@ impl Pencil<'_> {
 
     // --- Cartes ---
 
-    pub(crate) fn node(
+    pub(crate) fn draw_card(
         &self,
         scene: &mut Scene,
         i: usize,
-        light: &Highlight,
+        highlight: &Highlight,
         look: CardLook,
         m: &mut FontMeasure<'_>,
         out: &mut Vec<Shape>,
@@ -907,17 +938,17 @@ impl Pencil<'_> {
         let p = self.palette;
         let id = scene.content.nodes[i].id;
         let kind = scene.content.nodes[i].kind();
-        let card = self.card(kind);
+        let card = self.card_style(kind);
         let mark = scene.marks.of_node(id);
         let removed = mark == Some(ChangeMark::Removed);
         let rect = self
             .rect(scene.rects[i])
-            .translate(self.drift(look) - vec2(0.0, self.lift(look)));
+            .translate(self.screen_offset(look) - vec2(0.0, self.lift_height(look)));
         let lift = look.lift.max(0.0);
         let zoom = self.zoom();
         // La pointe d'un point d'entrée s'avance au survol ; rien ne bouge sans animations. Une
         // encoche reste en place : les flèches y sont logées.
-        let advance = if card.form == Form::Arrow && light.motion {
+        let advance = if card.form == CardForm::Arrow && highlight.motion {
             3.0 * zoom.min(1.0) * look.hover
         } else {
             0.0
@@ -930,34 +961,34 @@ impl Pencil<'_> {
             out.push(shape.stroked(rect, 2.0, halo, StrokeKind::Outside));
         }
         if !removed && zoom >= SHADOW_ZOOM {
-            self.card_shadows(rect, &card, &shape, look, out);
+            self.draw_card_shadows(rect, &card, &shape, look, out);
         }
         let outline = card.rest.lerp_to_gamma(card.hovered, 0.6 * look.hover);
-        let stack = self.stack();
+        let stack = self.under_sheet_depth();
         if card.stack && stack > 0.0 {
-            self.under_sheet(rect, card.radius, stack, (!removed).then_some(outline), out);
+            self.draw_under_sheet(rect, card.radius, stack, (!removed).then_some(outline), out);
         }
         let fill = match mark {
             Some(ChangeMark::Added) => card.fill.lerp_to_gamma(p.added, 0.05),
             _ => card.fill,
         };
         // De loin, rien ne touche le bord : fond et contour se dessinent d'un seul trait.
-        let ringed = mark.is_none() && !self.detailed() && !card.dashed && !card.double;
+        let ringed = mark.is_none() && !self.shows_details() && !card.dashed && !card.double;
         let ring = if ringed {
-            Stroke::new(self.weight(card.width), outline)
+            Stroke::new(self.whole_pixel_width(card.width), outline)
         } else {
             Stroke::NONE
         };
         out.push(shape.filled(rect, fill, ring));
         if kind == NodeKind::System(SystemKind::External) && zoom >= SHADOW_ZOOM {
-            self.band(rect, card.radius, out);
+            self.draw_external_band(rect, card.radius, out);
         }
 
         let content = out.len();
-        if self.detailed() {
-            self.node_detail(scene, i, rect, out);
+        if self.shows_details() {
+            self.draw_card_details(scene, i, rect, out);
         } else {
-            self.far_node(scene, i, rect, m, out);
+            self.draw_far_card(scene, i, rect, m, out);
         }
         if removed {
             fade_all(&mut out[content..], REMOVED_INK);
@@ -965,23 +996,23 @@ impl Pencil<'_> {
 
         match mark {
             Some(ChangeMark::Removed) => {
-                let stroke = Stroke::new(self.weight(1.5), p.removed);
+                let stroke = Stroke::new(self.whole_pixel_width(1.5), p.removed);
                 let outline = shape.outline(rect, -stroke.width / 2.0);
-                self.dashes(&outline, stroke, 6.0, 4.0, out);
+                self.draw_dashes(&outline, stroke, 6.0, 4.0, out);
             }
             Some(mark) => {
-                let stroke = Stroke::new(self.weight(1.5), p.mark(mark));
+                let stroke = Stroke::new(self.whole_pixel_width(1.5), p.mark(mark));
                 out.push(shape.stroked(rect, 0.0, stroke, StrokeKind::Inside));
             }
-            None if !ringed => self.outline(rect, &card, &shape, outline, out),
+            None if !ringed => self.draw_outline(rect, &card, &shape, outline, out),
             None => {}
         }
         if lift > 0.0 {
             let ink = Stroke::new(2.0, p.accent.gamma_multiply(lift.min(1.0)));
             out.push(shape.stroked(rect, 0.0, ink, StrokeKind::Outside));
         }
-        if light.focused == Some(i) {
-            let gap = if light.selected.contains(&id) {
+        if highlight.focused == Some(i) {
+            let gap = if highlight.selected.contains(&id) {
                 9.0
             } else {
                 3.0
@@ -989,16 +1020,16 @@ impl Pencil<'_> {
             let ink = Stroke::new(2.0, p.pencil);
             out.push(shape.stroked(rect, gap, ink, StrokeKind::Outside));
         }
-        if !shape.is_sheet() && light.motion && look.pulse < 1.0 && self.detailed() {
-            self.pulse(scene, i, rect, look.pulse, out);
+        if !shape.is_sheet() && highlight.motion && look.pulse < 1.0 && self.shows_details() {
+            self.draw_hover_pulse(scene, i, rect, look.pulse, out);
         }
-        self.card_signs(scene, i, rect, &shape, out);
+        self.draw_card_signs(scene, i, rect, &shape, out);
     }
 
-    fn card_shadows(
+    fn draw_card_shadows(
         &self,
         rect: Rect,
-        card: &Card,
+        card: &CardStyle,
         shape: &Silhouette,
         look: CardLook,
         out: &mut Vec<Shape>,
@@ -1006,9 +1037,9 @@ impl Pencil<'_> {
         // Sous une flèche, l'ombre d'un rectangle qui s'arrête avant la pointe ; sous une
         // encoche, d'un rectangle qui commence dedans.
         let under = match shape.form {
-            Form::Arrow => rect.with_max_x(rect.right() - shape.depth * 0.7),
-            Form::Notch => rect.with_min_x(rect.left() + shape.depth * 0.7),
-            Form::Sheet => rect,
+            CardForm::Arrow => rect.with_max_x(rect.right() - shape.depth * 0.7),
+            CardForm::Notch => rect.with_min_x(rect.left() + shape.depth * 0.7),
+            CardForm::Sheet => rect,
         };
         // L'ombre de contact tient dans un pixel : de loin, le contour suffit à la remplacer.
         if self.zoom() >= CONTACT_ZOOM && card.contact {
@@ -1024,7 +1055,7 @@ impl Pencil<'_> {
     }
 
     /// Feuillet qui dépasse de `depth` sous un système ; sans `outline`, le système est retiré.
-    fn under_sheet(
+    fn draw_under_sheet(
         &self,
         rect: Rect,
         radius: f32,
@@ -1042,12 +1073,12 @@ impl Pencil<'_> {
         if outline.is_none() {
             let stroke = Stroke::new(1.0, p.removed.gamma_multiply(REMOVED_INK));
             let outline = rounded_outline(under.shrink(0.5), radius);
-            self.dashes(&outline, stroke, 6.0, 4.0, out);
+            self.draw_dashes(&outline, stroke, 6.0, 4.0, out);
         }
     }
 
     /// Signes à cheval sur le bord d'une carte : son changement, ceux de son contenu, une alerte.
-    fn card_signs(
+    fn draw_card_signs(
         &self,
         scene: &Scene,
         i: usize,
@@ -1056,35 +1087,35 @@ impl Pencil<'_> {
         out: &mut Vec<Shape>,
     ) {
         let node = &scene.content.nodes[i];
-        let soft = self.soft();
+        let soft = self.sign_scale();
         if let Some(mark) = scene.marks.of_node(node.id) {
             // Côté droit, avant la pointe d'une flèche.
             let shift = match shape.form {
-                Form::Arrow => shape.depth,
-                Form::Notch | Form::Sheet => 0.0,
+                CardForm::Arrow => shape.depth,
+                CardForm::Notch | CardForm::Sheet => 0.0,
             };
             let at = pos2(rect.right() - 22.0 * soft - shift, rect.top());
-            self.mark_pill(at, mark, out);
+            self.draw_mark(at, mark, out);
         }
-        let inside = scene.marks.inside(node.id);
+        let inside = scene.marks.inner_change_count(node.id);
         if inside > 0 {
             // Pastille creuse sur le bord inférieur : le changement est à l'intérieur.
             let at = pos2(rect.right() - 26.0 * soft, rect.bottom());
-            self.inside_pill(at, inside, out);
+            self.draw_inner_change_count(at, inside, out);
         }
         if node.is_flagged(self.flagged) {
             // Côté gauche : le nom reste lisible.
             let at = pos2(rect.left() + 20.0 * soft, rect.top() - 1.0);
-            self.alert(at, 16.0 * soft, out);
+            self.draw_alert(at, 16.0 * soft, out);
         }
     }
 
     /// Apparence d'une carte selon son genre. Le système classique est la référence ; tout ce
     /// qui s'en écarte le désigne comme « autre chose », jamais par la couleur seule.
-    fn card(&self, kind: NodeKind) -> Card {
+    fn card_style(&self, kind: NodeKind) -> CardStyle {
         let p = self.palette;
-        let card = Card {
-            form: Form::of(kind),
+        let card = CardStyle {
+            form: CardForm::of(kind),
             radius: self.corner_radius(RADIUS_CARD),
             fill: p.sheet,
             rest: p.rule,
@@ -1096,12 +1127,12 @@ impl Pencil<'_> {
             dashed: false,
             double: false,
         };
-        let marked = Card {
+        let marked = CardStyle {
             rest: p.control,
             hovered: p.ink_soft,
             ..card
         };
-        let colored = |color| Card {
+        let colored = |color| CardStyle {
             rest: color,
             hovered: color,
             width: 1.5,
@@ -1111,21 +1142,21 @@ impl Pencil<'_> {
             return card;
         };
         match kind {
-            SystemKind::Standard => Card {
+            SystemKind::Standard => CardStyle {
                 stack: true,
                 ..card
             },
-            SystemKind::Application => Card {
+            SystemKind::Application => CardStyle {
                 stack: true,
                 double: true,
                 ..marked
             },
-            SystemKind::External => Card {
+            SystemKind::External => CardStyle {
                 fill: p.sheet_alt,
                 soft: false,
                 ..marked
             },
-            SystemKind::Action => Card {
+            SystemKind::Action => CardStyle {
                 radius: self.corner_radius(theme::RADIUS_CONTROL),
                 ..marked
             },
@@ -1134,7 +1165,7 @@ impl Pencil<'_> {
             | SystemKind::File
             | SystemKind::Message
             | SystemKind::Notification => colored(p.exit),
-            SystemKind::Reference => Card {
+            SystemKind::Reference => CardStyle {
                 fill: p.reference_fill(),
                 width: 1.5,
                 soft: false,
@@ -1146,20 +1177,20 @@ impl Pencil<'_> {
     }
 
     /// Contour d'une carte au repos ou survolée.
-    fn outline(
+    fn draw_outline(
         &self,
         rect: Rect,
-        card: &Card,
+        card: &CardStyle,
         shape: &Silhouette,
         color: Color32,
         out: &mut Vec<Shape>,
     ) {
-        let stroke = Stroke::new(self.weight(card.width), color);
+        let stroke = Stroke::new(self.whole_pixel_width(card.width), color);
         if card.dashed {
             // Tirets d'au moins un pixel : on lit encore « ce n'est pas ici » de loin.
             let scale = self.zoom().clamp(0.5, 1.0);
             let outline = shape.outline(rect, -stroke.width / 2.0);
-            self.dashes(&outline, stroke, 6.0 * scale, 4.0 * scale, out);
+            self.draw_dashes(&outline, stroke, 6.0 * scale, 4.0 * scale, out);
         } else {
             out.push(shape.stroked(rect, 0.0, stroke, StrokeKind::Inside));
         }
@@ -1172,11 +1203,11 @@ impl Pencil<'_> {
     }
 
     /// Bande en tête d'un système externe : hachurée de près, pleine de loin.
-    fn band(&self, rect: Rect, radius: f32, out: &mut Vec<Shape>) {
+    fn draw_external_band(&self, rect: Rect, radius: f32, out: &mut Vec<Shape>) {
         let p = self.palette;
         let zoom = self.zoom();
         let corners = top_corners(radius);
-        if !self.detailed() {
+        if !self.shows_details() {
             let height = (6.0 * zoom.max(0.5)).max(3.0);
             let band = Rect::from_min_size(rect.min, vec2(rect.width(), height));
             out.push(Shape::Rect(RectShape::filled(band, corners, p.hatch())));
@@ -1213,7 +1244,14 @@ impl Pencil<'_> {
     }
 
     /// Anneau qui part de la pastille d'un point d'entrée ou de sortie quand on le survole, une fois.
-    fn pulse(&self, scene: &Scene, i: usize, rect: Rect, progress: f32, out: &mut Vec<Shape>) {
+    fn draw_hover_pulse(
+        &self,
+        scene: &Scene,
+        i: usize,
+        rect: Rect,
+        progress: f32,
+        out: &mut Vec<Shape>,
+    ) {
         let Some(pill) = scene.layouts[i].pill else {
             return;
         };
@@ -1230,7 +1268,7 @@ impl Pencil<'_> {
     }
 
     /// De loin : silhouette, contour et icône ; le nom seul, centré.
-    fn far_node(
+    fn draw_far_card(
         &self,
         scene: &mut Scene,
         i: usize,
@@ -1244,8 +1282,8 @@ impl Pencil<'_> {
         let kind = node.kind();
         // Encore plus loin, formes et contours seulement.
         let icon = (zoom >= SHADOW_ZOOM).then(|| kind_icon(kind)).flatten();
-        let form = Form::of(kind);
-        let pill = form != Form::Sheet;
+        let form = CardForm::of(kind);
+        let pill = form != CardForm::Sheet;
         let mark = match (icon, pill) {
             (Some(_), true) => 20.0,
             (Some(_), false) => 14.0,
@@ -1261,8 +1299,8 @@ impl Pencil<'_> {
         room.x -= depth;
         let mut center_x = rect.center().x
             + match form {
-                Form::Notch => depth / 2.0,
-                Form::Arrow | Form::Sheet => -depth / 2.0,
+                CardForm::Notch => depth / 2.0,
+                CardForm::Arrow | CardForm::Sheet => -depth / 2.0,
             };
         // L'icône prend sa place d'un seul côté : le nom garde le reste, sur deux lignes s'il le
         // faut, comme celui d'un système.
@@ -1287,10 +1325,10 @@ impl Pencil<'_> {
         let square = Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(mark));
         if pill {
             let tone = match form {
-                Form::Notch => Tone::Exit,
-                Form::Arrow | Form::Sheet => Tone::Entry,
+                CardForm::Notch => Tone::Exit,
+                CardForm::Arrow | CardForm::Sheet => Tone::Entry,
             };
-            self.pill(icon, tone, square.center(), mark / 2.0, mark * 0.6, out);
+            self.draw_pill(icon, tone, square.center(), mark / 2.0, mark * 0.6, out);
         } else {
             let color = match kind {
                 NodeKind::System(SystemKind::Reference) => p.ink_soft,
@@ -1311,7 +1349,7 @@ impl Pencil<'_> {
         Shape::Rect(RectShape::filled(rect, radius, shadow.color).with_blur_width(blur))
     }
 
-    fn node_detail(&self, scene: &mut Scene, i: usize, rect: Rect, out: &mut Vec<Shape>) {
+    fn draw_card_details(&self, scene: &mut Scene, i: usize, rect: Rect, out: &mut Vec<Shape>) {
         let p = self.palette;
         let zoom = self.zoom();
         let layout = &scene.layouts[i];
@@ -1329,13 +1367,13 @@ impl Pencil<'_> {
             let rule = Stroke::new(1.0, p.rule);
             out.push(Shape::hline(rect.x_range(), row(layout.header), rule));
         }
-        let bands = scene.marks.bands(scene.content.nodes[i].id, layout);
+        let bands = scene.marks.member_bands(scene.content.nodes[i].id, layout);
         for &(top, bottom, mark) in &bands {
             let band = Rect::from_x_y_ranges(rect.x_range().shrink(1.0), row(top)..=row(bottom));
             let tint = p.sheet.lerp_to_gamma(p.mark(mark), 0.12);
             out.push(Shape::rect_filled(band, 0, tint));
             let at = pos2(rect.left() + 7.0 * zoom, rect.top() + (top + 9.0) * zoom);
-            sign(at, 3.0 * zoom, mark, p.mark(mark), out);
+            mark_symbol(at, 3.0 * zoom, mark, p.mark(mark), out);
         }
         for separator in &layout.separators {
             match *separator {
@@ -1349,13 +1387,13 @@ impl Pencil<'_> {
                     let y = row(y);
                     let line = [pos2(range.min, y), pos2(range.max, y)];
                     let (on, off) = (6.0 * zoom.min(1.0), 4.0 * zoom.min(1.0));
-                    self.dashes(&line, Stroke::new(1.0, p.rule), on, off, out);
+                    self.draw_dashes(&line, Stroke::new(1.0, p.rule), on, off, out);
                 }
                 // La liste est close : un trait plein, arrêté par deux butées.
                 Separator::ClosedList(y) => {
                     let range = rect.x_range().shrink(14.0 * zoom);
                     let y = row(y);
-                    let stroke = Stroke::new(self.weight(1.5), p.control);
+                    let stroke = Stroke::new(self.whole_pixel_width(1.5), p.control);
                     let stop = 3.0 * zoom;
                     out.push(Shape::hline(range, y, stroke));
                     for x in [range.min, range.max] {
@@ -1364,7 +1402,7 @@ impl Pencil<'_> {
                 }
             }
         }
-        self.decorations(&scene.layouts[i], rect, out);
+        self.draw_decorations(&scene.layouts[i], rect, out);
         let step = zoom_step(zoom);
         scene.texts[i].full(self.painter.ctx(), &scene.layouts[i], step, p);
         for (line, galley) in scene.layouts[i].lines.iter().zip(&scene.texts[i].galleys) {
@@ -1387,7 +1425,7 @@ impl Pencil<'_> {
             NodeBody::System(system) => {
                 if system.strict {
                     let band = kind == NodeKind::System(SystemKind::External);
-                    self.padlock(self.badge(rect, band), out);
+                    self.draw_padlock(self.padlock_rect(rect, band), out);
                 }
             }
             NodeBody::Class(_) if !self.flagged.is_empty() => {
@@ -1407,7 +1445,7 @@ impl Pencil<'_> {
                             rect.left() + margin
                         };
                         let at = pos2(x, rect.top() + (top + 9.0) * zoom);
-                        self.alert(at, 10.0 * zoom, out);
+                        self.draw_alert(at, 10.0 * zoom, out);
                     }
                 }
             }
@@ -1416,20 +1454,20 @@ impl Pencil<'_> {
     }
 
     /// Icônes, pastille et puce posées par la mise en page.
-    fn decorations(&self, layout: &NodeLayout, rect: Rect, out: &mut Vec<Shape>) {
+    fn draw_decorations(&self, layout: &NodeLayout, rect: Rect, out: &mut Vec<Shape>) {
         let p = self.palette;
         let zoom = self.zoom();
         let place =
             |r: Rect| Rect::from_min_size(rect.min + r.min.to_vec2() * zoom, r.size() * zoom);
         if let Some(chip) = layout.method_chip {
-            let stroke = Stroke::new(self.weight(1.5), p.ink);
+            let stroke = Stroke::new(self.whole_pixel_width(1.5), p.ink);
             let chip = RectShape::stroke(place(chip), 6.0 * zoom, stroke, StrokeKind::Inside);
             out.push(Shape::Rect(chip));
         }
         if let Some(pill) = layout.pill {
             let center = rect.min + pill.center.to_vec2() * zoom;
             let radius = pill.radius * zoom;
-            self.pill(pill.icon, pill.tone, center, radius, 14.0 * zoom, out);
+            self.draw_pill(pill.icon, pill.tone, center, radius, 14.0 * zoom, out);
         }
         for placed in &layout.icons {
             let color = self.tone(placed.tone);
@@ -1438,7 +1476,7 @@ impl Pencil<'_> {
     }
 
     /// Pastille pleine portant l'icône d'un point d'entrée ou de sortie.
-    fn pill(
+    fn draw_pill(
         &self,
         icon: Icon,
         tone: Tone,
@@ -1462,7 +1500,7 @@ impl Pencil<'_> {
 
     /// Emplacement du cadenas, en haut à droite d'un système affiché en `rect`, à hauteur de la
     /// première ligne du nom ; plus bas sous la bande d'un système externe.
-    pub fn badge(&self, rect: Rect, band: bool) -> Rect {
+    pub fn padlock_rect(&self, rect: Rect, band: bool) -> Rect {
         let zoom = self.zoom();
         let size = Vec2::splat(PADLOCK_SIZE * zoom);
         let band = if band { EXTERNAL_BAND } else { 0.0 };
@@ -1477,7 +1515,7 @@ impl Pencil<'_> {
     }
 
     /// Cadenas : seules les dépendances déclarées sont permises.
-    fn padlock(&self, rect: Rect, out: &mut Vec<Shape>) {
+    fn draw_padlock(&self, rect: Rect, out: &mut Vec<Shape>) {
         let p = self.palette;
         let u = rect.width() / 14.0;
         let at = |x: f32, y: f32| rect.min + vec2(x, y) * u;
@@ -1497,7 +1535,7 @@ impl Pencil<'_> {
     }
 
     /// Triangle d'alerte arrondi portant un « ! » : élément signalé par un diagnostic.
-    fn alert(&self, center: Pos2, size: f32, out: &mut Vec<Shape>) {
+    fn draw_alert(&self, center: Pos2, size: f32, out: &mut Vec<Shape>) {
         let p = self.palette;
         let corners = |grow: f32| {
             let (h, w) = (size + grow, (size + grow) * 1.16);
@@ -1524,9 +1562,9 @@ impl Pencil<'_> {
     }
 
     /// Pastille pleine portant le signe d'un changement.
-    fn mark_pill(&self, center: Pos2, mark: ChangeMark, out: &mut Vec<Shape>) {
+    fn draw_mark(&self, center: Pos2, mark: ChangeMark, out: &mut Vec<Shape>) {
         let p = self.palette;
-        let size = pill_size(self.soft());
+        let size = pill_size(self.sign_scale());
         let rect = self.crisp(Rect::from_center_size(center, size));
         let radius = size.y / 2.0;
         out.push(Shape::Rect(RectShape::filled(
@@ -1535,13 +1573,13 @@ impl Pencil<'_> {
             p.sheet,
         )));
         out.push(Shape::Rect(RectShape::filled(rect, radius, p.mark(mark))));
-        sign(rect.center(), size.y * 0.24, mark, p.sheet, out);
+        mark_symbol(rect.center(), size.y * 0.24, mark, p.sheet, out);
     }
 
     /// Pastille creuse « ~ n » : autant de changements plus profonds que le graphe.
-    fn inside_pill(&self, center: Pos2, count: usize, out: &mut Vec<Shape>) {
+    fn draw_inner_change_count(&self, center: Pos2, count: usize, out: &mut Vec<Shape>) {
         let p = self.palette;
-        let soft = self.soft();
+        let soft = self.sign_scale();
         let font = FontId::new(11.0 * soft, theme::semibold());
         let galley = self
             .painter
@@ -1549,7 +1587,7 @@ impl Pencil<'_> {
         let height = pill_size(soft).y;
         let size = vec2(height * 1.1 + galley.size().x + 6.0 * soft, height);
         let rect = self.crisp(Rect::from_center_size(center, size));
-        let ring = Stroke::new(self.weight(1.5), p.modified);
+        let ring = Stroke::new(self.whole_pixel_width(1.5), p.modified);
         out.push(Shape::Rect(RectShape::new(
             rect,
             height / 2.0,
@@ -1558,7 +1596,7 @@ impl Pencil<'_> {
             StrokeKind::Inside,
         )));
         let sign_at = pos2(rect.left() + height * 0.62, rect.center().y);
-        sign(
+        mark_symbol(
             sign_at,
             height * 0.22,
             ChangeMark::Modified,
@@ -1578,8 +1616,8 @@ impl Pencil<'_> {
     /// sortie, c'est le fond de l'encoche.
     fn anchor_at(&self, rect: Rect, side: Side, kind: NodeKind) -> Pos2 {
         let rect = self.rect(rect);
-        let notch = match (side, Form::of(kind)) {
-            (Side::Left, Form::Notch) => NOTCH_DEPTH * self.zoom(),
+        let notch = match (side, CardForm::of(kind)) {
+            (Side::Left, CardForm::Notch) => NOTCH_DEPTH * self.zoom(),
             _ => 0.0,
         };
         side.at(rect, side.middle_along(rect)) + vec2(notch, 0.0)
@@ -1589,16 +1627,23 @@ impl Pencil<'_> {
         self.anchor_at(rect, side, kind) + side.normal() * HANDLE_OFFSET
     }
 
-    fn handles(&self, scene: &Scene, light: &Highlight, looks: &[CardLook], out: &mut Vec<Shape>) {
-        let Some(i) = light.handles else { return };
+    fn draw_link_handles(
+        &self,
+        scene: &Scene,
+        highlight: &Highlight,
+        looks: &[CardLook],
+        out: &mut Vec<Shape>,
+    ) {
+        let Some(i) = highlight.handles else { return };
         let p = self.palette;
-        let up = vec2(0.0, -self.lift(looks[i]));
+        let up = vec2(0.0, -self.lift_height(looks[i]));
         let kind = scene.content.nodes[i].kind();
         let rect = scene.rects[i];
         for side in Side::ALL {
             let edge = side.at(rect, side.middle_along(rect));
-            let at = self.handle_at(rect, side, kind) + up + self.pull(rect, looks[i], Some(&edge));
-            let active = light.hovered_handle == Some(side);
+            let at =
+                self.handle_at(rect, side, kind) + up + self.end_shift(rect, looks[i], Some(&edge));
+            let active = highlight.hovered_handle == Some(side);
             let radius = if active { 9.0 } else { 7.0 };
             let (fill, ring, ink) = if active {
                 (p.accent, Stroke::NONE, p.on_accent)
@@ -1617,7 +1662,7 @@ impl Pencil<'_> {
                 stroke: ring,
             }));
             let n = side.normal();
-            out.push(head(
+            out.push(arrow_head(
                 at + n * radius * 0.5,
                 -n,
                 radius * 0.95,
@@ -1629,7 +1674,7 @@ impl Pencil<'_> {
     }
 
     /// Le lien en cours de création, du système de départ vers `to`.
-    pub fn rubber_band(&self, from: Rect, kind: NodeKind, to: Pos2, valid: bool) {
+    pub fn draw_link_in_progress(&self, from: Rect, kind: NodeKind, to: Pos2, valid: bool) {
         let p = self.palette;
         let start = Side::ALL
             .into_iter()
@@ -1646,9 +1691,9 @@ impl Pencil<'_> {
         let mut out = Vec::new();
         if valid {
             out.push(Shape::line_segment([start, to + n * 8.0], stroke));
-            out.push(head(to, n, 12.0, 6.0, 1.6, color));
+            out.push(arrow_head(to, n, 12.0, 6.0, 1.6, color));
         } else {
-            self.dashes(&[start, to + n * 9.0], stroke, 6.0, 4.0, &mut out);
+            self.draw_dashes(&[start, to + n * 9.0], stroke, 6.0, 4.0, &mut out);
             // Sens interdit, lisible sans la couleur.
             out.push(Shape::circle_filled(to, 9.0, p.sheet));
             out.push(Shape::circle_stroke(to, 8.0, stroke));
@@ -1659,7 +1704,7 @@ impl Pencil<'_> {
     }
 
     /// Contour du système visé par le lien en cours.
-    pub fn target(&self, rect: Rect, kind: NodeKind, valid: bool) {
+    pub fn draw_target(&self, rect: Rect, kind: NodeKind, valid: bool) {
         let p = self.palette;
         let rect = self.rect(rect);
         let radius = self.corner_radius(RADIUS_CARD);
@@ -1673,12 +1718,12 @@ impl Pencil<'_> {
         } else {
             let mut out = Vec::new();
             let stroke = Stroke::new(2.0, p.error);
-            self.dashes(&shape.outline(rect, 4.0), stroke, 6.0, 4.0, &mut out);
+            self.draw_dashes(&shape.outline(rect, 4.0), stroke, 6.0, 4.0, &mut out);
             self.painter.extend(out);
         }
     }
 
-    pub fn marquee(&self, rect: Rect) {
+    pub fn draw_marquee(&self, rect: Rect) {
         let p = self.palette;
         let stroke = Stroke::new(1.0, p.accent);
         let fill = p.accent.gamma_multiply(0.1);
@@ -1687,7 +1732,7 @@ impl Pencil<'_> {
     }
 
     /// Consigne affichée en bas du graphe pendant une action au clavier ou un lien.
-    pub fn hint(&self, text: &str, problem: bool) -> Rect {
+    pub fn draw_hint(&self, text: &str, problem: bool) -> Rect {
         let p = self.palette;
         let color = if problem { p.error } else { p.ink };
         let font = FontId::new(13.0, theme::medium());
@@ -1724,7 +1769,7 @@ impl Pencil<'_> {
 }
 
 /// Fait apparaître des formes : fondu et légère mise à l'échelle autour de `center`, en ressort.
-fn appear(shapes: &mut [Shape], center: Pos2, progress: f32) {
+fn grow_in(shapes: &mut [Shape], center: Pos2, progress: f32) {
     if progress >= 1.0 {
         return;
     }
@@ -1741,7 +1786,7 @@ fn appear(shapes: &mut [Shape], center: Pos2, progress: f32) {
 const TEXT_SLACK: f32 = 0.06;
 
 /// Agrandit ou rétrécit des formes autour de `center`.
-pub(crate) fn resize(shapes: &mut [Shape], center: Pos2, scale: f32) {
+pub(crate) fn scale_shapes(shapes: &mut [Shape], center: Pos2, scale: f32) {
     let transform = TSTransform::new(center.to_vec2() * (1.0 - scale), scale);
     for shape in shapes {
         match shape {
@@ -1757,7 +1802,7 @@ pub(crate) fn resize(shapes: &mut [Shape], center: Pos2, scale: f32) {
 
 /// Déplacement de chaque point d'un tracé dont les bouts se déplacent de `start` et `end`. Les
 /// points d'un même segment droit partagent le leur, pour que ses angles restent droits.
-fn spread(points: &[Pos2], start: Vec2, end: Vec2) -> Vec<Vec2> {
+fn spread_shift(points: &[Pos2], start: Vec2, end: Vec2) -> Vec<Vec2> {
     let mut shifts = vec![Vec2::ZERO; points.len()];
     for axis in [0, 1] {
         // Rang du groupe de points alignés auquel chacun appartient.
@@ -1783,7 +1828,7 @@ fn spread(points: &[Pos2], start: Vec2, end: Vec2) -> Vec<Vec2> {
 
 /// Ne garde que le début d'un tracé, jusqu'à la part `part` de sa longueur. Renvoie la direction
 /// de son bout ; rien s'il est trop court pour se voir.
-fn cut_path(path: &mut Vec<Pos2>, part: f32) -> Option<Vec2> {
+fn keep_path_start(path: &mut Vec<Pos2>, part: f32) -> Option<Vec2> {
     let total: f32 = path.windows(2).map(|w| w[0].distance(w[1])).sum();
     let mut left = total * part.clamp(0.0, 1.0);
     if left < 1.0 {
@@ -1826,7 +1871,7 @@ pub fn tone_color(p: &Palette, tone: Tone) -> Color32 {
     match tone {
         Tone::Ink => p.ink,
         Tone::Soft => p.ink_soft,
-        Tone::Pencil => p.pencil,
+        Tone::ProjectType => p.pencil,
         Tone::Entry => p.entry,
         Tone::Exit => p.exit,
     }
@@ -1837,7 +1882,7 @@ fn pill_size(soft: f32) -> Vec2 {
 }
 
 /// « + », « ~ » ou « − », dessiné pour rester net à toute taille.
-fn sign(center: Pos2, radius: f32, mark: ChangeMark, color: Color32, out: &mut Vec<Shape>) {
+fn mark_symbol(center: Pos2, radius: f32, mark: ChangeMark, color: Color32, out: &mut Vec<Shape>) {
     let stroke = Stroke::new((radius * 0.42).max(1.0), color);
     let at = |x: f32, y: f32| center + vec2(x, y) * radius;
     match mark {
@@ -1858,7 +1903,7 @@ fn sign(center: Pos2, radius: f32, mark: ChangeMark, color: Color32, out: &mut V
 }
 
 /// Pointe pleine aux angles arrondis, de sommet `tip`, tournée vers `back`.
-fn head(tip: Pos2, back: Vec2, length: f32, half: f32, round: f32, color: Color32) -> Shape {
+fn arrow_head(tip: Pos2, back: Vec2, length: f32, half: f32, round: f32, color: Color32) -> Shape {
     let wing = back.rot90() * half;
     let corners = [tip, tip + back * length + wing, tip + back * length - wing];
     let points = if round > 0.0 {
@@ -1997,12 +2042,12 @@ fn shorten_end(points: &mut [Pos2], by: f32) {
     }
 }
 
-pub fn bounds(points: &[Pos2]) -> Rect {
+pub fn bounds_of_points(points: &[Pos2]) -> Rect {
     Rect::from_points(points)
 }
 
 /// Milieu du plus long segment.
-pub fn longest_middle(points: &[Pos2]) -> Pos2 {
+pub fn middle_of_longest_segment(points: &[Pos2]) -> Pos2 {
     points
         .windows(2)
         .max_by(|a, b| a[0].distance(a[1]).total_cmp(&b[0].distance(b[1])))
@@ -2017,14 +2062,14 @@ mod tests {
     fn bends_are_rounded_but_keep_their_ends() {
         let a = [pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(100.0, 80.0)];
         let ctx = egui::Context::default();
-        let pencil = Pencil {
+        let pencil = GraphPainter {
             painter: Painter::new(ctx, egui::LayerId::background(), Rect::EVERYTHING),
             view: Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0)),
             camera: Camera::default(),
             palette: &Palette::LIGHT,
             flagged: &HashSet::new(),
         };
-        let path = pencil.bend(&a);
+        let path = pencil.rounded_path(&a);
         assert_eq!(path.first(), a.first());
         assert_eq!(path.last(), a.last());
         assert!(path.len() > a.len());
@@ -2156,7 +2201,7 @@ mod tests {
             pos2(50.0, 80.0),
             pos2(100.0, 80.0),
         ];
-        let shifts = spread(&points, vec2(10.0, 4.0), Vec2::ZERO);
+        let shifts = spread_shift(&points, vec2(10.0, 4.0), Vec2::ZERO);
         let moved: Vec<Pos2> = points.iter().zip(&shifts).map(|(p, s)| *p + *s).collect();
         assert_eq!(moved[0], pos2(10.0, 4.0));
         assert_eq!(moved[3], points[3]);
@@ -2169,16 +2214,16 @@ mod tests {
     fn a_path_is_cut_at_a_share_of_its_length() {
         let whole = vec![pos2(0.0, 0.0), pos2(60.0, 0.0), pos2(60.0, 40.0)];
         let mut path = whole.clone();
-        assert_eq!(cut_path(&mut path, 0.8), Some(vec2(0.0, 1.0)));
+        assert_eq!(keep_path_start(&mut path, 0.8), Some(vec2(0.0, 1.0)));
         assert_eq!(path.last(), Some(&pos2(60.0, 20.0)));
-        assert_eq!(cut_path(&mut whole.clone(), 0.0), None);
+        assert_eq!(keep_path_start(&mut whole.clone(), 0.0), None);
     }
 
     #[test]
     fn appearing_shapes_grow_from_their_center_and_fade_in() {
         let rect = Rect::from_center_size(pos2(50.0, 50.0), vec2(20.0, 20.0));
         let mut shapes = [Shape::rect_filled(rect, 0, Color32::WHITE)];
-        appear(&mut shapes, rect.center(), 0.0);
+        grow_in(&mut shapes, rect.center(), 0.0);
         let Shape::Rect(shape) = &shapes[0] else {
             panic!("rectangle")
         };

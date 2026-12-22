@@ -4,7 +4,7 @@ use crate::{
     CanvasInput, CanvasState,
     accessibility::{exchange_sentences, inner_changes, name_and_value},
     content::{EdgeKind, NodeBody},
-    interaction::handle_under,
+    interaction::link_handle_under,
     layout::method_text,
     paint::DETAIL_ZOOM,
     scene::Scene,
@@ -55,7 +55,7 @@ impl CanvasState {
             ui.ctx().request_repaint_after_secs(left);
             return;
         }
-        let Some((title, lines)) = text(zone, input, scene) else {
+        let Some((title, lines)) = zone_text(zone, input, scene) else {
             return;
         };
         let id = surface.id.with("tip");
@@ -85,10 +85,10 @@ impl CanvasState {
         let pointer = ui.input(|i| i.pointer.hover_pos())?;
         let camera = self.camera(input.graph);
         let at = camera.to_world(view, pointer);
-        let pencil = self.pencil(ui.painter().clone(), view, input);
+        let painter = self.graph_painter(ui.painter().clone(), view, input);
         // L'infobulle cacherait le lien qu'on s'apprête à tirer.
-        let owner = self.handle_owner(scene, camera.zoom);
-        if owner.is_some_and(|i| handle_under(&pencil, scene, i, pointer).is_some()) {
+        let owner = self.link_handles_owner(scene, camera.zoom);
+        if owner.is_some_and(|i| link_handle_under(&painter, scene, i, pointer).is_some()) {
             return None;
         }
         let Some(i) = self.node_at(scene, at) else {
@@ -101,7 +101,7 @@ impl CanvasState {
         let rect = scene.rects[i];
         if let Some(body) = scene.content.nodes[i].system() {
             let band = body.kind == archibald_core::SystemKind::External;
-            let badge: Rect = pencil.badge(pencil.rect(rect), band);
+            let badge: Rect = painter.padlock_rect(painter.rect(rect), band);
             if body.strict && badge.expand(4.0).contains(pointer) {
                 return Some(Zone::Padlock(i));
             }
@@ -111,12 +111,12 @@ impl CanvasState {
             }
         }
         let id = scene.content.nodes[i].id;
-        let changed = scene.marks.of_node(id).is_some() || scene.marks.inside(id) > 0;
+        let changed = scene.marks.of_node(id).is_some() || scene.marks.inner_change_count(id) > 0;
         (changed || scene.layouts[i].elided).then_some(Zone::Node(i))
     }
 }
 
-fn text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, Vec<String>)> {
+fn zone_text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, Vec<String>)> {
     let lang = input.lang;
     let node = |i: usize| &scene.content.nodes[i];
     Some(match zone {

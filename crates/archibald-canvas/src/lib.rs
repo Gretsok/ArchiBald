@@ -28,7 +28,7 @@ mod text;
 pub mod theme;
 mod tips;
 
-use accessibility::Item;
+use accessibility::GraphItem;
 use archibald_core::{Command, DependencyId, EntityId, Fragment, NodeId, Project, SystemId};
 use archibald_i18n::Lang;
 use camera::Camera;
@@ -37,7 +37,7 @@ use effects::{Arrow, Card, EffectsFrame, GestureEffects, Landing};
 use egui::{Painter, Pos2, Rect, Sense, UiBuilder};
 use interaction::Gesture;
 use layout::Measure;
-use paint::{Highlight, Pencil};
+use paint::{GraphPainter, Highlight};
 use scene::Scene;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use text::{Advances, AtlasWatch, FontMeasure, NodeText};
@@ -109,7 +109,7 @@ fn framing(view: Rect, scene: &Scene) -> Camera {
     };
     let mut camera = Camera::fit(view, bounds);
     if !camera.visible(view).contains_rect(bounds)
-        && let Some(heart) = scene.heart()
+        && let Some(heart) = scene.densest_center()
     {
         camera.center = heart;
     }
@@ -128,7 +128,7 @@ pub struct CanvasState {
     /// obtenue. Tant que personne n'a bougé la caméra, un changement de place (bandeau, panneau,
     /// fenêtre) recadre, pour que la première vue ne dépende pas de l'ordre d'arrivée des images.
     framed: HashMap<SystemId, (Rect, Camera)>,
-    pending: Option<Pending>,
+    pending_selection: Option<PendingSelection>,
     view: Option<Rect>,
     scene: Option<Scene>,
     palette: Option<Palette>,
@@ -136,53 +136,53 @@ pub struct CanvasState {
     atlas: AtlasWatch,
     gesture: Gesture,
     /// Élément courant au clavier, annoncé comme ayant le focus.
-    current: Option<Item>,
+    current: Option<GraphItem>,
     /// Identifiant egui de la surface du graphe, qui porte le focus pour tous ses éléments.
-    focus: Option<egui::Id>,
+    surface_id: Option<egui::Id>,
     wants_focus: bool,
     had_focus: bool,
     /// Le dernier geste venait du clavier : l'anneau de focus est visible.
-    by_key: bool,
+    uses_keyboard: bool,
     /// Nœud d'où l'on parcourt les dépendances au clavier.
-    edge_home: Option<NodeId>,
+    edges_origin: Option<NodeId>,
     /// Sélection à la fin de l'image précédente : une différence vient de l'application.
-    known: Selection,
+    last_selection: Selection,
     /// Le dernier défilement venait d'une molette, et non d'un pavé tactile.
-    wheel: bool,
+    scrolls_by_wheel: bool,
     hovered: Option<NodeId>,
     /// Dernier pas au clavier (départ, arrivée, direction) : la flèche opposée en revient.
-    step: Option<(NodeId, NodeId, egui::Vec2)>,
+    last_key_move: Option<(NodeId, NodeId, egui::Vec2)>,
     menu: Option<menu::OpenMenu>,
     tip: Option<tips::Tip>,
-    anim: anim::CardTransitions,
+    transitions: anim::CardTransitions,
     /// Ce que ce graphe a mis dans le presse-papiers, ou y a lu en dernier : le menu peut le
     /// coller, et des nœuds coupés s'affichent estompés.
     clipboard: Option<Fragment>,
     /// Nœuds coupés tout juste collés dans ce graphe : une fois déplacés, le presse-papiers n'en
     /// garde qu'une copie.
-    moved: Option<(SystemId, Fragment)>,
+    pasted_cut: Option<(SystemId, Fragment)>,
     /// Gestes à faire entendre, depuis la dernière fois que l'application les a pris.
-    felt: Vec<Felt>,
+    reported_gestures: Vec<Felt>,
     /// Un geste vient de changer la sélection.
-    picked: bool,
+    selection_changed: bool,
     /// Dernière cible visée par le lien ou les blocs tenus.
-    aimed: Option<NodeId>,
+    last_target: Option<NodeId>,
     /// Instant du dernier cran signalé.
-    crossed_at: f64,
+    last_crossing: f64,
     /// Des blocs viennent d'être posés, pendant cette image.
     landing: Option<Landing>,
-    flourishes: GestureEffects,
+    gesture_effects: GestureEffects,
     /// La relecture montrait des changements à l'image précédente.
-    reviewing: bool,
+    was_reviewing: bool,
     /// La prochaine différence du projet se pose sans effet.
-    skip: bool,
+    skips_next_effects: bool,
     /// Nœuds que la vue doit suivre dès qu'ils sont là.
     followed: Option<(SystemId, Vec<NodeId>)>,
     glide: Option<Glide>,
     /// Partie de la vue que rien ne recouvre ; `None` : toute la vue.
-    clear: Option<Rect>,
+    clear_area: Option<Rect>,
     /// L'utilisateur a déplacé la vue lui-même.
-    steered: bool,
+    moved_by_user: bool,
 }
 
 /// La vue glisse d'une caméra à l'autre.
@@ -194,19 +194,19 @@ struct Glide {
 }
 
 /// Durée d'un glissement de la vue, en secondes : assez court pour finir avant l'arrivée suivante.
-const GLIDE: f64 = 0.4;
+const GLIDE_TIME: f64 = 0.4;
 /// En dessous, on ne lirait plus ce qui arrive : mieux vaut se déplacer que reculer encore.
 const FOLLOW_ZOOM: f32 = 0.6;
 /// En dessous, la partie dégagée du graphe est trop petite pour y amener quoi que ce soit.
-const CLEAR: f32 = 120.0;
+const MIN_CLEAR_SIZE: f32 = 120.0;
 
 /// Sélection demandée avant que le projet ne contienne l'élément : l'application exécute la
 /// création après nous l'avoir demandée.
-struct Pending {
+struct PendingSelection {
     graph: SystemId,
     selection: Selection,
     /// Images pendant lesquelles on attend encore l'élément.
-    patience: u8,
+    frames_left: u8,
     center: bool,
 }
 
@@ -289,19 +289,19 @@ impl CanvasState {
         input: &CanvasInput<'_>,
     ) -> Vec<CanvasEvent> {
         self.view = Some(view);
-        self.settle_clipboard(ui.ctx(), input.project);
+        self.update_clipboard_after_move(ui.ctx(), input.project);
         let mut scene = self.take_scene(ui, input);
         scene.set_marks(input.marks);
-        self.settle_camera(view, &scene);
-        self.settle_selection(&scene);
-        self.settle_glide(ui, view, input, &scene);
+        self.fit_if_needed(view, &scene);
+        self.sync_selection(&scene);
+        self.advance_glide(ui, view, input, &scene);
         let led = self.camera(input.graph);
 
         let id = ui.unique_id().with("surface");
         let surface = ui.interact(view, id, Sense::click_and_drag());
-        self.focus = Some(id);
+        self.surface_id = Some(id);
         let mut events = Vec::new();
-        let mut turn = interaction::Turn {
+        let mut input_frame = interaction::InputFrame {
             ui,
             input,
             view,
@@ -309,16 +309,16 @@ impl CanvasState {
             scene: &mut scene,
             events: &mut events,
         };
-        self.handle_accessibility_requests(&mut turn);
-        self.handle_keyboard(&mut turn);
-        self.handle_pointer(&mut turn);
-        self.follow_focus(&mut turn);
+        self.apply_accessibility_requests(&mut input_frame);
+        self.apply_keyboard_input(&mut input_frame);
+        self.apply_pointer_input(&mut input_frame);
+        self.update_focus(&mut input_frame);
         if self.camera(input.graph) != led {
-            self.steered = true;
+            self.moved_by_user = true;
             self.glide = None;
         }
-        self.settle_feelings(&turn);
-        self.register_items(&mut turn);
+        self.report_selection_and_target(&input_frame);
+        self.register_items(&mut input_frame);
 
         let mut advances = std::mem::take(&mut self.advances);
         self.paint(ui, view, input, &mut scene, &mut advances);
@@ -327,7 +327,7 @@ impl CanvasState {
         self.show_tip(ui, input, &scene, &surface);
         self.show_menu(ui, input, &scene, &mut events);
         self.scene = Some(scene);
-        self.known = self.selection.clone();
+        self.last_selection = self.selection.clone();
         events
     }
 
@@ -353,9 +353,10 @@ impl CanvasState {
             self.menu = None;
             self.hovered = None;
             // En remontant, on retrouve le système dont on sort.
-            self.current = Some(Item::Node(NodeId::System(left)));
+            self.current = Some(GraphItem::Node(NodeId::System(left)));
         } else if rebuilt {
-            self.gesture.keep_only(|id| scene.rank(id).is_some());
+            self.gesture
+                .forget_missing_nodes(|id| scene.rank(id).is_some());
             if let Gesture::Move(drag) = &self.gesture {
                 scene.preview(drag.positions(), m);
             }
@@ -363,12 +364,12 @@ impl CanvasState {
         if atlas_reset || palette_changed {
             scene.texts.fill_with(NodeText::default);
             scene.departed = None;
-            self.flourishes.forget_departed();
+            self.gesture_effects.forget_departed();
         }
         scene
     }
 
-    fn settle_camera(&mut self, view: Rect, scene: &Scene) {
+    fn fit_if_needed(&mut self, view: Rect, scene: &Scene) {
         let graph = scene.graph;
         let untouched_but_resized = self.framed.get(&graph).is_some_and(|(seen, camera)| {
             *seen != view && self.cameras.get(&graph) == Some(camera)
@@ -384,7 +385,7 @@ impl CanvasState {
     }
 
     /// Mène la vue vers ce qu'elle suit, sans secousse : rien ne bouge si tout se voit déjà.
-    fn settle_glide(&mut self, ui: &egui::Ui, view: Rect, input: &CanvasInput<'_>, scene: &Scene) {
+    fn advance_glide(&mut self, ui: &egui::Ui, view: Rect, input: &CanvasInput<'_>, scene: &Scene) {
         let graph = scene.graph;
         let now = ui.input(|i| i.time);
         self.glide.take_if(|glide| glide.graph != graph);
@@ -394,11 +395,11 @@ impl CanvasState {
         {
             let from = self.camera(graph);
             let aim = self.glide.as_ref().map_or(from, |glide| glide.to);
-            let clear = (self.clear.map(|clear| clear.intersect(view)))
-                .filter(|clear| clear.width() >= CLEAR && clear.height() >= CLEAR)
+            let clear = (self.clear_area.map(|clear| clear.intersect(view)))
+                .filter(|clear| clear.width() >= MIN_CLEAR_SIZE && clear.height() >= MIN_CLEAR_SIZE)
                 .unwrap_or(view);
             let seen = aim.recentered(view, clear);
-            let next = seen.following(clear, target, framing(clear, scene), FOLLOW_ZOOM);
+            let next = seen.moved_to_show(clear, target, framing(clear, scene), FOLLOW_ZOOM);
             // Un aller-retour entre les deux centres ne rend pas toujours le même nombre.
             let to = if next == seen {
                 aim
@@ -416,13 +417,13 @@ impl CanvasState {
         }
         let Some(glide) = &self.glide else { return };
         let progress = if input.motion {
-            ((now - glide.start) / GLIDE).clamp(0.0, 1.0) as f32
+            ((now - glide.start) / GLIDE_TIME).clamp(0.0, 1.0) as f32
         } else {
             1.0
         };
         let camera = glide
             .from
-            .toward(glide.to, theme::motion::ease_out(progress));
+            .interpolated(glide.to, theme::motion::ease_out(progress));
         self.cameras.insert(graph, camera);
         if progress < 1.0 {
             ui.ctx().request_repaint();
@@ -432,8 +433,8 @@ impl CanvasState {
     }
 
     /// Ne garde que ce qui existe encore dans ce graphe, sauf ce qui vient d'être demandé.
-    fn settle_selection(&mut self, scene: &Scene) {
-        if let Some(mut pending) = self.pending.take()
+    fn sync_selection(&mut self, scene: &Scene) {
+        if let Some(mut pending) = self.pending_selection.take()
             && pending.graph == scene.graph
         {
             let nodes = &pending.selection.nodes;
@@ -445,16 +446,16 @@ impl CanvasState {
             if found {
                 self.selection = pending.selection;
                 let item = match self.selection.dependency {
-                    Some(id) => Some(Item::Edge(id)),
-                    None => self.selection.nodes.first().copied().map(Item::Node),
+                    Some(id) => Some(GraphItem::Edge(id)),
+                    None => self.selection.nodes.first().copied().map(GraphItem::Node),
                 };
                 self.current = item.or(self.current);
                 if let Some(item) = item {
                     self.bring_into_view(scene, item, pending.center);
                 }
-            } else if pending.patience > 0 {
-                pending.patience -= 1;
-                self.pending = Some(pending);
+            } else if pending.frames_left > 0 {
+                pending.frames_left -= 1;
+                self.pending_selection = Some(pending);
                 return;
             }
         }
@@ -464,17 +465,17 @@ impl CanvasState {
             self.selection.dependency = None;
         }
         // La sélection est publique : l'élément courant la suit si l'application l'a changée.
-        let selected = |item: Item| match item {
-            Item::Node(id) => self.selection.nodes.contains(&id),
-            Item::Edge(id) => self.selection.dependency == Some(id),
-            Item::Group(..) => false,
+        let selected = |item: GraphItem| match item {
+            GraphItem::Node(id) => self.selection.nodes.contains(&id),
+            GraphItem::Edge(id) => self.selection.dependency == Some(id),
+            GraphItem::Group(..) => false,
         };
         if !self.selection.is_empty()
             && !self.current.is_some_and(selected)
-            && self.selection != self.known
+            && self.selection != self.last_selection
         {
-            let edge = self.selection.dependency.map(Item::Edge);
-            self.current = edge.or(self.selection.nodes.first().copied().map(Item::Node));
+            let edge = self.selection.dependency.map(GraphItem::Edge);
+            self.current = edge.or(self.selection.nodes.first().copied().map(GraphItem::Node));
         }
         if self.current.is_some_and(|item| !item.exists(scene)) {
             self.current = None;
@@ -485,15 +486,15 @@ impl CanvasState {
     fn select_when_ready(&mut self, graph: SystemId, selection: Selection, center: bool) {
         self.stop_following();
         self.selection = selection.clone();
-        self.pending = Some(Pending {
+        self.pending_selection = Some(PendingSelection {
             graph,
             selection,
-            patience: 3,
+            frames_left: 3,
             center,
         });
     }
 
-    fn bring_into_view(&mut self, scene: &Scene, item: Item, center: bool) {
+    fn bring_into_view(&mut self, scene: &Scene, item: GraphItem, center: bool) {
         let (Some(view), Some(rect)) = (self.view, item.rect(scene)) else {
             return;
         };
@@ -513,14 +514,15 @@ impl CanvasState {
         scene: &mut Scene,
         advances: &mut Advances,
     ) {
-        let pencil = self.pencil(ui.painter_at(view), view, input);
-        pencil.painter.rect_filled(view, 0, input.palette.table);
-        pencil.grid();
-        let mut light = self.highlight(ui, scene, &pencil);
-        light.motion = input.motion;
-        light.faded = self.cut_nodes(input.project);
-        light.faded.extend(self.gesture.dropping());
-        light.target = (self.gesture.drop_target()).and_then(|id| scene.rank(NodeId::System(id)));
+        let painter = self.graph_painter(ui.painter_at(view), view, input);
+        painter.painter.rect_filled(view, 0, input.palette.table);
+        painter.draw_grid();
+        let mut highlight = self.highlight(ui, scene, &painter);
+        highlight.motion = input.motion;
+        highlight.faded = self.cut_nodes(input.project);
+        highlight.faded.extend(self.gesture.nodes_over_target());
+        highlight.target =
+            (self.gesture.drop_target()).and_then(|id| scene.rank(NodeId::System(id)));
         let frame = anim::TransitionFrame {
             now: ui.input(|i| i.time),
             motion: input.motion,
@@ -528,43 +530,45 @@ impl CanvasState {
             generation: scene.generation,
             gesture: !self.gesture.is_none(),
             selected: &self.selection.nodes,
-            hovered: light.hovered.map(|i| scene.content.nodes[i].id),
+            hovered: highlight.hovered.map(|i| scene.content.nodes[i].id),
         };
         let nodes = (scene.content.nodes.iter()).zip(&scene.rects);
-        self.anim.update(&frame, nodes.map(|(n, r)| (n.id, r.min)));
-        self.play(frame.now, input, scene);
-        let traces = self.flourishes.traces();
-        light.traced = traces
+        self.transitions
+            .update(&frame, nodes.map(|(n, r)| (n.id, r.min)));
+        self.advance_effects(frame.now, input, scene);
+        let traces = self.gesture_effects.traces();
+        highlight.traced = traces
             .filter_map(|(id, part)| Some((scene.direct_edge(id)?, part)))
             .collect();
         let mut measure = FontMeasure {
             ctx: ui.ctx(),
             advances,
         };
-        let effects = &mut self.flourishes;
-        let flowing = pencil.scene(scene, &light, &self.anim, effects, &mut measure);
-        if flowing || self.anim.is_running() || self.flourishes.is_running() {
+        let effects = &mut self.gesture_effects;
+        let flowing =
+            painter.draw_scene(scene, &highlight, &self.transitions, effects, &mut measure);
+        if flowing || self.transitions.is_running() || self.gesture_effects.is_running() {
             ui.ctx().request_repaint();
         }
-        self.paint_gesture(ui, &pencil, scene, input);
+        self.paint_gesture(ui, &painter, scene, input);
     }
 
     /// Fait avancer ressorts et petits effets.
-    fn play(&mut self, now: f64, input: &CanvasInput<'_>, scene: &mut Scene) {
+    fn advance_effects(&mut self, now: f64, input: &CanvasInput<'_>, scene: &mut Scene) {
         let reviewing = !input.marks.is_empty();
-        let entered = std::mem::replace(&mut self.reviewing, reviewing) != reviewing;
-        let changed = self.flourishes.revision() != scene.revision;
+        let entered = std::mem::replace(&mut self.was_reviewing, reviewing) != reviewing;
+        let changed = self.gesture_effects.revision() != scene.revision;
         // Entrer dans une relecture ou en sortir montre un autre projet : personne n'a rien créé.
         // Des marques qui arrivent seules ne coupent pas une animation en cours.
-        let quiet = changed && (std::mem::take(&mut self.skip) || entered);
+        let quiet = changed && (std::mem::take(&mut self.skips_next_effects) || entered);
         if let Some(gone) = scene.departed.take()
             && !quiet
             && input.motion
         {
             let lives = |id: NodeId| input.project.get(id.into()).is_some();
-            self.flourishes.add_departed(gone, now, lives);
+            self.gesture_effects.add_departed(gone, now, lives);
         }
-        let (held, drift) = self.gesture.held();
+        let (held, drift) = self.gesture.held_nodes();
         let frame = EffectsFrame {
             now,
             motion: input.motion,
@@ -592,13 +596,13 @@ impl CanvasState {
             }),
             EdgeKind::Grouped(_) => None,
         });
-        self.flourishes.update(&frame, cards, arrows);
+        self.gesture_effects.update(&frame, cards, arrows);
     }
 
-    fn highlight(&self, ui: &egui::Ui, scene: &Scene, pencil: &Pencil<'_>) -> Highlight {
-        let focused = self.has_focus(ui) && self.by_key;
+    fn highlight(&self, ui: &egui::Ui, scene: &Scene, painter: &GraphPainter<'_>) -> Highlight {
+        let focused = self.has_focus(ui) && self.uses_keyboard;
         let current = self.current.filter(|_| focused);
-        let mut light = Highlight {
+        let mut highlight = Highlight {
             selected: self.selection.nodes.iter().copied().collect(),
             selected_edge: self
                 .selection
@@ -607,31 +611,32 @@ impl CanvasState {
             ..Highlight::default()
         };
         // Un groupe de dépendances n'existe que dans le graphe : la sélection publique l'ignore.
-        if let Some(group @ Item::Group(..)) = self.current
+        if let Some(group @ GraphItem::Group(..)) = self.current
             && self.selection.is_empty()
         {
-            light.selected_edge = group.edge_rank(scene);
+            highlight.selected_edge = group.edge_rank(scene);
         }
         match current {
-            Some(Item::Node(id)) => light.focused = scene.rank(id),
-            Some(edge) => light.focused_edge = edge.edge_rank(scene),
+            Some(GraphItem::Node(id)) => highlight.focused = scene.rank(id),
+            Some(edge) => highlight.focused_edge = edge.edge_rank(scene),
             None => {}
         }
         if !self.gesture.is_none() {
-            return light;
+            return highlight;
         }
-        light.hovered = self.hovered.and_then(|id| scene.rank(id));
+        highlight.hovered = self.hovered.and_then(|id| scene.rank(id));
         let pointer = ui.input(|i| i.pointer.hover_pos());
-        let inside = pointer.filter(|p| pencil.view.contains(*p) && self.hovers(ui));
-        if let (Some(p), None) = (inside, light.hovered) {
-            let camera = pencil.camera;
-            light.hovered_edge = scene.edge_at(camera.to_world(pencil.view, p), 6.0 / camera.zoom);
+        let inside = pointer.filter(|p| painter.view.contains(*p) && self.is_pointer_over(ui));
+        if let (Some(p), None) = (inside, highlight.hovered) {
+            let camera = painter.camera;
+            highlight.hovered_edge =
+                scene.edge_at(camera.to_world(painter.view, p), 6.0 / camera.zoom);
         }
-        light.handles = self.handle_owner(scene, pencil.camera.zoom);
-        if let (Some(i), Some(p)) = (light.handles, inside) {
-            light.hovered_handle = interaction::handle_under(pencil, scene, i, p);
+        highlight.handles = self.link_handles_owner(scene, painter.camera.zoom);
+        if let (Some(i), Some(p)) = (highlight.handles, inside) {
+            highlight.hovered_handle = interaction::link_handle_under(painter, scene, i, p);
         }
-        light
+        highlight
     }
 
     fn camera(&self, graph: SystemId) -> Camera {
@@ -647,8 +652,13 @@ impl CanvasState {
         scene.node_at(at, |id| self.selection.nodes.contains(&id))
     }
 
-    fn pencil<'a>(&self, painter: Painter, view: Rect, input: &CanvasInput<'a>) -> Pencil<'a> {
-        Pencil {
+    fn graph_painter<'a>(
+        &self,
+        painter: Painter,
+        view: Rect,
+        input: &CanvasInput<'a>,
+    ) -> GraphPainter<'a> {
+        GraphPainter {
             painter,
             view,
             camera: self.camera(input.graph),
@@ -659,7 +669,7 @@ impl CanvasState {
 
     /// Gestes ressentis depuis le dernier appel, dans l'ordre.
     pub fn take_felt(&mut self) -> Vec<Felt> {
-        std::mem::take(&mut self.felt)
+        std::mem::take(&mut self.reported_gestures)
     }
 
     /// Place d'un point du graphe dans la vue : -1 au bord gauche, 1 au bord droit. 0 tant que ce
@@ -668,14 +678,16 @@ impl CanvasState {
         let (Some(view), Some(camera)) = (self.view, self.cameras.get(&graph)) else {
             return 0.0;
         };
-        let x = camera.to_screen(view, geometry::tame(at.x, at.y)).x;
+        let x = camera
+            .to_screen(view, geometry::clamp_position(at.x, at.y))
+            .x;
         ((x - view.center().x) / (view.width() / 2.0).max(1.0)).clamp(-1.0, 1.0)
     }
 
     /// À appeler quand le projet montré change sans que personne n'y ait touché (autre
     /// transaction, version ancienne) : sa prochaine différence se pose d'emblée, sans effet.
     pub fn skip_effects(&mut self) {
-        self.skip = true;
+        self.skips_next_effects = true;
     }
 
     /// Cadre tout le contenu du graphe à la prochaine image.
@@ -693,7 +705,7 @@ impl CanvasState {
     /// Partie de l'écran que les panneaux posés sur le graphe laissent libre : la vue qui suit
     /// y amène ce qui arrive.
     pub fn set_clear_area(&mut self, clear: Option<Rect>) {
-        self.clear = clear;
+        self.clear_area = clear;
     }
 
     fn stop_following(&mut self) {
@@ -704,7 +716,7 @@ impl CanvasState {
     /// Vrai si l'utilisateur a déplacé la vue depuis le dernier appel : la suivre contre lui
     /// serait pénible.
     pub fn take_steered(&mut self) -> bool {
-        std::mem::take(&mut self.steered)
+        std::mem::take(&mut self.moved_by_user)
     }
 
     /// Centre ce nœud à la prochaine image et le sélectionne.

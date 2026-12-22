@@ -4,11 +4,11 @@
 use crate::{
     CanvasInput, CanvasState,
     content::{ClassBody, EdgeContent, EdgeKind, InputOrOutput, NodeBody, NodeContent, SystemBody},
-    interaction::Turn,
+    interaction::InputFrame,
     layout::{
         count, count_if_any, endpoint_address, exit_exchanges, method_text, missing_destination_key,
     },
-    paint::{bounds, longest_middle},
+    paint::{bounds_of_points, middle_of_longest_segment},
     scene::Scene,
 };
 use archibald_core::{ClassKind, DependencyId, EntityId, NodeId, SystemId, SystemKind};
@@ -20,14 +20,14 @@ use egui::{
 
 /// Élément qu'on peut atteindre dans le graphe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Item {
+pub(crate) enum GraphItem {
     Node(NodeId),
     Edge(DependencyId),
     /// Dépendances regroupées entre deux systèmes visibles.
     Group(SystemId, SystemId),
 }
 
-impl Item {
+impl GraphItem {
     pub fn of_edge(scene: &Scene, i: usize) -> Option<Self> {
         let edge = &scene.content.edges[i];
         match &edge.kind {
@@ -73,7 +73,7 @@ impl Item {
             edge => {
                 let points = &scene.edge_route(edge.edge_rank(scene)?).points;
                 Some(Rect::from_center_size(
-                    longest_middle(points),
+                    middle_of_longest_segment(points),
                     Vec2::splat(24.0),
                 ))
             }
@@ -87,8 +87,8 @@ impl Item {
 
 impl CanvasState {
     /// Demandes d'un lecteur d'écran ou d'une commande vocale.
-    pub(crate) fn handle_accessibility_requests(&mut self, t: &mut Turn<'_, '_>) {
-        let requests: Vec<ActionRequest> = t.ui.input(|i| {
+    pub(crate) fn apply_accessibility_requests(&mut self, frame: &mut InputFrame<'_, '_>) {
+        let requests: Vec<ActionRequest> = frame.ui.input(|i| {
             let request = |e: &Event| match e {
                 Event::AccessKitActionRequest(r) => Some(r.clone()),
                 _ => None,
@@ -98,9 +98,10 @@ impl CanvasState {
         if requests.is_empty() {
             return;
         }
-        let items = items_in_reading_order(t.scene);
+        let items = items_in_reading_order(frame.scene);
         for request in requests {
-            let aimed = |item: &&Item| item.id(t.surface.id).accesskit_id() == request.target_node;
+            let aimed =
+                |item: &&GraphItem| item.id(frame.surface.id).accesskit_id() == request.target_node;
             let Some(&item) = items.iter().find(aimed) else {
                 continue;
             };
@@ -108,33 +109,33 @@ impl CanvasState {
                 Action::Click => self.select_item(item),
                 Action::Focus => self.current = Some(item),
                 Action::ScrollIntoView => {
-                    self.bring_into_view(t.scene, item, false);
+                    self.bring_into_view(frame.scene, item, false);
                     continue;
                 }
                 _ => continue,
             }
-            self.by_key = true;
+            self.uses_keyboard = true;
             self.wants_focus = true;
-            self.bring_into_view(t.scene, item, false);
+            self.bring_into_view(frame.scene, item, false);
         }
     }
 
     /// Décrit le graphe et ses éléments visibles.
-    pub(crate) fn register_items(&mut self, t: &mut Turn<'_, '_>) {
-        let graph = t.surface.id;
-        let name = t
+    pub(crate) fn register_items(&mut self, frame: &mut InputFrame<'_, '_>) {
+        let graph = frame.surface.id;
+        let name = frame
             .input
             .project
-            .system(t.input.graph)
+            .system(frame.input.graph)
             .map_or("", |s| &s.name);
-        let key = if t.scene.rects.is_empty() {
+        let key = if frame.scene.rects.is_empty() {
             "canvas.graph_empty"
         } else {
             "canvas.graph"
         };
-        let label = t.input.lang.tr_with(key, &[("name", name)]);
+        let label = frame.input.lang.tr_with(key, &[("name", name)]);
         let current = self.current.map(|item| item.id(graph).accesskit_id());
-        let described = t.ui.ctx().accesskit_node_builder(graph, |node| {
+        let described = frame.ui.ctx().accesskit_node_builder(graph, |node| {
             node.set_role(Role::ListBox);
             node.set_label(label);
             node.set_multiselectable();
@@ -146,38 +147,38 @@ impl CanvasState {
         if described.is_none() {
             return;
         }
-        let camera = self.camera(t.input.graph);
-        let visible = camera.visible(t.view);
+        let camera = self.camera(frame.input.graph);
+        let visible = camera.visible(frame.view);
         let inside = UiBuilder::new()
             .id_salt("items")
-            .max_rect(t.view)
+            .max_rect(frame.view)
             .accessibility_parent(graph);
-        let (scene, input) = (&*t.scene, t.input);
+        let (scene, input) = (&*frame.scene, frame.input);
         let cut = self.cut_nodes(input.project);
-        t.ui.scope_builder(inside, |ui| {
+        frame.ui.scope_builder(inside, |ui| {
             let all = items_in_reading_order(scene);
             let total = all.len();
             for (position, item) in all.into_iter().enumerate() {
                 let extent = match item {
-                    Item::Node(id) => scene.rect_of(id),
+                    GraphItem::Node(id) => scene.rect_of(id),
                     edge => edge
                         .edge_rank(scene)
-                        .map(|i| bounds(&scene.edge_route(i).points)),
+                        .map(|i| bounds_of_points(&scene.edge_route(i).points)),
                 };
                 let shown = extent.is_some_and(|r| r.intersects(visible));
                 let (true, Some(rect)) = (shown || self.current == Some(item), item.rect(scene))
                 else {
                     continue;
                 };
-                let rect = camera.rect_to_screen(t.view, rect);
+                let rect = camera.rect_to_screen(frame.view, rect);
                 let response = ui.interact(rect, item.id(graph), Sense::hover());
                 let selected = match item {
-                    Item::Node(id) => self.selection.nodes.contains(&id),
-                    Item::Edge(id) => self.selection.dependency == Some(id),
-                    Item::Group(..) => self.current == Some(item) && self.selection.is_empty(),
+                    GraphItem::Node(id) => self.selection.nodes.contains(&id),
+                    GraphItem::Edge(id) => self.selection.dependency == Some(id),
+                    GraphItem::Group(..) => self.current == Some(item) && self.selection.is_empty(),
                 };
                 let mut label = describe(item, scene, input);
-                if matches!(item, Item::Node(id) if cut.contains(&id)) {
+                if matches!(item, GraphItem::Node(id) if cut.contains(&id)) {
                     label = format!("{label}, {}", input.lang.tr("canvas.cut_state"));
                 }
                 ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -201,7 +202,7 @@ impl CanvasState {
     }
 }
 
-fn items_in_reading_order(scene: &Scene) -> Vec<Item> {
+fn items_in_reading_order(scene: &Scene) -> Vec<GraphItem> {
     const ROW: f32 = 120.0;
     // Dans l'ordre de lecture, pas de création : par rangées, de gauche à droite.
     let key = |i: usize| ((scene.rects[i].top() / ROW).floor(), scene.rects[i].left());
@@ -212,8 +213,8 @@ fn items_in_reading_order(scene: &Scene) -> Vec<Item> {
     });
     let nodes = order
         .into_iter()
-        .map(|i| Item::Node(scene.content.nodes[i].id));
-    let edges = (0..scene.content.edges.len()).filter_map(|i| Item::of_edge(scene, i));
+        .map(|i| GraphItem::Node(scene.content.nodes[i].id));
+    let edges = (0..scene.content.edges.len()).filter_map(|i| GraphItem::of_edge(scene, i));
     nodes.chain(edges).collect()
 }
 
@@ -246,7 +247,7 @@ fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 /// Changements dans un nœud : membres d'une classe, contenu profond d'un système.
 pub(crate) fn inner_changes(id: NodeId, scene: &Scene, lang: Lang) -> Vec<String> {
     let mut out = Vec::new();
-    let inside = scene.marks.inside(id);
+    let inside = scene.marks.inner_change_count(id);
     if inside > 0 {
         let (one, many) = ("canvas.inner_change_one", "canvas.inner_change_many");
         out.push(count(lang, one, many, inside));
@@ -276,12 +277,12 @@ pub(crate) fn inner_changes(id: NodeId, scene: &Scene, lang: Lang) -> Vec<String
 }
 
 /// Tout ce qu'un lecteur d'écran dit d'un élément.
-fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
+fn describe(item: GraphItem, scene: &Scene, input: &CanvasInput<'_>) -> String {
     let lang = input.lang;
     let mut parts = Vec::new();
     let mark;
     let is_flagged;
-    if let Item::Node(id) = item {
+    if let GraphItem::Node(id) = item {
         let Some(rank) = scene.rank(id) else {
             return String::new();
         };
@@ -310,7 +311,7 @@ fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
         mark = scene.marks.of_edge(rank);
     }
     parts.extend(mark.map(|m| lang.tr(m.key()).to_owned()));
-    if let Item::Node(id) = item {
+    if let GraphItem::Node(id) = item {
         parts.extend(inner_changes(id, scene, lang));
     }
     if is_flagged {

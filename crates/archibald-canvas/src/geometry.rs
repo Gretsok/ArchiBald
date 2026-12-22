@@ -54,7 +54,7 @@ pub fn notch_depth(rect: Rect, depth: f32, y: f32) -> f32 {
 }
 
 /// Position dessinable, quoi que contienne le projet : ni infinie, ni indéfinie, ni démesurée.
-pub fn tame(x: f32, y: f32) -> Pos2 {
+pub fn clamp_position(x: f32, y: f32) -> Pos2 {
     let axis = |v: f32| {
         if v.is_nan() {
             0.0
@@ -359,8 +359,8 @@ mod tests {
 
     #[test]
     fn wild_positions_are_tamed() {
-        assert_eq!(tame(f32::NAN, f32::INFINITY), pos2(0.0, LIMIT));
-        assert_eq!(tame(-1e30, 12.0), pos2(-LIMIT, 12.0));
+        assert_eq!(clamp_position(f32::NAN, f32::INFINITY), pos2(0.0, LIMIT));
+        assert_eq!(clamp_position(-1e30, 12.0), pos2(-LIMIT, 12.0));
     }
 
     #[test]

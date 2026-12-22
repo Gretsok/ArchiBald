@@ -5,7 +5,7 @@ use crate::{
     anim::CardLook,
     content::NodeKind,
     effects::{BURST_TIME, Burst, GestureEffects, Sparks},
-    paint::{Highlight, Pencil, fade_all, resize},
+    paint::{GraphPainter, Highlight, fade_all, scale_shapes},
     text::FontMeasure,
     theme::motion::ease_out,
 };
@@ -22,13 +22,13 @@ const MAX_DOTS: f32 = 500.0;
 /// Freinage des éclats dans l'air.
 const DRAG: f32 = 3.4;
 
-impl Pencil<'_> {
-    pub fn gesture_effects(&self, effects: &GestureEffects, out: &mut Vec<Shape>) {
+impl GraphPainter<'_> {
+    pub fn draw_gesture_effects(&self, effects: &GestureEffects, out: &mut Vec<Shape>) {
         if self.zoom() < EFFECT_ZOOM {
             return;
         }
         if let Some((rect, level)) = effects.glow() {
-            self.lit_grid(rect, level, out);
+            self.draw_lit_grid(rect, level, out);
         }
         for (wave, t) in effects.waves() {
             let rect = self.rect(wave.rect);
@@ -37,19 +37,19 @@ impl Pencil<'_> {
                 continue;
             }
             let rest = 1.0 - t;
-            let ink = self.echo(wave.kind).gamma_multiply(0.7 * rest);
+            let ink = self.effect_color(wave.kind).gamma_multiply(0.7 * rest);
             let stroke = Stroke::new(0.4 + 2.2 * rest, ink);
             out.push(self.contour(rect, wave.kind, grow, stroke));
         }
         for (sparks, t) in effects.sparks() {
             if self.rect(sparks.rect).expand(80.0).intersects(self.view) {
-                self.sparks(sparks, t, out);
+                self.draw_sparks(sparks, t, out);
             }
         }
     }
 
     /// Couleur des effets d'une carte : la sienne si elle en a une.
-    fn echo(&self, kind: NodeKind) -> Color32 {
+    fn effect_color(&self, kind: NodeKind) -> Color32 {
         if kind.is_entry_point() {
             self.palette.entry
         } else if kind.is_exit_point() {
@@ -59,9 +59,9 @@ impl Pencil<'_> {
         }
     }
 
-    fn sparks(&self, sparks: &Sparks, t: f32, out: &mut Vec<Shape>) {
+    fn draw_sparks(&self, sparks: &Sparks, t: f32, out: &mut Vec<Shape>) {
         let zoom = self.zoom();
-        let color = self.echo(sparks.kind);
+        let color = self.effect_color(sparks.kind);
         let time = t * BURST_TIME as f32;
         // Distance parcourue par unité de vitesse, freinée par l'air.
         let flown = (1.0 - (-DRAG * time).exp()) / DRAG;
@@ -99,7 +99,7 @@ impl Pencil<'_> {
     }
 
     /// Points de la trame d'autant plus vifs qu'ils sont près de la carte.
-    fn lit_grid(&self, rect: Rect, level: f32, out: &mut Vec<Shape>) {
+    fn draw_lit_grid(&self, rect: Rect, level: f32, out: &mut Vec<Shape>) {
         let area = rect.expand(DOT_REACH);
         let mut step = DOT_STEP;
         while area.area() / (step * step) > MAX_DOTS {
@@ -131,14 +131,14 @@ impl Pencil<'_> {
 
     /// Cartes parties : elles se rétractent et s'effacent, ou filent dans le système qui les a
     /// reçues.
-    pub fn departed_cards(
+    pub fn draw_departed_cards(
         &self,
         effects: &mut GestureEffects,
         m: &mut FontMeasure<'_>,
         out: &mut Vec<Shape>,
     ) {
         let now = effects.now();
-        let light = Highlight::default();
+        let highlight = Highlight::default();
         for departed in effects.departed_mut() {
             let t = departed.progress(now);
             let gone = t * t;
@@ -158,9 +158,9 @@ impl Pencil<'_> {
                     continue;
                 }
                 let start = out.len();
-                self.node(&mut departed.scene, card.rank, &light, look, m, out);
+                self.draw_card(&mut departed.scene, card.rank, &highlight, look, m, out);
                 let scale = card.pose.scale * (1.0 - shrink * gone);
-                resize(&mut out[start..], shown.center(), scale);
+                scale_shapes(&mut out[start..], shown.center(), scale);
                 fade_all(&mut out[start..], 1.0 - gone);
             }
         }

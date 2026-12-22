@@ -70,7 +70,7 @@ pub enum Tone {
     Ink,
     Soft,
     /// Type défini dans le projet.
-    Pencil,
+    ProjectType,
     /// Points d'entrée.
     Entry,
     /// Points de sortie.
@@ -1013,7 +1013,11 @@ fn push_variant(variant: &TypedMember, out: &mut Vec<Span>) {
 
 fn push_type(member: &TypedMember, out: &mut Vec<Span>) {
     for (text, is_class) in &member.ty {
-        let tone = if *is_class { Tone::Pencil } else { Tone::Soft };
+        let tone = if *is_class {
+            Tone::ProjectType
+        } else {
+            Tone::Soft
+        };
         out.push(Span::mono(text, tone));
     }
 }

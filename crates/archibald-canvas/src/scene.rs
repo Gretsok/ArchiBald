@@ -4,10 +4,12 @@
 use crate::{
     ChangeMark,
     content::{Content, EdgeKind, NodeBody, single_line},
-    geometry::{Cells, RectIndex, Side, distance_to_polyline, notch_depth, segment_hits, tame},
+    geometry::{
+        Cells, RectIndex, Side, clamp_position, distance_to_polyline, notch_depth, segment_hits,
+    },
     layout::{CLASS_NAME_MIDDLE, Face, Measure, NOTCH_DEPTH, NodeLayout, elide, layout_node},
     marks::Marks,
-    paint::longest_middle,
+    paint::middle_of_longest_segment,
     routing::{Link, Route, Router},
     text::NodeText,
 };
@@ -54,11 +56,11 @@ pub struct Scene {
     links: Vec<Link>,
     router: Router,
     ranks: HashMap<NodeId, usize>,
-    stale: bool,
+    is_stale: bool,
     /// Changements relus, ramenés aux éléments de la scène.
     pub marks: Marks,
     changes: HashMap<EntityId, ChangeMark>,
-    marks_stale: bool,
+    are_marks_stale: bool,
     /// Change à chaque reconstruction : la liste des nœuds a pu changer.
     pub generation: u64,
     /// Change aussi à chaque aperçu : une carte a pu changer de place.
@@ -90,10 +92,10 @@ impl Scene {
             links: Vec::new(),
             router: Router::default(),
             ranks: HashMap::new(),
-            stale: false,
+            is_stale: false,
             marks: Marks::default(),
             changes: HashMap::new(),
-            marks_stale: true,
+            are_marks_stale: true,
             generation: 0,
             revision: 0,
             departed: None,
@@ -109,36 +111,36 @@ impl Scene {
         m: &mut dyn Measure,
     ) -> bool {
         let same = self.graph == graph && self.lang == lang && self.project == *project;
-        if same && !self.stale {
+        if same && !self.is_stale {
             return false;
         }
         let old = (!same).then(|| std::mem::replace(&mut self.project, project.clone()));
         let old = old.filter(|_| self.graph == graph);
         self.graph = graph;
         self.lang = lang;
-        self.stale = false;
+        self.is_stale = false;
         self.rebuild(m, old);
         true
     }
 
     /// Force une relecture du projet à la prochaine image : l'aperçu local d'un déplacement
     /// s'efface alors devant la position réelle, acceptée ou non.
-    pub fn expire(&mut self) {
-        self.stale = true;
+    pub fn reload_next_frame(&mut self) {
+        self.is_stale = true;
     }
 
     pub fn set_marks(&mut self, changes: &HashMap<EntityId, ChangeMark>) {
-        if !self.marks_stale && self.changes == *changes {
+        if !self.are_marks_stale && self.changes == *changes {
             return;
         }
-        self.marks_stale = false;
+        self.are_marks_stale = false;
         self.changes.clone_from(changes);
         self.marks = Marks::new(&self.project, self.graph, &self.content, changes);
     }
 
     /// `old` : ce que montrait ce même graphe, si le projet vient de changer.
     fn rebuild(&mut self, m: &mut dyn Measure, old: Option<Project>) {
-        self.marks_stale = true;
+        self.are_marks_stale = true;
         self.generation += 1;
         self.revision += 1;
         let unnamed = self.lang.tr("common.unnamed");
@@ -163,7 +165,7 @@ impl Scene {
             .nodes
             .iter()
             .zip(&layouts)
-            .map(|(n, l)| Rect::from_min_size(tame(n.position.x, n.position.y), l.size))
+            .map(|(n, l)| Rect::from_min_size(clamp_position(n.position.x, n.position.y), l.size))
             .collect();
 
         self.links = content
@@ -231,7 +233,7 @@ impl Scene {
         self.revision += 1;
         for (id, at) in moves {
             if let Some(i) = self.rank(id) {
-                let at = tame(at.x, at.y);
+                let at = clamp_position(at.x, at.y);
                 self.rects[i] = Rect::from_min_size(at, self.rects[i].size());
                 self.content.nodes[i].position = Position::new(at.x, at.y);
             }
@@ -255,7 +257,7 @@ impl Scene {
 
     /// Où regarder quand tout ne tient pas dans la vue : le nœud le plus proche de la médiane, donc
     /// là où sont la plupart des nœuds.
-    pub fn heart(&self) -> Option<Pos2> {
+    pub fn densest_center(&self) -> Option<Pos2> {
         let median = |axis: usize| {
             let mut all: Vec<f32> = self.rects.iter().map(|r| r.center()[axis]).collect();
             all.sort_by(f32::total_cmp);
@@ -277,7 +279,7 @@ impl Scene {
 
     /// De combien la carte `i` rentre sur son côté gauche à la hauteur `y` : l'encoche d'un point
     /// de sortie, rien ailleurs.
-    fn notch(&self, i: usize, y: f32) -> f32 {
+    fn notch_at(&self, i: usize, y: f32) -> f32 {
         if self.content.nodes[i].kind().is_exit_point() {
             notch_depth(self.rects[i], NOTCH_DEPTH, y)
         } else {
@@ -287,9 +289,9 @@ impl Scene {
 
     /// De combien le départ et l'arrivée d'un tracé s'avancent dans une encoche pour toucher la
     /// carte : le tracé, lui, s'arrête au rectangle du nœud.
-    fn notches(&self, from: usize, to: usize, route: &Route) -> (f32, f32) {
+    fn end_notches(&self, from: usize, to: usize, route: &Route) -> (f32, f32) {
         let end = |node, side, p: Option<&Pos2>| match (side, p) {
-            (Side::Left, Some(p)) => self.notch(node, p.y),
+            (Side::Left, Some(p)) => self.notch_at(node, p.y),
             _ => 0.0,
         };
         (
@@ -300,12 +302,12 @@ impl Scene {
 
     pub fn edge_notches(&self, edge: usize) -> (f32, f32) {
         let e = &self.content.edges[edge];
-        self.notches(e.from, e.to, self.edge_route(edge))
+        self.end_notches(e.from, e.to, self.edge_route(edge))
     }
 
     pub fn type_notches(&self, arrow: usize) -> (f32, f32) {
         let a = self.types[arrow];
-        self.notches(a.from, a.to, self.type_route(arrow))
+        self.end_notches(a.from, a.to, self.type_route(arrow))
     }
 
     pub fn direct_edge(&self, id: DependencyId) -> Option<usize> {
@@ -318,7 +320,7 @@ impl Scene {
         // L'encoche d'un point de sortie est du vide : on y vise la flèche qui s'y loge.
         let under = |i: &usize| {
             let rect = self.rects[*i];
-            rect.contains(p) && p.x - rect.left() >= self.notch(*i, p.y)
+            rect.contains(p) && p.x - rect.left() >= self.notch_at(*i, p.y)
         };
         let all = || (0..self.rects.len()).rev().filter(under);
         all()
@@ -348,9 +350,9 @@ impl Scene {
     }
 
     /// Où poser le signe (changement, signalement) d'une dépendance sans texte.
-    pub fn sign_place(&self, edge: usize) -> Pos2 {
+    pub fn sign_position(&self, edge: usize) -> Pos2 {
         let found = self.signs.get(edge).copied().flatten();
-        found.unwrap_or_else(|| longest_middle(&self.edge_route(edge).points))
+        found.unwrap_or_else(|| middle_of_longest_segment(&self.edge_route(edge).points))
     }
 
     /// Donne à chaque signe un endroit où il ne cache ni un nœud, ni une autre flèche, ni un autre
@@ -365,8 +367,8 @@ impl Scene {
         if signed == self.signed && self.signs.len() == signed.len() {
             return;
         }
-        let around = Around::new(&self.router.routes, &self.rects);
-        let mut placed = Placed::default();
+        let obstacles = Obstacles::new(&self.router.routes, &self.rects);
+        let mut placed = PlacedLabels::default();
         for label in self.labels.iter().flatten() {
             // Le texte porte ses propres signes sur sa gauche.
             let mut rect = label.rect;
@@ -386,7 +388,7 @@ impl Scene {
             };
             let sheet = |p: Pos2| Rect::from_center_size(p, vec2(34.0, 20.0));
             let apart = |p: &Pos2| !placed.touches(sheet(*p));
-            let clear = spots().find(|p| apart(p) && around.is_free(sheet(*p), i));
+            let clear = spots().find(|p| apart(p) && obstacles.is_free(sheet(*p), i));
             let found = clear.or_else(|| spots().find(apart));
             if let Some(p) = found {
                 placed.add(sheet(p));
@@ -403,8 +405,8 @@ impl Scene {
     fn place_labels(&mut self, m: &mut dyn Measure) {
         self.signs.clear();
         let routes = &self.router.routes;
-        let around = Around::new(routes, &self.rects);
-        let mut placed = Placed::default();
+        let obstacles = Obstacles::new(routes, &self.rects);
+        let mut placed = PlacedLabels::default();
         let old = std::mem::take(&mut self.labels);
         let mut labels = Vec::with_capacity(self.content.edges.len());
         for (i, edge) in self.content.edges.iter().enumerate() {
@@ -417,7 +419,8 @@ impl Scene {
                 labels.push(None);
                 continue;
             }
-            let is_free = |rect: Rect| !placed.touches(rect.expand(2.0)) && around.is_free(rect, i);
+            let is_free =
+                |rect: Rect| !placed.touches(rect.expand(2.0)) && obstacles.is_free(rect, i);
             let kept = old.get(i).filter(|_| !self.router.changed[i]);
             let label = match kept {
                 Some(None) => None,
@@ -434,7 +437,7 @@ impl Scene {
 }
 
 /// Nœuds et flèches, pour savoir si un texte ou un signe les couvrirait.
-struct Around<'a> {
+struct Obstacles<'a> {
     rects: &'a [Rect],
     nodes: RectIndex,
     /// Flèche et emprise de chaque segment.
@@ -442,7 +445,7 @@ struct Around<'a> {
     lines: RectIndex,
 }
 
-impl<'a> Around<'a> {
+impl<'a> Obstacles<'a> {
     fn new(routes: &[Route], rects: &'a [Rect]) -> Self {
         let segments: Vec<(usize, Rect)> = routes
             .iter()
@@ -475,9 +478,9 @@ impl<'a> Around<'a> {
 
 /// Textes déjà posés, rangés par case pour ne comparer que les voisins.
 #[derive(Default)]
-struct Placed(Cells<Vec<Rect>>);
+struct PlacedLabels(Cells<Vec<Rect>>);
 
-impl Placed {
+impl PlacedLabels {
     fn cells(rect: Rect) -> impl Iterator<Item = (i32, i32)> {
         const CELL: f32 = 256.0;
         let at = |v: f32| (v / CELL).floor() as i32;
@@ -615,7 +618,7 @@ mod tests {
         let root = project.root();
         assert!(!scene.refresh(&project, root, Lang::Fr, &mut Fixed));
         assert!(scene.refresh(&project, root, Lang::En, &mut Fixed));
-        scene.expire();
+        scene.reload_next_frame();
         assert!(scene.refresh(&project, root, Lang::En, &mut Fixed));
     }
 
@@ -626,7 +629,7 @@ mod tests {
         let before = scene.edge_route(0).clone();
         scene.preview([(NodeId::System(a), pos2(0.0, 320.0))], &mut Fixed);
         assert_ne!(*scene.edge_route(0), before);
-        scene.expire();
+        scene.reload_next_frame();
         scene.refresh(&project, project.root(), Lang::Fr, &mut Fixed);
         assert_eq!(*scene.edge_route(0), before);
     }

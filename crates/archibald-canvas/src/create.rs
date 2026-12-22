@@ -2,7 +2,7 @@
 
 use crate::{
     CanvasEvent, CanvasInput, CanvasState, Selection,
-    geometry::{free_spot, snap_pos, tame},
+    geometry::{clamp_position, free_spot, snap_pos},
 };
 use archibald_core::{
     Attribute, AttributeId, Class, ClassId, ClassKind, Command, Dependency, DependencyId, Entity,
@@ -159,7 +159,7 @@ impl CanvasState {
 
     /// Crée un nœud de ce genre près du centre de la vue ; rien s'il est refusé ici.
     pub fn create_node(&mut self, input: &CanvasInput<'_>, new: NewNode) -> Vec<CanvasEvent> {
-        let at = self.free_place(input, new.size());
+        let at = self.free_corner(input, new.size());
         self.create_node_at(input, new, at)
     }
 
@@ -216,7 +216,7 @@ impl CanvasState {
         vec![CanvasEvent::Execute(Command::Create(dependency.into()))]
     }
 
-    fn free_place(&self, input: &CanvasInput<'_>, size: Vec2) -> Pos2 {
+    fn free_corner(&self, input: &CanvasInput<'_>, size: Vec2) -> Pos2 {
         let center = self.view_center(input.graph);
         match &self.scene {
             Some(scene) if scene.graph == input.graph => free_spot(&scene.rects, size, center),
@@ -248,7 +248,10 @@ pub(crate) fn supposed_rect(id: NodeId, corner: Position) -> (NodeId, Rect) {
         NodeId::System(_) => SUPPOSED_SYSTEM,
         NodeId::Class(_) => SUPPOSED_CLASS,
     };
-    (id, Rect::from_min_size(tame(corner.x, corner.y), size))
+    (
+        id,
+        Rect::from_min_size(clamp_position(corner.x, corner.y), size),
+    )
 }
 
 /// Coin haut-gauche d'un nouveau nœud centré sur `pointer`.
