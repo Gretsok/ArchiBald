@@ -58,7 +58,8 @@ impl Notes {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Body {
-    System(SystemBody),
+    // En boîte : un système porte bien plus de champs qu'une classe.
+    System(Box<SystemBody>),
     Class(ClassBody),
 }
 
@@ -360,7 +361,7 @@ impl Reader<'_> {
                 description: s.description.trim().to_owned(),
                 position: s.position,
                 notes: Notes::of(&s.comment, &s.links),
-                body: Body::System(SystemBody {
+                body: Body::System(Box::new(SystemBody {
                     kind: s.kind,
                     strict: s.strict_dependencies,
                     systems: systems.get(&s.id).copied().unwrap_or(0),
@@ -376,7 +377,7 @@ impl Reader<'_> {
                     method: s.http_method,
                     route: flat(&s.route),
                     reference: aim,
-                }),
+                })),
             }
         };
         project.child_systems(self.graph).map(node).collect()

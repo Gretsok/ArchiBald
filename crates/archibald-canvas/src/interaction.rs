@@ -311,7 +311,7 @@ impl CanvasState {
                 let events = self.create_class(t.input);
                 t.events.extend(events);
             }
-            Action::NewAction => {
+            Action::NewOperation => {
                 let events = self.create_node(t.input, NewNode::System(SystemKind::Action));
                 t.events.extend(events);
             }

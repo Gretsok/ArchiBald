@@ -1161,7 +1161,7 @@ pub(crate) mod tests {
             name: name.into(),
             description: description.into(),
             position: Position::default(),
-            body: Body::System(body),
+            body: Body::System(Box::new(body)),
             notes: Notes::default(),
         };
         layout_node(&node, Lang::Fr, &mut Fixed)
@@ -1388,7 +1388,7 @@ pub(crate) mod tests {
             name: "A".into(),
             description: String::new(),
             position: Position::default(),
-            body: Body::System(SystemBody::default()),
+            body: Body::System(Box::default()),
             notes: Notes {
                 comment: true,
                 links: 2,

@@ -20,7 +20,8 @@ pub enum Action {
     Cancel,
     NewSystem,
     NewClass,
-    NewAction,
+    /// Nouvelle action (genre de système), touche A.
+    NewOperation,
     /// Menu de tous les nœuds qu'on peut créer ici.
     NewMenu,
     Link,
@@ -83,7 +84,7 @@ pub fn action(key: Key, m: Modifiers) -> Option<Action> {
         Key::Escape => Action::Cancel,
         Key::S => Action::NewSystem,
         Key::C => Action::NewClass,
-        Key::A => Action::NewAction,
+        Key::A => Action::NewOperation,
         Key::N => Action::NewMenu,
         Key::D => Action::Link,
         Key::F => Action::Fit,
@@ -116,7 +117,7 @@ mod tests {
             assert_eq!(action(key, Modifiers::ALT), None);
         }
         assert_eq!(action(Key::Z, Modifiers::COMMAND), None);
-        assert_eq!(action(Key::A, Modifiers::NONE), Some(Action::NewAction));
+        assert_eq!(action(Key::A, Modifiers::NONE), Some(Action::NewOperation));
         assert_eq!(action(Key::A, Modifiers::ALT), None);
         // Ctrl+A garde « tout choisir », Ctrl+E l'export de l'application.
         assert_eq!(action(Key::A, Modifiers::COMMAND), Some(Action::SelectAll));
