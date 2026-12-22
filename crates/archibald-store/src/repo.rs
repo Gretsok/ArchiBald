@@ -457,24 +457,77 @@ fn sync_options(conn: &mut Conn, field: &MetadataField) -> Result<()> {
     Ok(())
 }
 
+/// Colonnes de chaque table d'une base SQLite d'un format plus ancien : de quoi n'y écrire que ce
+/// qu'elle connaît ([`initialize_legacy`]).
+pub(crate) struct Columns(HashMap<String, HashSet<String>>);
+
+impl Columns {
+    pub(crate) fn of_sqlite(conn: &mut Conn) -> Result<Self> {
+        let mut all = HashMap::new();
+        for table in conn.query("SELECT name FROM sqlite_master WHERE type = 'table'", &[])? {
+            let table = table.text(0)?;
+            let columns = conn
+                .query(&format!("PRAGMA table_info({table})"), &[])?
+                .iter()
+                .map(|r| r.text(1))
+                .collect::<Result<HashSet<_>>>()?;
+            all.insert(table, columns);
+        }
+        Ok(Self(all))
+    }
+
+    fn has(&self, table: &str, column: &str) -> bool {
+        self.0.get(table).is_some_and(|c| c.contains(column))
+    }
+}
+
 fn write(conn: &mut Conn, entity: &Entity, update: bool) -> Result<()> {
-    let rec = record(entity)?;
+    write_with(conn, entity, update, None)
+}
+
+/// `columns` : n'écrire que les colonnes et les tables qui existent (ancien format). Ce qui n'y
+/// tient pas est perdu ; [`initialize_legacy`] le détecte.
+fn write_with(
+    conn: &mut Conn,
+    entity: &Entity,
+    update: bool,
+    columns: Option<&Columns>,
+) -> Result<()> {
+    let mut rec = record(entity)?;
+    let known = |table: &str, column: &str| columns.is_none_or(|c| c.has(table, column));
+    if let Some(columns) = columns {
+        if !columns.0.contains_key(rec.table) {
+            return Ok(());
+        }
+        rec.cols.retain(|(name, _)| columns.has(rec.table, name));
+    }
     if update {
         update_row(conn, &rec)?;
     } else {
         upsert(conn, &rec)?;
     }
+    let (links, refs) = ("context_links", "type_references");
     match entity {
-        Entity::System(s) => set_links(conn, "system_id", text(s.id), &s.links)?,
-        Entity::Class(c) => set_links(conn, "class_id", text(c.id), &c.links)?,
+        Entity::System(s) if known(links, "system_id") => {
+            set_links(conn, "system_id", text(s.id), &s.links)?;
+        }
+        Entity::Class(c) if known(links, "class_id") => {
+            set_links(conn, "class_id", text(c.id), &c.links)?;
+        }
         Entity::MetadataField(f) => sync_options(conn, f)?,
-        Entity::Attribute(a) => set_type_refs(conn, "attribute_id", text(a.id), &a.spec)?,
-        Entity::Parameter(p) => set_type_refs(conn, "parameter_id", text(p.id), &p.spec)?,
-        Entity::ReturnValue(r) => {
+        Entity::Attribute(a) if known(refs, "attribute_id") => {
+            set_type_refs(conn, "attribute_id", text(a.id), &a.spec)?;
+        }
+        Entity::Parameter(p) if known(refs, "parameter_id") => {
+            set_type_refs(conn, "parameter_id", text(p.id), &p.spec)?;
+        }
+        Entity::ReturnValue(r) if known(refs, "return_method_id") => {
             set_type_refs(conn, "return_method_id", text(r.method), &r.spec)?;
         }
-        Entity::IoValue(v) => set_type_refs(conn, "io_value_id", text(v.id), &v.spec)?,
-        Entity::MetadataValue(_) | Entity::Dependency(_) | Entity::Method(_) => {}
+        Entity::IoValue(v) if known(refs, "io_value_id") => {
+            set_type_refs(conn, "io_value_id", text(v.id), &v.spec)?;
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -569,6 +622,27 @@ pub(crate) fn initialize(conn: &mut Conn, project: &Project, now_ms: i64) -> Res
         number: 0,
         updated_at_ms: now_ms,
     })
+}
+
+/// Comme [`initialize`], dans une base d'un format plus ancien (ses migrations seulement) : écrit
+/// ce que ce format connaît, comme l'aurait fait une version de l'époque. Refuse un projet que ce
+/// format ne peut pas exprimer (un genre de nœud en format 4, par exemple) : il serait relu
+/// autrement qu'écrit.
+pub(crate) fn initialize_legacy(conn: &mut Conn, project: &Project, now_ms: i64) -> Result<()> {
+    let columns = Columns::of_sqlite(conn)?;
+    conn.execute(
+        "INSERT INTO sync_state (id, revision, updated_at_ms) VALUES (?, ?, ?)",
+        &[Value::Int(1), Value::Int(0), Value::Int(now_ms)],
+    )?;
+    for entity in project.entities() {
+        write_with(conn, &entity, false, Some(&columns))?;
+    }
+    if read_project(conn)? != *project {
+        return Err(corrupt(
+            "this project cannot be written in this older format",
+        ));
+    }
+    Ok(())
 }
 
 // --- Lecture ---
