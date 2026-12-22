@@ -3,6 +3,7 @@
 mod common;
 
 use archibald_app::{action::Action, settings::ThemeChoice};
+use archibald_canvas::NewNode;
 use archibald_core::{Command, Entity, HttpMethod, NodeId, Position, System, SystemId, SystemKind};
 use archibald_i18n::Lang;
 use common::{App, Options, ai};
@@ -234,7 +235,7 @@ fn refresh_reads_the_database_now() {
 #[test]
 fn other_kinds_are_created_where_allowed() {
     let mut app = App::shop(options(Lang::Fr, ThemeChoice::Light));
-    app.menu("Autres nœuds", "Tâche");
+    app.menu("Autres nœuds", "Nouvelle tâche");
     let root = app.project().root();
     let task = app
         .project()
@@ -245,17 +246,24 @@ fn other_kinds_are_created_where_allowed() {
     let task = task.id;
     // Un point d'entrée ne contient rien : le menu le dit, rien n'est créé.
     act(&mut app, Action::OpenGraph(task));
-    act(&mut app, Action::NewNode(SystemKind::Action));
+    act(
+        &mut app,
+        Action::NewNode(NewNode::System(SystemKind::Action)),
+    );
     assert_eq!(app.project().child_systems(task).count(), 0);
     assert!(app.has("Ce genre d'élément ne peut pas aller ici."));
 
     // Un renvoi se crée en choisissant sa cible, jamais plus haut qu'elle dans sa branche.
     let payment = ai::system(app.project(), "Paiement").id;
     act(&mut app, Action::OpenGraph(payment));
-    act(&mut app, Action::NewNode(SystemKind::Reference));
-    app.field("Renvoyer vers quel système ?").type_text("Stock");
+    act(
+        &mut app,
+        Action::NewNode(NewNode::System(SystemKind::Reference)),
+    );
+    app.field("Filtrer les systèmes").type_text("Stock");
     app.settle();
     app.key(Key::Enter);
+    app.settle();
     let stock = ai::system(app.project(), "Stock").id;
     let made = app
         .project()
@@ -263,6 +271,62 @@ fn other_kinds_are_created_where_allowed() {
         .find(|s| s.kind == SystemKind::Reference)
         .expect("a reference");
     assert_eq!((made.target, made.name.as_str()), (Some(stock), "Stock"));
+    // Une seule commande : une seule annulation l'efface.
+    act(&mut app, Action::Undo);
+    assert!(app.project().child_systems(payment).count() == 0);
+}
+
+/// Depuis le graphe du projet, rien ne peut être visé : chaque système reste dans la liste, grisé,
+/// avec la raison, et Entrée ne crée rien.
+#[test]
+fn refused_targets_are_shown_with_their_reason() {
+    let mut app = App::shop(options(Lang::Fr, ThemeChoice::Light));
+    let root = app.project().root();
+    act(&mut app, Action::NewReference(Position::new(0.0, 400.0)));
+    app.field("Filtrer les systèmes").type_text("Paiement");
+    app.settle();
+    let why = "Paiement — Le renvoi serait au niveau de sa cible ou plus haut dans sa branche.";
+    let row = app.harness.get_by_label(why);
+    assert!(row.accesskit_node().is_disabled());
+    app.key(Key::Enter);
+    app.settle();
+    assert!(
+        !app.project()
+            .child_systems(root)
+            .any(|s| s.kind == SystemKind::Reference)
+    );
+}
+
+/// Une tâche n'a pas d'intérieur : le double-clic la nomme au lieu de l'ouvrir.
+#[test]
+fn a_double_click_on_a_leaf_renames_it() {
+    let mut app = App::shop(options(Lang::Fr, ThemeChoice::Light));
+    let root = app.project().root();
+    create(&mut app, root, "Réindexer", |s| s.kind = SystemKind::Task);
+    let at = app
+        .harness
+        .get_by_label_contains("Réindexer")
+        .rect()
+        .center();
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            app.harness.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        app.harness.run();
+    }
+    app.settle();
+    let editor = app.harness.state().editor().unwrap();
+    assert_eq!(editor.graph, root, "a leaf does not open");
+    let name = app.harness.get_by_label("Nom");
+    assert!(
+        name.accesskit_node().is_focused(),
+        "its name is being typed"
+    );
 }
 
 /// Un projet SQLite a un dossier : l'inspecteur propose d'y renvoyer par un chemin local.

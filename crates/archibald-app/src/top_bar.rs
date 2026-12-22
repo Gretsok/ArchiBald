@@ -4,17 +4,16 @@ use crate::motion;
 use crate::{
     action::{Action, PickerPurpose},
     icons::Icon,
-    kinds,
     session::Session,
     settings::{Motion, Settings, ThemeChoice, UI_SCALES, Wheel, system_lang},
     shortcuts::keys,
     widgets::{self, Look},
 };
 use archibald_canvas::{
-    DraggedNodes, move_into,
+    DraggedNodes, NewNode, creatable, move_into,
     theme::{self, Palette, motion::QUICK},
 };
-use archibald_core::{EntityId, SystemId, SystemKind};
+use archibald_core::{ClassKind, EntityId, SystemId, SystemKind};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
 use egui::{
@@ -289,22 +288,27 @@ impl TopBar<'_> {
         widgets::more_menu(ui, tr("bar.more"), |ui| self.menu(ui, out));
     }
 
-    /// Les autres genres de nœuds, chacun permis ou non dans le graphe ouvert : un système externe
-    /// n'accepte que des actions, un point d'entrée rien.
+    /// Les autres genres de nœuds permis dans le graphe ouvert : la liste, l'ordre et les mots du
+    /// menu du graphe (`creatable`), sans les deux qui ont leur bouton.
     fn new_node_menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {
-        let project = self.session.project();
-        widgets::menu_below(ui, Icon::ChevronDown, self.lang.tr("nodes.menu"), |ui| {
-            for kind in kinds::OFFERED {
-                let label = if kind == SystemKind::Reference {
-                    "nodes.reference_item"
-                } else {
-                    kinds::label_key(kind)
-                };
-                let enabled = kinds::allowed_in(project, self.graph, kind);
-                if widgets::menu_item(ui, self.lang.tr(label), None, enabled) {
-                    out.push(Action::NewNode(kind));
+        let others: Vec<NewNode> = creatable(self.session.shown(), self.graph)
+            .into_iter()
+            .filter(|new| {
+                !matches!(
+                    new,
+                    NewNode::System(SystemKind::Standard) | NewNode::Class(ClassKind::Class)
+                )
+            })
+            .collect();
+        let name = self.lang.tr("node.menu_other");
+        ui.add_enabled_ui(!others.is_empty(), |ui| {
+            widgets::menu_below(ui, Icon::ChevronDown, name, |ui| {
+                for new in others {
+                    if widgets::menu_item(ui, self.lang.tr(new.name_key()), None, true) {
+                        out.push(Action::NewNode(new));
+                    }
                 }
-            }
+            });
         });
     }
 

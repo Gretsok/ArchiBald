@@ -18,6 +18,8 @@ mod system;
 // Appelé par l'écran d'édition dès qu'un projet est ouvert : sans cela, l'inspecteur ne
 // propose pas de chemin local.
 pub use context_links::set_location;
+// Le choix de la cible d'un nouveau renvoi suit les mêmes règles que l'inspecteur.
+pub(crate) use kind::{Refusal, refusal, refusal_key};
 
 use crate::{
     action::{Action, PickerPurpose},

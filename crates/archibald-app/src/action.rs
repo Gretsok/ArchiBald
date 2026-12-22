@@ -5,8 +5,8 @@ use crate::{
     draft::FieldKey,
     settings::{Motion, ThemeChoice, Wheel},
 };
-use archibald_canvas::Selection;
-use archibald_core::{Command, EntityId, NodeId, SystemId, SystemKind};
+use archibald_canvas::{NewNode, Selection};
+use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
 use archibald_i18n::Lang;
 use archibald_store::{Location, LoggedCommit, TransactionId};
 use std::path::PathBuf;
@@ -22,10 +22,6 @@ pub enum PickerPurpose {
     Move {
         nodes: Vec<NodeId>,
     },
-    /// La cible d'un renvoi à créer dans ce graphe.
-    Reference {
-        graph: SystemId,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,8 +32,10 @@ pub enum Action {
     Redo,
     NewSystem,
     NewClass,
-    /// Crée dans le graphe ouvert un nœud de ce genre (pas un renvoi : il lui faut une cible).
-    NewNode(SystemKind),
+    /// Crée dans le graphe ouvert un nœud de ce genre ; un renvoi fait d'abord choisir sa cible.
+    NewNode(NewNode),
+    /// Fait choisir la cible d'un renvoi à créer dans le graphe ouvert, à cet endroit.
+    NewReference(Position),
     OpenGraph(SystemId),
     /// Va à la cible de ce renvoi : son graphe, elle sélectionnée et cadrée.
     GoToTarget(SystemId),

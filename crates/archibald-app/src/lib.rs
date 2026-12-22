@@ -22,6 +22,7 @@ mod motion;
 mod notices;
 mod picker;
 pub mod rank;
+mod reference_target;
 mod references_dialog;
 pub mod review;
 mod review_dialog;

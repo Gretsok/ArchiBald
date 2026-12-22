@@ -153,7 +153,7 @@ pub(super) fn losses(project: &Project, system: &System, new: SystemKind) -> Vec
 /// Pourquoi `candidate` ne peut pas être la cible d'un renvoi placé dans `parent`. `None` : il
 /// le peut. Mêmes règles que `Workspace::execute`, dites à l'avance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Refusal {
+pub(crate) enum Refusal {
     Root,
     Itself,
     IsReference,
@@ -161,16 +161,16 @@ pub(super) enum Refusal {
     Above,
 }
 
-pub(super) fn refusal(
+pub(crate) fn refusal(
     project: &Project,
-    reference: SystemId,
+    reference: Option<SystemId>,
     parent: Option<SystemId>,
     candidate: &System,
 ) -> Option<Refusal> {
     if candidate.parent.is_none() {
         return Some(Refusal::Root);
     }
-    if candidate.id == reference {
+    if Some(candidate.id) == reference {
         return Some(Refusal::Itself);
     }
     if candidate.kind == SystemKind::Reference {
@@ -348,7 +348,11 @@ impl View<'_> {
             .filter(|s| s.parent.is_some() && s.id != system.id)
             .filter_map(|s| {
                 let score = rank::rank(&pending.filter, &s.name)?;
-                Some((score, s, refusal(self.project, system.id, system.parent, s)))
+                Some((
+                    score,
+                    s,
+                    refusal(self.project, Some(system.id), system.parent, s),
+                ))
             })
             .collect();
         // Les cibles possibles d'abord, les plus proches du texte en tête.
@@ -427,7 +431,7 @@ fn unavailable_key(reason: Unavailable) -> &'static str {
     }
 }
 
-fn refusal_key(refusal: Refusal) -> &'static str {
+pub(crate) fn refusal_key(refusal: Refusal) -> &'static str {
     match refusal {
         Refusal::Root => "inspecting.refused_root",
         Refusal::Itself => "inspecting.refused_itself",
@@ -589,7 +593,7 @@ mod tests {
         for place in [root, a, a1, b, b1] {
             let reference = f.system(place, "Renvoi", SystemKind::Standard);
             for candidate in f.project().systems().cloned().collect::<Vec<_>>() {
-                let refused = refusal(f.project(), reference, Some(place), &candidate);
+                let refused = refusal(f.project(), Some(reference), Some(place), &candidate);
                 let mut changed = f.get(reference);
                 changed.kind = SystemKind::Reference;
                 changed.target = Some(candidate.id);

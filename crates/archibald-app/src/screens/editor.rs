@@ -11,9 +11,9 @@ use crate::{
     history::{self, History},
     icons::Icon,
     inspector::{Subject, View},
-    kinds,
     notices::Notices,
     picker::{Outcome, Picker},
+    reference_target::{self, ReferenceTargetDialog},
     references_dialog::{self, ReferencesDialog},
     review::Subject as ReviewSubject,
     review_dialog::ReviewDialog,
@@ -31,12 +31,12 @@ use crate::{
     widgets::{self, Look},
 };
 use archibald_canvas::{
-    CanvasEvent, CanvasInput, CanvasState, Selection, WheelMode,
+    CanvasEvent, CanvasInput, CanvasState, NewNode, Selection, WheelMode,
     theme::{Palette, motion::QUICK},
 };
 use archibald_core::{
-    ChangeSet, Command, CommandError, Dependency, DependencyId, Entity, EntityId, NodeId, Project,
-    System, SystemId, SystemKind,
+    ChangeSet, ClassKind, Command, CommandError, Dependency, DependencyId, Entity, EntityId,
+    NodeId, Position, Project, System, SystemId, SystemKind,
 };
 use archibald_export::display_name;
 use archibald_i18n::Lang;
@@ -103,6 +103,8 @@ pub struct Editor {
     review: Option<ReviewDialog>,
     entry_points: Option<EntryPointsDialog>,
     references: Option<ReferencesDialog>,
+    /// Choix de la cible d'un nouveau renvoi.
+    reference_target: Option<ReferenceTargetDialog>,
     /// L'inspecteur sait où se trouve le projet (chemins locaux).
     location_told: bool,
     /// Titre en cours de saisie d'une nouvelle transaction.
@@ -142,6 +144,7 @@ impl Editor {
             review: None,
             entry_points: None,
             references: None,
+            reference_target: None,
             location_told: false,
             new_transaction: None,
             reveal_after_move: None,
@@ -161,6 +164,7 @@ impl Editor {
             || self.review.is_some()
             || self.entry_points.is_some()
             || self.references.is_some()
+            || self.reference_target.is_some()
             || self.new_transaction.is_some()
     }
 
@@ -529,6 +533,7 @@ impl Editor {
             CanvasEvent::Rename(id) => Action::Focus(FieldKey::new(id, Slot::Name)),
             CanvasEvent::OpenReferenceTarget(id) => Action::GoToTarget(id),
             CanvasEvent::ShowReferences(id) => Action::ShowReferences(id),
+            CanvasEvent::NewReference(at) => Action::NewReference(at),
         })
     }
 
@@ -829,15 +834,18 @@ impl Editor {
                 Outcome::Picked(target) => {
                     let purpose = picker.purpose.clone();
                     self.picker = None;
-                    match (purpose, target) {
-                        // Placé comme un nouveau système, dans le graphe qu'on regarde.
-                        (PickerPurpose::Reference { graph }, EntityId::System(to))
-                            if graph == self.graph =>
-                        {
-                            self.create_node(Some(SystemKind::Reference), Some(to), lang);
-                        }
-                        (purpose, target) => out.push(self.picked(purpose, target)),
-                    }
+                    out.push(self.picked(purpose, target));
+                }
+            }
+        }
+        if let Some(dialog) = &mut self.reference_target {
+            match dialog.show(ctx, lang) {
+                reference_target::Outcome::Open => {}
+                reference_target::Outcome::Closed => self.reference_target = None,
+                reference_target::Outcome::Picked(target) => {
+                    let (graph, at) = (dialog.graph, dialog.at);
+                    self.reference_target = None;
+                    self.create_reference(graph, at, target, lang);
                 }
             }
         }
@@ -1001,6 +1009,7 @@ impl Editor {
             | Action::NewSystem
             | Action::NewClass
             | Action::NewNode(_)
+            | Action::NewReference(_)
             | Action::Refresh
                 if self.session.is_moving() => {}
             Action::ExplainRemoved => self.notices.info(lang.tr("notice.removed_element")),
@@ -1013,13 +1022,14 @@ impl Editor {
                 }
                 self.keep_valid(&path);
             }
-            Action::NewSystem => self.create_node(Some(SystemKind::Standard), None, lang),
-            Action::NewClass => self.create_node(None, None, lang),
-            Action::NewNode(SystemKind::Reference) => {
-                let purpose = PickerPurpose::Reference { graph: self.graph };
-                self.picker = Some(Picker::new(purpose, self.session.project(), lang));
+            Action::NewSystem => self.create(None, lang),
+            Action::NewClass => self.create(Some(NewNode::Class(ClassKind::Class)), lang),
+            Action::NewNode(new) => self.create(Some(new), lang),
+            Action::NewReference(at) => {
+                let project = self.session.shown();
+                let dialog = ReferenceTargetDialog::new(project, self.graph, at, lang);
+                self.reference_target = Some(dialog);
             }
-            Action::NewNode(kind) => self.create_node(Some(kind), None, lang),
             Action::GoToTarget(reference) => self.go_to_target(reference, lang),
             Action::ShowReferences(target) => {
                 let project = self.session.shown();
@@ -1207,19 +1217,10 @@ impl Editor {
         }
     }
 
-    /// Crée un système de ce genre (une classe pour `None`) dans le graphe ouvert, à une place
-    /// libre, et demande son nom ; un renvoi prend le nom de sa cible.
-    fn create_node(&mut self, kind: Option<SystemKind>, target: Option<SystemId>, lang: Lang) {
-        let project = self.session.project();
-        let allowed = match kind {
-            Some(kind) => kinds::allowed_in(project, self.graph, kind),
-            None => kinds::classes_allowed_in(project, self.graph),
-        };
-        if !allowed {
-            self.notices.error(lang.tr("command.kind_not_allowed"));
-            return;
-        }
-        let system = kind.is_some();
+    /// Crée ce nœud dans le graphe ouvert, comme le menu du graphe : à une place libre, sélectionné,
+    /// nom à saisir. `None` : le système qu'accepte le graphe (une action dans un système
+    /// externe). Un renvoi fait d'abord choisir sa cible.
+    fn create(&mut self, new: Option<NewNode>, lang: Lang) {
         let palette = &Palette::LIGHT;
         let nothing = Findings::default();
         let findings = self.session.findings().unwrap_or(&nothing);
@@ -1233,63 +1234,41 @@ impl Editor {
             motion: self.motion,
             wheel: self.wheel,
         };
-        let events = if system {
-            self.canvas.create_system(&input)
-        } else {
-            self.canvas.create_class(&input)
+        let events = match new {
+            None => self.canvas.create_system(&input),
+            Some(new) => self.canvas.create_node(&input, new),
         };
-        let kind = kind.unwrap_or_default();
+        if events.is_empty() {
+            self.notices.error(lang.tr("command.kind_not_allowed"));
+            return;
+        }
+        let mut out = Vec::new();
         for event in events {
-            let action = self.action_of(event);
-            // Le champ « nom » du nouvel élément attend la prochaine image.
-            match action {
-                Some(Action::Execute(Command::Create(Entity::System(system)))) => {
-                    let system = self.shaped(system, kind, target, lang);
-                    self.execute(Command::Create(Entity::System(system)), lang);
-                }
-                Some(Action::Execute(command)) => self.execute(command, lang),
-                // Le nom d'un renvoi est celui de sa cible : rien à saisir.
-                Some(Action::Focus(_)) if kind == SystemKind::Reference => {}
-                Some(Action::Focus(key)) => {
-                    self.inspector_open = true;
-                    self.focus = Some(key);
-                }
-                _ => {}
+            if let Some(action) = self.action_of(event) {
+                out.push(action);
             }
+        }
+        for action in out {
+            // Création et nom à saisir : rien qui remonte à l'application.
+            let _ = self.handle(action, lang);
         }
     }
 
-    /// Donne au système que le graphe vient de préparer son genre et un nom qui le dit
-    /// (« Nouvelle tâche », « Nouvelle tâche 2 »…).
-    fn shaped(
-        &self,
-        mut system: System,
-        kind: SystemKind,
-        target: Option<SystemId>,
-        lang: Lang,
-    ) -> System {
-        if kind == SystemKind::Standard {
-            return system;
-        }
+    /// Le renvoi naît d'une seule commande, déjà tourné vers sa cible et nommé comme elle : une
+    /// seule étape d'annulation.
+    fn create_reference(&mut self, graph: SystemId, at: Position, target: SystemId, lang: Lang) {
         let project = self.session.project();
-        system.kind = kind;
-        system.target = target;
-        system.name = match target.and_then(|t| project.system(t)) {
-            Some(target) => target.name.clone(),
-            None => {
-                let base = lang.tr(kinds::new_name_key(kind));
-                let taken: HashSet<&str> = project
-                    .child_systems(self.graph)
-                    .map(|s| s.name.as_str())
-                    .chain(project.classes_of(self.graph).map(|c| c.name.as_str()))
-                    .collect();
-                std::iter::once(base.to_owned())
-                    .chain((2..).map(|n| format!("{base} {n}")))
-                    .find(|name| !taken.contains(name.as_str()))
-                    .unwrap_or_else(|| base.to_owned())
-            }
+        let Some(aim) = project.system(target) else {
+            return;
         };
-        system
+        let mut reference = System::new(Some(graph), aim.name.clone(), at);
+        reference.kind = SystemKind::Reference;
+        reference.target = Some(target);
+        let id = reference.id;
+        self.execute(Command::Create(reference.into()), lang);
+        if self.session.project().system(id).is_some() {
+            self.reveal(EntityId::System(id), lang);
+        }
     }
 
     /// Double-clic sur un renvoi : son système visé, dans son graphe, sélectionné et cadré.
@@ -1435,16 +1414,13 @@ fn modifies(action: &Action) -> bool {
             | Action::NewSystem
             | Action::NewClass
             | Action::NewNode(_)
+            | Action::NewReference(_)
             | Action::AskNewTransaction
             | Action::BeginTransaction(_)
             | Action::ApplyReview
             | Action::DiscardTransaction(_)
             | Action::Revert(_)
-            | Action::Pick(
-                PickerPurpose::AddDependency { .. }
-                    | PickerPurpose::Move { .. }
-                    | PickerPurpose::Reference { .. }
-            )
+            | Action::Pick(PickerPurpose::AddDependency { .. } | PickerPurpose::Move { .. })
     )
 }
 

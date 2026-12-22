@@ -251,13 +251,6 @@ pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
     merged
 }
 
-/// Couleurs des points d'entrée (pastille, puis glyphe posé dessus).
-///
-/// À l'intégration : `palette.entry` et `palette.on_entry`, ajoutées au thème par le canevas.
-fn entry_colors(palette: &Palette) -> (Color32, Color32) {
-    (palette.ink, palette.panel)
-}
-
 pub enum Outcome {
     Open,
     Closed,
@@ -606,7 +599,8 @@ impl EntryPointsDialog {
             }
             RowKind::Entry(index) => {
                 let entry = &self.index.entries[index];
-                let (fill, glyph) = entry_colors(p);
+                // Les couleurs des points d'entrée du graphe : la même pastille partout.
+                let (fill, glyph) = (p.entry, p.on_entry);
                 let center = pos2(x + 9.0, y);
                 painter.circle_filled(center, 9.0, fill);
                 let at = Rect::from_center_size(center, vec2(12.0, 12.0));
