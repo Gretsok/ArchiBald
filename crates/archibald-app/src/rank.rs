@@ -36,35 +36,7 @@ fn rank_word(word: &str, text: &str) -> Option<u32> {
         .then_some(400 + length)
 }
 
-/// Sans majuscule ni accent. Sert des milliers de fois par lettre tapée : les lettres courantes
-/// passent par le chemin le plus court.
-pub fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii() {
-            out.push(c.to_ascii_lowercase());
-        } else {
-            c.to_lowercase().for_each(|c| push_plain(&mut out, c));
-        }
-    }
-    out
-}
-
-fn push_plain(out: &mut String, c: char) {
-    out.push(match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-        'ç' => 'c',
-        'è' | 'é' | 'ê' | 'ë' => 'e',
-        'ì' | 'í' | 'î' | 'ï' => 'i',
-        'ñ' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
-        'ù' | 'ú' | 'û' | 'ü' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'œ' => return out.push_str("oe"),
-        'æ' => return out.push_str("ae"),
-        other => other,
-    });
-}
+pub use archibald_core::fold;
 
 #[cfg(test)]
 mod tests {

@@ -733,6 +733,9 @@ fn exit_points_are_listed_apart_from_entry_points() {
     let call = f.kind(f.root, "B", HttpCall);
     assert_eq!(f.project().exit_points(), [file, mail, call]);
     assert_eq!(f.project().entry_points(), [task]);
+    // « Écrire » se range avec les E, pas après « z ».
+    let write = f.kind(app, "Écrire", File);
+    assert_eq!(f.project().exit_points(), [file, write, mail, call]);
 }
 
 // --- Points de sortie ---

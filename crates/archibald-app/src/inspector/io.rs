@@ -89,6 +89,37 @@ impl IoWords {
 }
 
 impl View<'_> {
+    fn method_choice(&mut self, ui: &mut Ui, system: &System, label: &str) {
+        let none = self.tr("inspecting.no_method");
+        let text = |m| method_text(m).unwrap_or(none);
+        let mut chosen = system.http_method;
+        let combo = widgets::combo(("http_method", system.id))
+            .selected_text(egui::RichText::new(text(chosen)).monospace())
+            .width(96.0)
+            .height(f32::INFINITY)
+            .show_ui(ui, |ui| {
+                for method in METHODS {
+                    if widgets::menu_choice(ui, text(method), chosen == method) {
+                        chosen = method;
+                    }
+                }
+            });
+        combo.response.accessible_name(label);
+        if chosen != system.http_method {
+            let mut changed = system.clone();
+            changed.http_method = chosen;
+            self.update(changed);
+        }
+    }
+
+    fn route_field(&mut self, ui: &mut Ui, system: &System, label: egui::Id, hint: &str) {
+        let key = FieldKey::new(EntityId::System(system.id), Slot::Route);
+        Field::new(key, &system.route, Label::Visible(label))
+            .hint(hint)
+            .font(FontSelection::Style(TextStyle::Monospace))
+            .show(ui, &mut self.fields);
+    }
+
     /// Ce qui situe un point d'entrée ou de sortie : méthode et route ou adresse, quand et
     /// répétition, ou destination.
     pub(super) fn boundary_details(&mut self, ui: &mut Ui, system: &System) {
@@ -102,37 +133,23 @@ impl View<'_> {
                 ui.add_space(8.0);
                 let method_label = self.tr("inspecting.http_method");
                 let route_label = widgets::field_label(ui, self.tr(label));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let none = self.tr("inspecting.no_method");
-                    let text = |m| method_text(m).unwrap_or(none);
-                    let mut chosen = system.http_method;
-                    let combo = widgets::combo(("http_method", system.id))
-                        .selected_text(egui::RichText::new(text(chosen)).monospace())
-                        .width(96.0)
-                        .height(f32::INFINITY)
-                        .show_ui(ui, |ui| {
-                            for method in METHODS {
-                                if widgets::menu_choice(ui, text(method), chosen == method) {
-                                    chosen = method;
-                                }
-                            }
-                        });
-                    combo.response.accessible_name(method_label);
-                    if chosen != system.http_method {
-                        let mut changed = system.clone();
-                        changed.http_method = chosen;
-                        self.update(changed);
+                let hint = self.tr(hint);
+                match system.kind {
+                    // Une adresse complète ne tient pas à côté de la méthode : elle a sa ligne.
+                    SystemKind::HttpCall => {
+                        self.route_field(ui, system, route_label, hint);
+                        ui.add_space(8.0);
+                        widgets::field_label(ui, method_label);
+                        self.method_choice(ui, system, method_label);
                     }
-                    Field::new(
-                        FieldKey::new(target, Slot::Route),
-                        &system.route,
-                        Label::Visible(route_label),
-                    )
-                    .hint(self.tr(hint))
-                    .font(FontSelection::Style(TextStyle::Monospace))
-                    .show(ui, &mut self.fields);
-                });
+                    _ => {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            self.method_choice(ui, system, method_label);
+                            self.route_field(ui, system, route_label, hint);
+                        });
+                    }
+                }
             }
             SystemKind::Task => {
                 for (slot, text, label, hint) in [

@@ -415,7 +415,7 @@ impl Project {
             }
             let mut children: Vec<_> = self
                 .child_systems(id)
-                .map(|s| (s.name.to_lowercase(), s.id))
+                .map(|s| (crate::fold(&s.name), s.id))
                 .collect();
             children.sort();
             // À l'envers : le premier nom sort le premier de la pile.

@@ -443,7 +443,7 @@ fn exit_points_name_what_leaves_and_where_it_goes() {
     let shop = shop();
     let [call, file, message, notification] = shop.exits;
     let h = bench(shop.project.clone(), Subject::System(call), Lang::Fr, false);
-    assert!(h.query_by_label("Méthode HTTP").is_some());
+    assert_eq!(has_named(&h, Role::ComboBox, "Méthode HTTP"), 1);
     assert_eq!(has_named(&h, Role::TextInput, "Adresse"), 1);
     assert_eq!(has_named(&h, Role::TextInput, "Route"), 0);
     for title in ["→ Ce qui est envoyé", "← Réponse"] {
