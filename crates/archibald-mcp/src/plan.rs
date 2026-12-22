@@ -9,7 +9,7 @@
 use crate::{
     ops::*,
     placement,
-    refs::{Aliases, Kind, describe_entity, path_of, resolve},
+    refs::{Aliases, Kind, describe_entity, path_of, resolve, system_kind_label},
     text::quoted,
 };
 use archibald_core::*;
@@ -35,13 +35,25 @@ pub struct Created {
 }
 
 /// `operations` : chaque opération avec son nom, rappelé dans les erreurs.
+#[cfg(test)]
 pub fn plan(project: &Project, operations: &[(String, Operation)]) -> Result<Plan, OpError> {
+    plan_with(project, operations, true)
+}
+
+/// `local_paths` : faux pour un projet sans fichier (PostgreSQL), où un chemin local ne mène nulle
+/// part.
+pub fn plan_with(
+    project: &Project,
+    operations: &[(String, Operation)],
+    local_paths: bool,
+) -> Result<Plan, OpError> {
     let at = |index: usize, message| OpError {
         index,
         op: operations[index].0.clone(),
         message,
     };
     let mut planner = Planner::new(project);
+    planner.local_paths = local_paths;
     for (index, (_, operation)) in operations.iter().enumerate() {
         planner.index = index;
         planner.run(operation).map_err(|e| at(index, e))?;
@@ -62,9 +74,12 @@ struct Planner {
     scratch: Workspace,
     changes: ChangeSet,
     aliases: Aliases,
-    /// Types qui visent une classe, posés à la fin : la classe peut être créée plus loin dans
-    /// l'appel, et les dépendances déclarées explicitement évitent alors d'en créer d'office.
-    class_types: BTreeMap<EntityId, (usize, String)>,
+    /// Types qui visent une classe, même au fond d'une collection, posés à la fin : la classe peut
+    /// être créée plus loin dans l'appel, et les dépendances déclarées explicitement évitent alors
+    /// d'en créer d'office.
+    class_types: BTreeMap<EntityId, (usize, TypeInput)>,
+    /// Les chemins locaux n'ont de sens qu'à côté d'un fichier de projet (SQLite).
+    local_paths: bool,
     /// Types en texte libre, pour signaler ceux qui portent le nom d'une classe du projet.
     text_types: Vec<(usize, String)>,
     to_place: BTreeSet<NodeId>,
@@ -128,6 +143,7 @@ impl Planner {
             changes: ChangeSet::default(),
             aliases: Aliases::new(),
             class_types: BTreeMap::new(),
+            local_paths: true,
             text_types: Vec::new(),
             to_place: BTreeSet::new(),
             created: Vec::new(),
@@ -198,24 +214,39 @@ impl Planner {
     ) -> TypeSpec {
         match ty {
             None => {}
-            Some(TypeInput::Class(c)) => {
-                self.class_types.insert(id, (self.index, c.class.clone()));
+            Some(ty) if !ty.class_references().is_empty() => {
+                self.class_types.insert(id, (self.index, ty.clone()));
             }
-            Some(TypeInput::Text(text)) => {
+            Some(ty) => {
                 self.class_types.remove(&id);
-                let text = text.trim();
-                spec.ty = if text.is_empty() {
-                    TypeRef::Unspecified
-                } else {
-                    self.text_types.push((self.index, text.to_owned()));
-                    TypeRef::External(text.to_owned())
-                };
+                // Sans classe, la résolution ne peut pas échouer.
+                spec.ty = self.type_ref(ty).unwrap_or_default();
             }
         }
         if let Some(passing) = passing {
             spec.passing = passing_of(passing);
         }
         spec
+    }
+
+    /// Le type demandé, classes résolues. Récursif : `serde_json` borne déjà la profondeur d'un
+    /// texte reçu, et le cœur refuse au-delà de [`MAX_TYPE_DEPTH`].
+    fn type_ref(&mut self, ty: &TypeInput) -> Outcome<TypeRef> {
+        Ok(match ty {
+            TypeInput::Text(text) => match text.trim() {
+                "" => TypeRef::Unspecified,
+                text => {
+                    self.text_types.push((self.index, text.to_owned()));
+                    TypeRef::External(text.to_owned())
+                }
+            },
+            TypeInput::Class(c) => TypeRef::Class(typed_id!(self, &c.class, Class)),
+            TypeInput::List(l) => TypeRef::List(Box::new(self.type_ref(&l.list)?)),
+            TypeInput::Map(m) => TypeRef::Map(
+                Box::new(self.type_ref(&m.map.key)?),
+                Box::new(self.type_ref(&m.map.value)?),
+            ),
+        })
     }
 
     fn add_attribute(&mut self, class: ClassId, new: &NewAttribute) -> Outcome {
@@ -228,9 +259,26 @@ impl Planner {
             description: new.description.clone(),
             spec: self.spec(typed, &new.ty, new.passing, TypeSpec::default()),
             order: next_order(self.project().attributes_of(class).iter().map(|a| a.order)),
-            comment: String::new(),
+            comment: new.comment.clone(),
         };
         self.create(&new.alias, attribute.into())
+    }
+
+    fn add_io_value(&mut self, owner: SystemId, direction: IoDirection, new: &NewIoValue) -> Outcome {
+        let id = IoValueId::new();
+        let siblings = self.project().io_values(owner, direction);
+        let order = next_order(siblings.iter().map(|v| v.order));
+        let value = IoValue {
+            id,
+            owner,
+            direction,
+            name: new.name.clone(),
+            description: new.description.clone(),
+            comment: new.comment.clone(),
+            spec: self.spec(EntityId::IoValue(id), &new.ty, new.passing, TypeSpec::default()),
+            order,
+        };
+        self.create(&new.alias, value.into())
     }
 
     fn add_method(&mut self, class: ClassId, new: &NewMethod) -> Outcome {
@@ -240,7 +288,7 @@ impl Planner {
             name: new.name.clone(),
             description: new.description.clone(),
             order: next_order(self.project().methods_of(class).iter().map(|m| m.order)),
-            comment: String::new(),
+            comment: new.comment.clone(),
         };
         let id = method.id;
         self.create(&new.alias, method.into())?;
@@ -262,7 +310,7 @@ impl Planner {
             description: new.description.clone(),
             spec: self.spec(typed, &new.ty, new.passing, TypeSpec::default()),
             order: next_order(self.project().parameters_of(method).iter().map(|p| p.order)),
-            comment: String::new(),
+            comment: new.comment.clone(),
         };
         self.create(&new.alias, parameter.into())
     }
@@ -277,6 +325,7 @@ impl Planner {
             comment: String::new(),
         });
         set(&mut value.description, &new.description);
+        set(&mut value.comment, &new.comment);
         let typed = EntityId::ReturnValue(method);
         value.spec = self.spec(typed, &new.ty, new.passing, value.spec);
         self.execute(if exists {
@@ -317,29 +366,83 @@ impl Planner {
                 alias,
                 parent,
                 name,
+                kind,
                 description,
+                comment,
+                links,
                 strict_dependencies,
+                target,
+                input,
+                output,
+                inputs,
+                outputs,
+                schedule,
+                recurrence,
+                http_method,
+                route,
             } => {
                 let parent = match parent {
                     Some(p) => self.system(p)?,
                     None => self.project().root(),
                 };
-                let system = System {
+                let kind = match (kind, target) {
+                    (Some(kind), _) => system_kind(*kind),
+                    (None, Some(_)) => SystemKind::Reference,
+                    (None, None) => SystemKind::Standard,
+                };
+                let mut system = System {
                     description: description.clone(),
                     strict_dependencies: *strict_dependencies,
+                    kind,
                     ..System::new(Some(parent), name, Position::default())
                 };
-                self.to_place.insert(NodeId::System(system.id));
-                self.create(alias, system.into())
+                let given = |text: &String| Some(text.clone()).filter(|t| !t.trim().is_empty());
+                let fields = SystemFields {
+                    kind: None,
+                    comment: Some(comment.clone()),
+                    links: Some(links.clone()),
+                    target: target.clone(),
+                    input: given(input),
+                    output: given(output),
+                    schedule: given(schedule),
+                    recurrence: given(recurrence),
+                    http_method: *http_method,
+                    route: given(route),
+                };
+                self.fill_system(&mut system, &fields)?;
+                if !(inputs.is_empty() && outputs.is_empty()) && !kind.has_io() {
+                    return Err(misplaced("inputs", kind, IO_OWNERS));
+                }
+                let id = system.id;
+                self.to_place.insert(NodeId::System(id));
+                self.create(alias, system.into())?;
+                for value in inputs {
+                    self.add_io_value(id, IoDirection::Input, value)?;
+                }
+                for value in outputs {
+                    self.add_io_value(id, IoDirection::Output, value)?;
+                }
+                Ok(())
             }
             Operation::UpdateSystem {
                 target,
                 parent,
                 name,
+                kind,
                 description,
+                comment,
+                links,
                 strict_dependencies,
+                reference_target,
+                input,
+                output,
+                schedule,
+                recurrence,
+                http_method,
+                route,
             } => {
                 let mut system = entity!(self, target, System);
+                let before = system.clone();
                 if let Some(parent) = parent {
                     let parent = Some(self.system(parent)?);
                     if system.parent != parent {
@@ -350,13 +453,32 @@ impl Planner {
                 set(&mut system.name, name);
                 set(&mut system.description, description);
                 set(&mut system.strict_dependencies, strict_dependencies);
-                self.execute(Command::Update(system.into()))
+                let fields = SystemFields {
+                    kind: *kind,
+                    comment: comment.clone(),
+                    links: links.clone(),
+                    target: reference_target.clone(),
+                    input: input.clone(),
+                    output: output.clone(),
+                    schedule: schedule.clone(),
+                    recurrence: recurrence.clone(),
+                    http_method: *http_method,
+                    route: route.clone(),
+                };
+                self.fill_system(&mut system, &fields)?;
+                let id = system.id;
+                self.execute(Command::Update(system.into()))?;
+                self.report_cleared(&before, id);
+                Ok(())
             }
             Operation::CreateClass {
                 alias,
                 system,
                 name,
+                kind,
                 description,
+                comment,
+                links,
                 attributes_exhaustive,
                 methods_exhaustive,
                 attributes,
@@ -366,6 +488,9 @@ impl Planner {
                     description: description.clone(),
                     attributes_exhaustive: *attributes_exhaustive,
                     methods_exhaustive: *methods_exhaustive,
+                    kind: kind.map_or(ClassKind::Class, class_kind),
+                    comment: comment.clone(),
+                    links: self.links(&[], links)?,
                     ..Class::new(self.system(system)?, name, Position::default())
                 };
                 let id = class.id;
@@ -383,7 +508,10 @@ impl Planner {
                 target,
                 system,
                 name,
+                kind,
                 description,
+                comment,
+                links,
                 attributes_exhaustive,
                 methods_exhaustive,
             } => {
@@ -397,6 +525,13 @@ impl Planner {
                 }
                 set(&mut class.name, name);
                 set(&mut class.description, description);
+                set(&mut class.comment, comment);
+                if let Some(kind) = kind {
+                    class.kind = class_kind(*kind);
+                }
+                if let Some(links) = links {
+                    class.links = self.links(&class.links, links)?;
+                }
                 set(&mut class.attributes_exhaustive, attributes_exhaustive);
                 set(&mut class.methods_exhaustive, methods_exhaustive);
                 self.execute(Command::Update(class.into()))
@@ -406,17 +541,19 @@ impl Planner {
                 class,
                 name,
                 description,
+                comment,
                 ty,
                 passing,
             } => {
                 let class = typed_id!(self, class, Class);
-                let new = new_member(alias, name, description, ty, *passing);
+                let new = new_member(alias, name, description, comment, ty, *passing);
                 self.add_attribute(class, &new)
             }
             Operation::UpdateAttribute {
                 target,
                 name,
                 description,
+                comment,
                 ty,
                 passing,
                 index,
@@ -425,6 +562,7 @@ impl Planner {
                 let (id, class) = (a.id, a.class);
                 set(&mut a.name, name);
                 set(&mut a.description, description);
+                set(&mut a.comment, comment);
                 a.spec = self.spec(EntityId::Attribute(id), ty, *passing, a.spec);
                 self.execute(Command::Update(a.into()))?;
                 let Some(index) = *index else { return Ok(()) };
@@ -437,6 +575,7 @@ impl Planner {
                 class,
                 name,
                 description,
+                comment,
                 parameters,
                 returns,
             } => {
@@ -445,6 +584,7 @@ impl Planner {
                     alias: alias.clone(),
                     name: name.clone(),
                     description: description.clone(),
+                    comment: comment.clone(),
                     parameters: parameters.clone(),
                     returns: returns.clone(),
                 };
@@ -454,12 +594,14 @@ impl Planner {
                 target,
                 name,
                 description,
+                comment,
                 index,
             } => {
                 let mut m = entity!(self, target, Method);
                 let (id, class) = (m.id, m.class);
                 set(&mut m.name, name);
                 set(&mut m.description, description);
+                set(&mut m.comment, comment);
                 self.execute(Command::Update(m.into()))?;
                 let Some(index) = *index else { return Ok(()) };
                 let all = self.project().methods_of(class);
@@ -471,17 +613,19 @@ impl Planner {
                 method,
                 name,
                 description,
+                comment,
                 ty,
                 passing,
             } => {
                 let method = typed_id!(self, method, Method);
-                let new = new_member(alias, name, description, ty, *passing);
+                let new = new_member(alias, name, description, comment, ty, *passing);
                 self.add_parameter(method, &new)
             }
             Operation::UpdateParameter {
                 target,
                 name,
                 description,
+                comment,
                 ty,
                 passing,
                 index,
@@ -490,6 +634,7 @@ impl Planner {
                 let (id, method) = (p.id, p.method);
                 set(&mut p.name, name);
                 set(&mut p.description, description);
+                set(&mut p.comment, comment);
                 p.spec = self.spec(EntityId::Parameter(id), ty, *passing, p.spec);
                 self.execute(Command::Update(p.into()))?;
                 let Some(index) = *index else { return Ok(()) };
@@ -500,16 +645,67 @@ impl Planner {
             Operation::SetReturn {
                 method,
                 description,
+                comment,
                 ty,
                 passing,
             } => {
                 let method = typed_id!(self, method, Method);
                 let new = NewReturn {
                     description: description.clone(),
+                    comment: comment.clone(),
                     ty: ty.clone(),
                     passing: *passing,
                 };
                 self.set_return(method, &new)
+            }
+            Operation::CreateIoValue {
+                alias,
+                owner,
+                direction,
+                name,
+                description,
+                comment,
+                ty,
+                passing,
+            } => {
+                let owner = self.system(owner)?;
+                let kind = self.project().system(owner).map(|s| s.kind);
+                if let Some(kind) = kind.filter(|k| !k.has_io()) {
+                    return Err(misplaced("inputs and outputs", kind, IO_OWNERS));
+                }
+                let new = new_member(alias, name, description, comment, ty, *passing);
+                self.add_io_value(owner, direction_of(*direction), &new)
+            }
+            Operation::UpdateIoValue {
+                target,
+                direction,
+                name,
+                description,
+                comment,
+                ty,
+                passing,
+                index,
+            } => {
+                let mut v = entity!(self, target, IoValue);
+                let (id, owner) = (v.id, v.owner);
+                if let Some(direction) = direction.map(direction_of)
+                    && direction != v.direction
+                {
+                    // Il rejoint la fin de son nouveau groupe.
+                    let others = self.project().io_values(owner, direction);
+                    v.order = next_order(others.iter().map(|o| o.order));
+                    v.direction = direction;
+                }
+                let direction = v.direction;
+                set(&mut v.name, name);
+                set(&mut v.description, description);
+                set(&mut v.comment, comment);
+                v.spec = self.spec(EntityId::IoValue(id), ty, *passing, v.spec);
+                self.execute(Command::Update(v.into()))?;
+                let Some(index) = *index else { return Ok(()) };
+                let all = self.project().io_values(owner, direction);
+                let all = all.into_iter().cloned().collect();
+                self.reorder(all, id, index, |v: &mut IoValue| (v.id, &mut v.order))
             }
             Operation::DeleteReturn { method } => {
                 let id = EntityId::ReturnValue(typed_id!(self, method, Method));
@@ -524,10 +720,11 @@ impl Planner {
                 to,
                 description,
             } => {
+                // Une référence n'est qu'un renvoi : la dépendance relie sa cible.
                 let dependency = Dependency {
                     id: DependencyId::new(),
-                    from: self.system(from)?,
-                    to: self.system(to)?,
+                    from: self.project().resolve(self.system(from)?),
+                    to: self.project().resolve(self.system(to)?),
                     description: description.clone(),
                 };
                 self.create(alias, dependency.into())
@@ -617,6 +814,119 @@ impl Planner {
         }
     }
 
+    /// Pose les champs donnés ; refuse ceux que le genre final n'a pas.
+    fn fill_system(&mut self, system: &mut System, fields: &SystemFields) -> Outcome {
+        if let Some(kind) = fields.kind {
+            system.kind = system_kind(kind);
+        }
+        let kind = system.kind;
+        let text = |value: &Option<String>| value.as_deref().is_some_and(|t| !t.trim().is_empty());
+        let method = fields.http_method;
+        let checks = [
+            ("input", text(&fields.input), kind.has_io(), IO_OWNERS),
+            ("output", text(&fields.output), kind.has_io(), IO_OWNERS),
+            ("schedule", text(&fields.schedule), kind == SystemKind::Task, "a task"),
+            ("recurrence", text(&fields.recurrence), kind == SystemKind::Task, "a task"),
+            (
+                "http_method",
+                method.is_some_and(|m| m != HttpMethodInput::Unspecified),
+                kind == SystemKind::HttpEndpoint,
+                "an HTTP endpoint",
+            ),
+            ("route", text(&fields.route), kind == SystemKind::HttpEndpoint, "an HTTP endpoint"),
+            (
+                "target",
+                fields.target.is_some(),
+                kind == SystemKind::Reference,
+                "a reference",
+            ),
+        ];
+        if let Some((field, .., owners)) = checks.iter().find(|c| c.1 && !c.2) {
+            return Err(misplaced(field, kind, owners));
+        }
+        set(&mut system.comment, &fields.comment);
+        if let Some(links) = &fields.links {
+            system.links = self.links(&system.links, links)?;
+        }
+        if let Some(target) = &fields.target {
+            system.target = Some(self.system(target)?);
+        }
+        set(&mut system.input, &fields.input);
+        set(&mut system.output, &fields.output);
+        set(&mut system.schedule, &fields.schedule);
+        set(&mut system.recurrence, &fields.recurrence);
+        if let Some(method) = method {
+            system.http_method = http_method(method);
+        }
+        set(&mut system.route, &fields.route);
+        Ok(())
+    }
+
+    /// La liste voulue ; un lien qui garde sa cible garde son identifiant.
+    fn links(&self, current: &[ContextLink], wanted: &[LinkInput]) -> Outcome<Vec<ContextLink>> {
+        let mut out: Vec<ContextLink> = Vec::new();
+        for link in wanted {
+            let target = link.target.trim();
+            if target.is_empty() {
+                return Err("a link needs a non-empty \"target\".".into());
+            }
+            let kind = match link.kind {
+                Some(LinkKindInput::Url) => LinkKind::Url,
+                Some(LinkKindInput::LocalPath) => LinkKind::LocalPath,
+                None if has_scheme(target) => LinkKind::Url,
+                None => LinkKind::LocalPath,
+            };
+            if kind == LinkKind::LocalPath && !self.local_paths {
+                return Err(format!(
+                    "{} would be a local path, but this project is stored in a database, not in \
+                     a file: a relative path would lead nowhere. Give a URL (\"https://…\").",
+                    quoted(target)
+                ));
+            }
+            if out.iter().any(|l| l.target == target) {
+                return Err(format!("the link {} is listed twice.", quoted(target)));
+            }
+            let same = current.iter().find(|c| c.target == target && c.kind == kind);
+            out.push(ContextLink {
+                id: same.map_or_else(ContextLinkId::new, |c| c.id),
+                kind,
+                target: target.to_owned(),
+                label: link.label.trim().to_owned(),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Changer de genre efface ce que le nouveau n'a pas : l'IA doit le savoir.
+    fn report_cleared(&mut self, before: &System, id: SystemId) {
+        let Some(after) = self.project().system(id) else {
+            return;
+        };
+        let lost = [
+            ("input", before.input.is_empty() || !after.input.is_empty()),
+            ("output", before.output.is_empty() || !after.output.is_empty()),
+            ("schedule", before.schedule.is_empty() || !after.schedule.is_empty()),
+            ("recurrence", before.recurrence.is_empty() || !after.recurrence.is_empty()),
+            (
+                "http_method",
+                before.http_method == HttpMethod::Unspecified
+                    || after.http_method != HttpMethod::Unspecified,
+            ),
+            ("route", before.route.is_empty() || !after.route.is_empty()),
+            ("target", before.target.is_none() || after.target.is_some()),
+        ];
+        let lost: Vec<_> = lost.iter().filter(|l| !l.1).map(|l| l.0).collect();
+        if !lost.is_empty() {
+            let what = describe_entity(self.project(), EntityId::System(id));
+            self.warnings.push(format!(
+                "operations[{}]: the {what} no longer has these fields, which its kind does not \
+                 have: {}.",
+                self.index,
+                lost.join(", ")
+            ));
+        }
+    }
+
     fn delete(&mut self, id: EntityId) -> Outcome {
         self.execute(Command::Delete(vec![id]))?;
         self.deleted.insert(id);
@@ -661,12 +971,13 @@ impl Planner {
     // --- Fin du plan ---
 
     fn link_types(&mut self) -> Result<(), (usize, String)> {
-        for (id, (index, reference)) in std::mem::take(&mut self.class_types) {
+        for (id, (index, ty)) in std::mem::take(&mut self.class_types) {
             // Supprimé par une opération ultérieure : plus rien à typer.
             let Some(entity) = self.project().get(id) else {
                 continue;
             };
-            self.link_type(entity, &reference).map_err(|e| (index, e))?;
+            self.index = index;
+            self.link_type(entity, &ty).map_err(|e| (index, e))?;
         }
         for (index, text) in std::mem::take(&mut self.text_types) {
             let class = self.project().classes().find(|c| c.name == text);
@@ -683,10 +994,10 @@ impl Planner {
         Ok(())
     }
 
-    fn link_type(&mut self, mut entity: Entity, reference: &str) -> Outcome {
-        let class = typed_id!(self, reference, Class);
+    fn link_type(&mut self, mut entity: Entity, ty: &TypeInput) -> Outcome {
+        let resolved = self.type_ref(ty)?;
         if let Some(spec) = entity.type_spec_mut() {
-            spec.ty = TypeRef::Class(class);
+            spec.ty = resolved;
         }
         self.execute(Command::Update(entity))
     }
@@ -707,6 +1018,7 @@ fn new_member(
     alias: &Option<String>,
     name: &str,
     description: &str,
+    comment: &str,
     ty: &Option<TypeInput>,
     passing: Option<PassingInput>,
 ) -> NewAttribute {
@@ -714,9 +1026,73 @@ fn new_member(
         alias: alias.clone(),
         name: name.to_owned(),
         description: description.to_owned(),
+        comment: comment.to_owned(),
         ty: ty.clone(),
         passing,
     }
+}
+
+// --- Genres ---
+
+fn system_kind(input: SystemKindInput) -> SystemKind {
+    match input {
+        SystemKindInput::Standard => SystemKind::Standard,
+        SystemKindInput::Application => SystemKind::Application,
+        SystemKindInput::External => SystemKind::External,
+        SystemKindInput::Action => SystemKind::Action,
+        SystemKindInput::Task => SystemKind::Task,
+        SystemKindInput::HttpEndpoint => SystemKind::HttpEndpoint,
+        SystemKindInput::Reference => SystemKind::Reference,
+    }
+}
+
+fn class_kind(input: ClassKindInput) -> ClassKind {
+    match input {
+        ClassKindInput::Class => ClassKind::Class,
+        ClassKindInput::Struct => ClassKind::Struct,
+        ClassKindInput::Enumeration => ClassKind::Enumeration,
+    }
+}
+
+fn http_method(input: HttpMethodInput) -> HttpMethod {
+    match input {
+        HttpMethodInput::Unspecified => HttpMethod::Unspecified,
+        HttpMethodInput::Get => HttpMethod::Get,
+        HttpMethodInput::Post => HttpMethod::Post,
+        HttpMethodInput::Put => HttpMethod::Put,
+        HttpMethodInput::Patch => HttpMethod::Patch,
+        HttpMethodInput::Delete => HttpMethod::Delete,
+        HttpMethodInput::Head => HttpMethod::Head,
+        HttpMethodInput::Options => HttpMethod::Options,
+    }
+}
+
+fn direction_of(input: DirectionInput) -> IoDirection {
+    match input {
+        DirectionInput::Input => IoDirection::Input,
+        DirectionInput::Output => IoDirection::Output,
+    }
+}
+
+const IO_OWNERS: &str = "an action, a task or an HTTP endpoint";
+
+/// Un champ donné à un genre qui ne l'a pas : le cœur l'effacerait sans rien dire.
+fn misplaced(field: &str, kind: SystemKind, owners: &str) -> String {
+    format!(
+        "\"{field}\" only applies to {owners}, not to a {}. Give the right \"kind\", or leave \
+         this field out.",
+        system_kind_label(kind)
+    )
+}
+
+/// Un schéma (`https:`, `mailto:`) fait une URL ; `C:` est une lettre de lecteur.
+fn has_scheme(target: &str) -> bool {
+    target.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    })
 }
 
 // --- Métadonnées ---
@@ -797,8 +1173,33 @@ pub fn explain(project: &Project, error: &CommandError) -> String {
             describe_entity(project, *id)
         ),
         CommandError::RootIsFixed => "the root system is the project itself: it can be renamed \
-                                      but not moved or deleted."
+                                      but not moved, deleted or given another kind than \
+                                      \"standard\"."
             .into(),
+        CommandError::KindNotAllowedHere => "this kind of node is not allowed here. The root, \
+             standard systems and applications contain anything; an external system contains only \
+             actions; actions, tasks, HTTP endpoints and references contain nothing (no system, \
+             class or metadata field for a reference). Classes only go in the root, a standard \
+             system or an application; inputs and outputs only in an action, a task or an HTTP \
+             endpoint. A node that has content cannot become one that does not accept it: move \
+             or delete that content first."
+            .into(),
+        CommandError::InvalidReference => "a reference needs a \"target\": an existing system \
+             other than the root and other than a reference. Only a reference has a target, and a \
+             system that is itself referenced cannot become a reference."
+            .into(),
+        CommandError::ReferenceAboveTarget => "a reference cannot be placed in the system that \
+             contains its target, nor in one of that system's ancestors: the target is already \
+             visible there. Put the reference in the graph that needs it: another branch, or \
+             inside the target."
+            .into(),
+        CommandError::ReferenceNotAnEndpoint => "a reference cannot be the end of a dependency: \
+             name the system it stands for instead."
+            .into(),
+        CommandError::TypeTooDeep => format!(
+            "types cannot be nested more than {MAX_TYPE_DEPTH} levels deep. Introduce a struct \
+             for the inner part."
+        ),
         CommandError::CyclicHierarchy => {
             "a system cannot be moved into itself or one of its descendants.".into()
         }

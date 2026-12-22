@@ -2,7 +2,7 @@
 
 use crate::{
     plan::explain,
-    refs::{kind_label, owner_of, path_of, uuid_of},
+    refs::{kind_label, owner_of, path_of, precise_label, uuid_of},
 };
 use archibald_core::*;
 use serde_json::{Map, Value, json};
@@ -26,7 +26,8 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::Owner => "parent",
         Field::Position => "position",
         Field::StrictDependencies => "strict_dependencies",
-        Field::Kind => "options",
+        Field::Kind if matches!(id, EntityId::MetadataField(_)) => "options",
+        Field::Kind => "kind",
         Field::Required => "required",
         Field::Scope => "own",
         Field::Order => "order",
@@ -39,7 +40,7 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::Passing => "passing",
         Field::Comment => "comment",
         Field::Links => "links",
-        Field::Target => "target",
+        Field::Target => "reference_target",
         Field::Input => "input",
         Field::Output => "output",
         Field::Schedule => "schedule",
@@ -54,17 +55,31 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
 fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
     let system = |id: SystemId| json!(path(names, EntityId::System(id)));
     let position = |p: Position| json!({ "x": p.x, "y": p.y });
+    // Toujours les mêmes champs pour un genre d'entité : avant et après se comparent rang à rang.
     let mut out = match entity {
         Entity::System(e) => vec![
             (Field::Name, json!(e.name)),
+            (Field::Kind, json!(system_kind_input(e.kind))),
             (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+            (Field::Links, links_json(&e.links)),
             (Field::Owner, e.parent.map_or(Value::Null, system)),
             (Field::StrictDependencies, json!(e.strict_dependencies)),
+            (Field::Target, e.target.map_or(Value::Null, system)),
+            (Field::Input, json!(e.input)),
+            (Field::Output, json!(e.output)),
+            (Field::Schedule, json!(e.schedule)),
+            (Field::Recurrence, json!(e.recurrence)),
+            (Field::HttpMethod, json!(http_method_input(e.http_method))),
+            (Field::Route, json!(e.route)),
             (Field::Position, position(e.position)),
         ],
         Entity::Class(e) => vec![
             (Field::Name, json!(e.name)),
+            (Field::Kind, json!(class_kind_input(e.kind))),
             (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+            (Field::Links, links_json(&e.links)),
             (Field::Owner, system(e.system)),
             (Field::AttributesExhaustive, json!(e.attributes_exhaustive)),
             (Field::MethodsExhaustive, json!(e.methods_exhaustive)),
@@ -99,31 +114,39 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
         Entity::Method(e) => vec![
             (Field::Name, json!(e.name)),
             (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
             (Field::Order, json!(e.order)),
         ],
         Entity::Attribute(Attribute {
             name,
             description,
+            comment,
             order,
             ..
         })
         | Entity::Parameter(Parameter {
             name,
             description,
-            order,
-            ..
-        })
-        | Entity::IoValue(IoValue {
-            name,
-            description,
+            comment,
             order,
             ..
         }) => vec![
             (Field::Name, json!(name)),
             (Field::Description, json!(description)),
+            (Field::Comment, json!(comment)),
             (Field::Order, json!(order)),
         ],
-        Entity::ReturnValue(e) => vec![(Field::Description, json!(e.description))],
+        Entity::IoValue(e) => vec![
+            (Field::Name, json!(e.name)),
+            (Field::Direction, json!(direction_input(e.direction))),
+            (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+            (Field::Order, json!(e.order)),
+        ],
+        Entity::ReturnValue(e) => vec![
+            (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+        ],
     };
     if let Some(spec) = entity.type_spec() {
         let ty = type_json(names, &spec.ty);
@@ -135,6 +158,58 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
         out.extend([(Field::Type, ty), (Field::Passing, json!(passing))]);
     }
     out
+}
+
+/// Les valeurs que l'IA écrit elle-même dans `commit_changes`.
+fn system_kind_input(kind: SystemKind) -> &'static str {
+    match kind {
+        SystemKind::Standard => "standard",
+        SystemKind::Application => "application",
+        SystemKind::External => "external",
+        SystemKind::Action => "action",
+        SystemKind::Task => "task",
+        SystemKind::HttpEndpoint => "http_endpoint",
+        SystemKind::Reference => "reference",
+    }
+}
+
+fn class_kind_input(kind: ClassKind) -> &'static str {
+    match kind {
+        ClassKind::Class => "class",
+        ClassKind::Struct => "struct",
+        ClassKind::Enumeration => "enumeration",
+    }
+}
+
+fn http_method_input(method: HttpMethod) -> &'static str {
+    match method {
+        HttpMethod::Unspecified => "unspecified",
+        HttpMethod::Get => "GET",
+        HttpMethod::Post => "POST",
+        HttpMethod::Put => "PUT",
+        HttpMethod::Patch => "PATCH",
+        HttpMethod::Delete => "DELETE",
+        HttpMethod::Head => "HEAD",
+        HttpMethod::Options => "OPTIONS",
+    }
+}
+
+fn direction_input(direction: IoDirection) -> &'static str {
+    match direction {
+        IoDirection::Input => "input",
+        IoDirection::Output => "output",
+    }
+}
+
+fn links_json(links: &[ContextLink]) -> Value {
+    let all = links.iter().map(|l| {
+        let kind = match l.kind {
+            LinkKind::Url => "url",
+            LinkKind::LocalPath => "local_path",
+        };
+        json!({ "target": l.target, "label": l.label, "kind": kind })
+    });
+    Value::Array(all.collect())
 }
 
 /// Récursif : la profondeur d'un type est bornée ([`archibald_core::MAX_TYPE_DEPTH`]).
@@ -163,7 +238,9 @@ fn option_label(names: Names, field: MetadataFieldId, option: MetadataOptionId) 
 }
 
 fn element(names: Names, id: EntityId) -> Value {
-    let mut value = json!({ "kind": kind_label(id), "path": path(names, id) });
+    let known = names.iter().find(|p| p.get(id).is_some());
+    let kind = known.map_or(kind_label(id), |p| precise_label(p, id));
+    let mut value = json!({ "kind": kind, "path": path(names, id) });
     if let Some(uuid) = uuid_of(id) {
         value["id"] = uuid.to_string().into();
     }
@@ -207,8 +284,11 @@ pub fn changes(names: Names, changes: &ChangeSet) -> Value {
             (None, Some(after)) => {
                 let shown = fields(names, after).into_iter();
                 let shown = shown.filter(|(f, v)| {
+                    // Le genre le plus simple va sans dire.
+                    let plain = *f == Field::Kind
+                        && matches!(v.as_str(), Some("standard" | "class"));
                     // Le chemin dit déjà le nom, le propriétaire et les deux bouts d'un lien.
-                    !matches!(
+                    !plain && !matches!(
                         f,
                         Field::Position
                             | Field::Order
@@ -272,6 +352,7 @@ pub fn parse_key(text: &str) -> Option<EntityId> {
         ("parameter", &[id]) => EntityId::Parameter(ParameterId(id)),
         ("metadata_field", &[id]) => EntityId::MetadataField(MetadataFieldId(id)),
         ("dependency", &[id]) => EntityId::Dependency(DependencyId(id)),
+        ("io_value", &[id]) => EntityId::IoValue(IoValueId(id)),
         ("return_value", &[id]) => EntityId::ReturnValue(MethodId(id)),
         ("metadata_value", &[system, field]) => {
             EntityId::MetadataValue(SystemId(system), MetadataFieldId(field))
