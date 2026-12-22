@@ -16,6 +16,7 @@ mod changelog;
 mod manifest;
 mod release;
 mod semver;
+mod signing;
 
 use changelog::{Changelog, ENGLISH, FRENCH, Language};
 use semver::{Version, VersionPart};
@@ -45,6 +46,9 @@ Chaque commande vise l'application, ou le lanceur si elle commence par « launch
                                 journaux datés du jour, Cargo.lock. Refuse un correctif de
                                 l'application qui changerait le format des données.
   manifest                      Écrit le version.toml de l'application, joint à ses archives.
+  signing-key <sauvegarde>      Met en place la signature des versions, une seule fois : crée la
+                                clé, la confie à GitHub (par `gh`), en garde une copie dans le
+                                fichier <sauvegarde>, hors du dépôt.
 ";
 
 /// Ce qu'on publie.
@@ -121,6 +125,7 @@ fn main() -> ExitCode {
             _ => Err(format!("bump attend une cible\n\n{USAGE}")),
         },
         ["manifest"] => print_manifest(),
+        ["signing-key", backup] => set_up_signing(backup),
         ["help" | "--help" | "-h"] => {
             print!("{USAGE}");
             Ok(())
@@ -399,6 +404,12 @@ fn print_manifest() -> Result<(), String> {
         manifest::min_launcher(&files.workspace)?
     );
     Ok(())
+}
+
+fn set_up_signing(backup: &str) -> Result<(), String> {
+    let repo = PackageFiles::load(Package::App)?;
+    let repository = manifest::repository(&repo.workspace)?;
+    signing::set_up(&repo.root, &repository, backup)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 use crate::{
-    ClassKind, ContextLink, ContextLinkId, EntityId, LinkKind, MetadataContent, MetadataField,
-    MetadataFieldId, Project, SystemId, SystemKind,
+    ClassKind, ContextLinkId, EntityId, LinkReach, MetadataContent, MetadataField, MetadataFieldId,
+    Project, SystemId, SystemKind,
 };
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -45,6 +45,10 @@ pub enum DiagnosticKind {
     ExitPointOutsideApplication,
     /// Chemin local absolu ou qui sort du dossier du projet (`..`) ; `target` porte le lien.
     LinkOutsideProject { link: ContextLinkId },
+    /// Adresse `file:` : elle vise un fichier de la machine de qui l'ouvre.
+    LinkToLocalFile { link: ContextLinkId },
+    /// Adresse ni web ni de courriel : l'application ne l'ouvre pas.
+    LinkUnsupported { link: ContextLinkId },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -67,7 +71,7 @@ pub fn diagnose(project: &Project) -> Vec<Diagnostic> {
     dependency_cycles(project, &mut out);
     missing_descriptions(project, &mut out);
     incomplete_nodes(project, &mut out);
-    links_outside_project(project, &mut out);
+    suspicious_links(project, &mut out);
     out.sort_by_key(|d| Reverse(d.severity));
     out
 }
@@ -243,27 +247,26 @@ fn incomplete_nodes(project: &Project, out: &mut Vec<Diagnostic>) {
     out.extend(empty.map(|c| warning(EntityId::Class(c.id), DiagnosticKind::EmptyEnumeration)));
 }
 
-fn links_outside_project(project: &Project, out: &mut Vec<Diagnostic>) {
+fn suspicious_links(project: &Project, out: &mut Vec<Diagnostic>) {
     let systems = project
         .systems()
         .map(|s| (EntityId::System(s.id), &s.links));
     let classes = project.classes().map(|c| (EntityId::Class(c.id), &c.links));
     for (target, links) in systems.chain(classes) {
-        let outside = links.iter().filter(|l| points_outside_project(l));
-        out.extend(
-            outside.map(|l| warning(target, DiagnosticKind::LinkOutsideProject { link: l.id })),
-        );
+        out.extend(links.iter().filter_map(|l| {
+            let link = l.id;
+            let kind = match l.reach() {
+                LinkReach::LocalFile => DiagnosticKind::LinkToLocalFile { link },
+                LinkReach::OutsideProject => DiagnosticKind::LinkOutsideProject { link },
+                // Adresse pas encore écrite : rien à craindre ni à dire.
+                LinkReach::Unsupported if !is_blank(&l.target) => {
+                    DiagnosticKind::LinkUnsupported { link }
+                }
+                LinkReach::Unsupported | LinkReach::Expected => return None,
+            };
+            Some(warning(target, kind))
+        }));
     }
-}
-
-/// Chemin local absolu (`/x`, `\\serveur`, `C:`) ou qui remonte au-dessus du dossier du projet.
-fn points_outside_project(link: &ContextLink) -> bool {
-    if link.kind != LinkKind::LocalPath {
-        return false;
-    }
-    let path = link.target.trim();
-    let drive = path.as_bytes().get(1) == Some(&b':');
-    path.starts_with(['/', '\\']) || drive || path.split(['/', '\\']).any(|part| part == "..")
 }
 
 fn dependency_cycles(project: &Project, out: &mut Vec<Diagnostic>) {

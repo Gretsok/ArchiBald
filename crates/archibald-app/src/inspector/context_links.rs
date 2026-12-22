@@ -9,7 +9,7 @@ use crate::{
     widgets::{self, ButtonStyle, CONTROL_HEIGHT},
 };
 use archibald_canvas::theme::Palette;
-use archibald_core::{ContextLink, EntityId, LinkKind};
+use archibald_core::{ContextLink, EntityId, LinkKind, LinkReach};
 use archibald_store::Location;
 use egui::{Color32, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::path::{Path, PathBuf};
@@ -45,18 +45,43 @@ fn project_folder(ctx: &egui::Context) -> Option<PathBuf> {
         .and_then(|f| f.0)
 }
 
-/// URL à ouvrir pour ce lien ; `None` si elle n'a pas de sens ici.
+/// URL à ouvrir pour ce lien ; `None` si elle n'a pas de sens ici, ou si elle pourrait lancer
+/// un programme.
 fn url_to_open(link: &ContextLink, folder: Option<&Path>) -> Option<String> {
     let target = link.target.trim();
     match link.kind {
-        LinkKind::Url if target.is_empty() => None,
+        LinkKind::Url if link.reach() == LinkReach::Unsupported => None,
         LinkKind::Url => Some(target.to_owned()),
         LinkKind::LocalPath => {
             let path = folder?.join(target);
             let text = path.to_string_lossy().replace('\\', "/");
             let text = text.trim_start_matches('/');
-            Some(format!("file:///{text}"))
+            Some(format!("file:///{}", encode_path(text)))
         }
+    }
+}
+
+/// Un `%2e%2e` laissé tel quel serait relu `..` à l'ouverture, et sortirait du dossier sans
+/// avertissement ; un `#` ou un `?` couperait le chemin.
+fn encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Ce qu'il faut savoir avant d'ouvrir ce lien.
+fn caution(link: &ContextLink) -> Option<&'static str> {
+    match link.reach() {
+        LinkReach::Expected => None,
+        LinkReach::LocalFile => Some("inspecting.link_to_file"),
+        LinkReach::OutsideProject => Some("inspecting.link_outside"),
+        LinkReach::Unsupported => Some("inspecting.link_unsupported"),
     }
 }
 
@@ -171,6 +196,11 @@ impl InspectorView<'_> {
         );
         if followed && let Some(url) = &url {
             ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+        // La cible en toutes lettres : le libellé, choisi par l'auteur du projet, peut mentir.
+        if let Some(caution) = caution(link) {
+            let text = format!("{} ({})", self.tr(caution), link.target.trim());
+            widgets::caution(ui, &text);
         }
         if open {
             self.indented(ui, |view, ui| {
@@ -294,5 +324,29 @@ mod tests {
         let opened = url_to_open(&path, Some(folder)).unwrap();
         assert!(opened.starts_with("file:///projets"), "{opened}");
         assert!(opened.ends_with("docs/a.md"), "{opened}");
+    }
+
+    #[test]
+    fn only_harmless_addresses_open_without_a_word() {
+        let refused = link(LinkKind::Url, "ms-msdt:/id PCWDiagnostic");
+        assert_eq!(url_to_open(&refused, None), None);
+        assert!(caution(&refused).is_some());
+        let file = link(LinkKind::Url, "file:///C:/x.exe");
+        assert_eq!(
+            url_to_open(&file, None).as_deref(),
+            Some("file:///C:/x.exe")
+        );
+        assert!(caution(&file).is_some());
+        assert_eq!(caution(&link(LinkKind::Url, "https://exemple.fr")), None);
+    }
+
+    #[test]
+    fn an_encoded_path_cannot_climb_out_of_the_project() {
+        let path = link(LinkKind::LocalPath, "docs/%2e%2e/%2e%2e/a b#c.md");
+        let opened = url_to_open(&path, Some(Path::new("/projets"))).unwrap();
+        assert_eq!(
+            opened,
+            "file:///projets/docs/%252e%252e/%252e%252e/a%20b%23c.md"
+        );
     }
 }

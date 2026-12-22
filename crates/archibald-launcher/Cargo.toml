@@ -2,7 +2,7 @@
 name = "archibald-launcher"
 description = "Lanceur : démarre, pour chaque projet, la version d'ArchiBald qui lui convient"
 # Publié à part (tags launcher-v…), avec son propre numéro : voir docs/lanceur-et-versions.md.
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
