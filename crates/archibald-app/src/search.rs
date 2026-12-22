@@ -113,6 +113,14 @@ pub fn dependency_targets(project: &Project, from: SystemId, lang: Lang) -> Vec<
         .collect()
 }
 
+/// Systèmes qu'un renvoi créé dans `graph` peut viser.
+pub fn reference_targets(project: &Project, graph: SystemId, lang: Lang) -> Vec<Entry> {
+    crate::kinds::reference_targets(project, graph)
+        .into_iter()
+        .map(|id| system_entry(project, id, lang))
+        .collect()
+}
+
 /// Systèmes qui peuvent recevoir tous ces nœuds, hors celui où ils sont déjà tous.
 pub fn move_targets(project: &Project, nodes: &[NodeId], lang: Lang) -> Vec<Entry> {
     let place = |node: &NodeId| match node {

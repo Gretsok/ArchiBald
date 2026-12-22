@@ -44,6 +44,7 @@ impl Picker {
                 search::dependency_targets(project, *from, lang)
             }
             PickerPurpose::Move { nodes } => search::move_targets(project, nodes, lang),
+            PickerPurpose::Reference { graph } => search::reference_targets(project, *graph, lang),
         };
         entries.sort_by_cached_key(|e| (kind_rank(e.kind), crate::rank::fold(&e.name)));
         Self {
@@ -62,6 +63,7 @@ impl Picker {
                 ("picker.dependency_title", "picker.system_hint")
             }
             PickerPurpose::Move { .. } => ("picker.move_title", "picker.system_hint"),
+            PickerPurpose::Reference { .. } => ("nodes.reference_title", "picker.system_hint"),
         };
         let close = lang.tr("app.close");
         let title = lang.tr(title);

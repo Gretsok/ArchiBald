@@ -4,6 +4,7 @@ use crate::motion;
 use crate::{
     action::{Action, PickerPurpose},
     icons::Icon,
+    kinds,
     session::Session,
     settings::{Motion, Settings, ThemeChoice, UI_SCALES, Wheel, system_lang},
     shortcuts::keys,
@@ -13,7 +14,7 @@ use archibald_canvas::{
     DraggedNodes, move_into,
     theme::{self, Palette, motion::QUICK},
 };
-use archibald_core::{EntityId, SystemId};
+use archibald_core::{EntityId, SystemId, SystemKind};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
 use egui::{
@@ -218,6 +219,7 @@ impl TopBar<'_> {
             "keys.new_class",
             Action::NewClass,
         );
+        self.new_node_menu(ui, out);
         separator(ui, palette);
         for (icon, name, shortcut, enabled, action) in [
             (
@@ -241,6 +243,13 @@ impl TopBar<'_> {
                 true,
                 Action::Pick(PickerPurpose::Search),
             ),
+            (
+                Icon::Endpoint,
+                "entry_points.title",
+                "entry_points.keys",
+                true,
+                Action::ShowEntryPoints,
+            ),
         ] {
             let name = format!("{} ({})", tr(name), keys(ui.ctx(), self.lang, shortcut));
             let response = ui
@@ -251,6 +260,7 @@ impl TopBar<'_> {
             }
         }
         separator(ui, palette);
+        self.refresh_button(ui, palette, compact, out);
         let mut main = |ui: &mut Ui, look, icon, name, shortcut, action| {
             let response = widgets::button_with(ui, look, Some(icon), tr(name), compact);
             if response
@@ -277,6 +287,65 @@ impl TopBar<'_> {
             out.push(Action::ToggleInspector);
         }
         widgets::more_menu(ui, tr("bar.more"), |ui| self.menu(ui, out));
+    }
+
+    /// Les autres genres de nœuds, chacun permis ou non dans le graphe ouvert : un système externe
+    /// n'accepte que des actions, un point d'entrée rien.
+    fn new_node_menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {
+        let project = self.session.project();
+        widgets::menu_below(ui, Icon::ChevronDown, self.lang.tr("nodes.menu"), |ui| {
+            for kind in kinds::OFFERED {
+                let label = if kind == SystemKind::Reference {
+                    "nodes.reference_item"
+                } else {
+                    kinds::label_key(kind)
+                };
+                let enabled = kinds::allowed_in(project, self.graph, kind);
+                if widgets::menu_item(ui, self.lang.tr(label), None, enabled) {
+                    out.push(Action::NewNode(kind));
+                }
+            }
+        });
+    }
+
+    /// « Rafraîchir » : relit la base tout de suite. Pendant la lecture, désactivé et dit en
+    /// toutes lettres ; quand la session sait déjà que la base a avancé, une pastille le signale.
+    fn refresh_button(&self, ui: &mut Ui, palette: &Palette, compact: bool, out: &mut Vec<Action>) {
+        let lang = self.lang;
+        let running = self.session.is_refreshing();
+        let newer = self.session.knows_newer() && !running;
+        let text = lang.tr(if running {
+            "refresh.running"
+        } else {
+            "refresh.button"
+        });
+        let response = ui
+            .add_enabled_ui(!running, |ui| {
+                widgets::button_with(ui, Look::Outline, Some(Icon::Sync), text, compact)
+            })
+            .inner;
+        if newer {
+            // La pastille ne dit rien seule : le nom lu et l'infobulle le disent aussi.
+            let name = lang.tr("refresh.newer");
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label(name));
+            let dot = pos2(response.rect.right() - 3.0, response.rect.top() + 3.0);
+            ui.painter()
+                .circle(dot, 4.5, palette.pencil, Stroke::new(1.5, palette.panel));
+        }
+        let help = if self.session.transaction().is_some() {
+            "refresh.help_transaction"
+        } else {
+            "refresh.help"
+        };
+        let keys = keys(ui.ctx(), lang, "refresh.keys");
+        let mut tip = format!("{} ({keys})\n{}", lang.tr("refresh.button"), lang.tr(help));
+        if newer {
+            tip = format!("{}\n{tip}", lang.tr("refresh.newer"));
+        }
+        if response.on_hover_text(tip).clicked() {
+            out.push(Action::Refresh);
+        }
     }
 
     fn menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {
