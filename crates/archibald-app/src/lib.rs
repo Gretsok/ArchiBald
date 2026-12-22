@@ -18,14 +18,15 @@ mod history;
 pub mod icons;
 mod inspector;
 pub mod kinds;
-pub mod live;
-mod live_bar;
+
 mod motion;
 mod notices;
 mod picker;
 pub mod rank;
 mod reference_target;
 mod references_dialog;
+pub mod replay;
+mod replay_bar;
 pub mod review;
 mod review_dialog;
 pub mod screens;

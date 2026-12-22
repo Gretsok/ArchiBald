@@ -1,5 +1,5 @@
 use super::{
-    backend::{Backend, FailureKind, Opened, Reviewed, Stores},
+    backend::{Backend, FailureKind, Opened, Reviewed, StoreConnector},
     *,
 };
 use archibald_core::{Change, Position, Resolutions, System, merge};
@@ -82,11 +82,11 @@ impl FakeDb {
     }
 
     fn session(&self) -> Session {
-        self.session_from(Start::Open(Location::Sqlite("x".into())))
+        self.session_from(OpenRequest::Open(Location::Sqlite("x".into())))
     }
 
-    fn session_from(&self, start: Start) -> Session {
-        let timing = Timing {
+    fn session_from(&self, start: OpenRequest) -> Session {
+        let timing = StoreTiming {
             poll: Duration::from_millis(15),
             busy_retry: Duration::from_millis(5),
             busy_patience: Duration::from_millis(200),
@@ -268,7 +268,7 @@ fn a_project_updated_by_a_newer_version_becomes_read_only() {
     let db = FakeDb::new();
     let mut session = db.session();
     add(&mut session, "Paiement");
-    until(&mut session, true, |s| s.pending() == 0);
+    until(&mut session, true, |s| s.unwritten_count() == 0);
     assert_eq!(session.read_only(), None);
     db.with(|s| s.pulse_down = Some(failure(FailureKind::NewerSchema)));
     until(&mut session, true, |s| s.read_only().is_some());
@@ -277,7 +277,7 @@ fn a_project_updated_by_a_newer_version_becomes_read_only() {
     // Plus rien n'est envoyé à la base.
     add(&mut session, "Refusé");
     session.undo();
-    assert_eq!(session.pending(), 0);
+    assert_eq!(session.unwritten_count(), 0);
     assert_eq!(db.names(), ["Paiement"]);
     assert_eq!(names(session.project()), ["Paiement"]);
 }
@@ -292,17 +292,17 @@ fn unwritten_changes_are_counted_as_lost_when_a_newer_version_took_over() {
     add(&mut session, "Perdu");
     until(&mut session, true, |s| s.read_only().is_some());
     assert_eq!(session.read_only(), Some(ReadOnly::Newer { lost: 1 }));
-    assert_eq!(session.pending(), 0);
+    assert_eq!(session.unwritten_count(), 0);
     assert_eq!(session.status(), SyncStatus::Saved);
 }
 
 #[test]
 fn a_project_opened_read_only_is_never_written() {
     let db = FakeDb::new();
-    let mut session = db.session_from(Start::ReadOnly(Location::Sqlite("x".into())));
+    let mut session = db.session_from(OpenRequest::ReadOnly(Location::Sqlite("x".into())));
     assert_eq!(session.read_only(), Some(ReadOnly::Outdated));
     add(&mut session, "Refusé");
-    assert_eq!(session.pending(), 0);
+    assert_eq!(session.unwritten_count(), 0);
     assert!(names(session.project()).is_empty());
     db.with(|s| {
         assert_eq!(s.read_only_opened, 1);
@@ -314,14 +314,14 @@ fn a_project_opened_read_only_is_never_written() {
 fn an_upgrade_keeps_the_copy_asked_for_then_opens_for_writing() {
     let db = FakeDb::new();
     let copy = std::path::PathBuf::from("avant.archibald");
-    let mut session = db.session_from(Start::Upgrade(
+    let mut session = db.session_from(OpenRequest::Upgrade(
         Location::Sqlite("x".into()),
         Some(copy.clone()),
     ));
     assert_eq!(session.read_only(), None);
     db.with(|s| assert_eq!(s.upgraded, [Some(copy)]));
     add(&mut session, "Paiement");
-    until(&mut session, true, |s| s.pending() == 0);
+    until(&mut session, true, |s| s.unwritten_count() == 0);
     assert_eq!(db.names(), ["Paiement"]);
 }
 
@@ -332,7 +332,7 @@ fn offered(session: &mut Session) -> bool {
         if session
             .take_events()
             .iter()
-            .any(|e| matches!(e, Event::OfferPin(_)))
+            .any(|e| matches!(e, SessionEvent::PinOffered(_)))
         {
             return true;
         }
@@ -380,7 +380,7 @@ fn no_pin_is_offered_to_a_member_a_local_file_or_a_pinned_project() {
 
     let reading = FakeDb::new();
     reading.with(|s| s.shared = true);
-    let mut session = reading.session_from(Start::ReadOnly(Location::Sqlite("x".into())));
+    let mut session = reading.session_from(OpenRequest::ReadOnly(Location::Sqlite("x".into())));
     assert!(!offered(&mut session));
 }
 
@@ -402,7 +402,7 @@ fn every_change_is_written_in_order() {
     add(&mut session, "A");
     add(&mut session, "B");
     session.undo();
-    assert!(session.settle(Duration::from_secs(2)));
+    assert!(session.wait_until_written(Duration::from_secs(2)));
     assert_eq!(db.names(), ["A"]);
     assert_eq!(db.with(|s| s.commits), 3);
     assert_eq!(session.status(), SyncStatus::Saved);
@@ -418,11 +418,11 @@ fn a_change_made_elsewhere_is_loaded_and_the_old_project_returned() {
     assert!(replaced);
     assert_eq!(names(session.project()), ["Ailleurs"]);
     let diff = event(&mut session, |e| match e {
-        Event::Changed(story) => Some(story.diff),
+        SessionEvent::ChangedElsewhere(batch) => Some(batch.diff),
         _ => None,
     });
     assert_eq!((diff.added.len(), diff.removed.len()), (1, 0));
-    until(&mut session, true, Session::is_examined);
+    until(&mut session, true, Session::has_current_findings);
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn nothing_is_reloaded_while_the_user_is_typing() {
     let db = FakeDb::new();
     let mut session = db.session();
     db.write_elsewhere("Ailleurs");
-    until(&mut session, false, |s| s.stale);
+    until(&mut session, false, |s| s.has_unread_changes);
     for _ in 0..30 {
         assert!(session.poll(false).is_none());
         std::thread::sleep(Duration::from_millis(1));
@@ -456,7 +456,7 @@ fn a_busy_database_is_retried_silently() {
     db.with(|s| s.failures = vec![failure(FailureKind::Busy); 4]);
     let mut session = db.session();
     add(&mut session, "A");
-    while session.pending() > 0 {
+    while session.unwritten_count() > 0 {
         session.poll(true);
         assert_ne!(session.status(), SyncStatus::Failed);
     }
@@ -485,11 +485,11 @@ fn failed_changes_stay_queued_in_order_until_retry() {
         assert!(session.poll(true).is_none(), "local changes are not lost");
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(session.pending(), 2);
-    assert!(!session.settle(Duration::from_millis(20)));
+    assert_eq!(session.unwritten_count(), 2);
+    assert!(!session.wait_until_written(Duration::from_millis(20)));
 
     db.with(|s| s.down = None);
-    session.retry();
+    session.retry_writes();
     until(&mut session, true, |s| names(s.project()).len() == 3);
     assert_eq!(session.status(), SyncStatus::Saved);
     assert_eq!(db.names(), ["A", "Ailleurs", "B"]);
@@ -505,7 +505,7 @@ fn unwritten_changes_can_be_given_up() {
     until(&mut session, true, |s| s.status() == SyncStatus::Failed);
     session.discard_unwritten();
     until(&mut session, true, |s| names(s.project()).is_empty());
-    assert_eq!(session.pending(), 0);
+    assert_eq!(session.unwritten_count(), 0);
 }
 
 #[test]
@@ -547,14 +547,15 @@ impl Disk {
     }
 
     fn session(&self) -> Session {
-        let timing = Timing {
+        let timing = StoreTiming {
             poll: Duration::from_millis(15),
             busy_retry: Duration::from_millis(5),
-            ..Timing::default()
+            ..StoreTiming::default()
         };
-        let start = Start::Open(self.location());
+        let start = OpenRequest::Open(self.location());
         let wake: Waker = Arc::new(|| {});
-        let mut opening = Opening::start(start, Arc::new(Stores), timing, wake, "Léa".into());
+        let mut opening =
+            Opening::start(start, Arc::new(StoreConnector), timing, wake, "Léa".into());
         loop {
             match opening.poll() {
                 OpeningState::Ready(session) => return *session,
@@ -567,12 +568,12 @@ impl Disk {
 }
 
 fn begin(session: &mut Session, title: &str) -> TransactionId {
-    session.begin(title.into());
+    session.begin_transaction(title.into());
     until(session, true, |s| s.transaction().is_some());
     session.transaction().unwrap().id
 }
 
-fn event<T>(session: &mut Session, pick: impl Fn(Event) -> Option<T>) -> T {
+fn event<T>(session: &mut Session, pick: impl Fn(SessionEvent) -> Option<T>) -> T {
     for _ in 0..2000 {
         session.poll(true);
         for event in session.take_events() {
@@ -598,18 +599,18 @@ fn a_transaction_is_written_apart_then_applied() {
     add(&mut session, "A");
     add(&mut session, "B");
     session.undo();
-    assert!(session.settle(Duration::from_secs(2)));
+    assert!(session.wait_until_written(Duration::from_secs(2)));
     assert!(names(&disk.store().load().unwrap().project).is_empty());
 
     session.ask_review(Some(id));
     let data = event(&mut session, |e| match e {
-        Event::Review(data) => Some(data),
+        SessionEvent::ReviewReady(data) => Some(data),
         _ => None,
     });
     let review = data.transaction.unwrap();
     assert_eq!(names(&review.project), ["A"]);
     let merged = merge(&data.main.project, &review.changes, &Resolutions::new()).unwrap();
-    session.apply(Application {
+    session.apply_merge(Application {
         transaction: Some(Reviewed {
             id,
             commits: review.transaction.commits,
@@ -624,7 +625,7 @@ fn a_transaction_is_written_apart_then_applied() {
 
     session.ask_history(None);
     let page = event(&mut session, |e| match e {
-        Event::History(page) => Some(page),
+        SessionEvent::HistoryRead(page) => Some(page),
         _ => None,
     });
     assert_eq!(page.commits[0].signature.author, "Léa");
@@ -654,11 +655,11 @@ fn work_continues_in_a_new_transaction_when_the_first_is_closed_elsewhere() {
     let mut session = disk.session();
     let id = begin(&mut session, "Stock");
     add(&mut session, "A");
-    assert!(session.settle(Duration::from_secs(2)));
+    assert!(session.wait_until_written(Duration::from_secs(2)));
     disk.store().discard(id).unwrap();
     add(&mut session, "B");
     event(&mut session, |e| {
-        matches!(e, Event::Continued).then_some(())
+        matches!(e, SessionEvent::ContinuedInNewTransaction).then_some(())
     });
     until(&mut session, true, |s| {
         s.transaction().is_some_and(|t| t.id != id)
@@ -676,7 +677,7 @@ fn a_transaction_closed_elsewhere_leads_back_to_the_main_version() {
     let id = begin(&mut session, "Stock");
     disk.store().discard(id).unwrap();
     let status = event(&mut session, |e| match e {
-        Event::Closed(status) => Some(status),
+        SessionEvent::TransactionClosed(status) => Some(status),
         _ => None,
     });
     assert_eq!(status, TransactionStatus::Discarded);
@@ -696,7 +697,7 @@ fn a_transaction_submitted_elsewhere_is_announced_once() {
     let id = other.begin(&by).unwrap().transaction.id;
     other.submit(id).unwrap();
     let new = event(&mut session, |e| match e {
-        Event::Submitted(new) => Some(new),
+        SessionEvent::TransactionsSubmitted(new) => Some(new),
         _ => None,
     });
     assert_eq!(new[0].id, id);
@@ -721,7 +722,7 @@ fn a_transaction_already_waiting_is_announced_on_opening() {
     other.submit(id).unwrap();
     let mut session = disk.session();
     let new = event(&mut session, |e| match e {
-        Event::Submitted(new) => Some(new),
+        SessionEvent::TransactionsSubmitted(new) => Some(new),
         _ => None,
     });
     assert_eq!(new[0].id, id);
@@ -736,8 +737,8 @@ fn a_write_refused_too_often_can_still_be_retried() {
     let mut session = db.session();
     add(&mut session, "A");
     until(&mut session, true, |s| s.status() == SyncStatus::Failed);
-    session.retry();
-    until(&mut session, true, |s| s.pending() == 0);
+    session.retry_writes();
+    until(&mut session, true, |s| s.unwritten_count() == 0);
     assert_eq!(db.names(), ["A"]);
 }
 
@@ -746,7 +747,7 @@ fn a_change_that_cannot_be_kept_is_said_and_blocks_nothing() {
     let disk = Disk::new();
     let mut session = disk.session();
     add(&mut session, "A");
-    assert!(session.settle(Duration::from_secs(2)));
+    assert!(session.wait_until_written(Duration::from_secs(2)));
     // Supprimé ailleurs, puis rempli ici avant que la session ne l'apprenne.
     let mut other = disk.store();
     let project = other.load().unwrap().project;
@@ -759,7 +760,9 @@ fn a_change_that_cannot_be_kept_is_said_and_blocks_nothing() {
     let child = System::new(parent, "Enfant", Position::default());
     session.execute(Command::Create(child.into())).unwrap();
     add(&mut session, "B");
-    event(&mut session, |e| matches!(e, Event::Dropped).then_some(()));
+    event(&mut session, |e| {
+        matches!(e, SessionEvent::ChangeDropped).then_some(())
+    });
     until(&mut session, true, |s| names(s.project()) == ["B"]);
     assert_eq!(session.status(), SyncStatus::Saved);
     assert_eq!(names(&disk.store().load().unwrap().project), ["B"]);
@@ -772,10 +775,10 @@ fn an_ordinary_reading_does_not_end_a_move() {
     let mut other = disk.store();
     let changes = created(&other.load().unwrap().project, "Ailleurs");
     other.commit(&changes).unwrap();
-    until(&mut session, false, |s| s.stale);
+    until(&mut session, false, |s| s.has_unread_changes);
     session.poll(true);
-    assert!(session.loading);
-    session.begin("Stock".into());
+    assert!(session.reading);
+    session.begin_transaction("Stock".into());
     until(&mut session, true, |s| !s.is_moving());
     assert!(session.transaction().is_some());
 }
@@ -784,7 +787,7 @@ fn an_ordinary_reading_does_not_end_a_move() {
 fn a_move_finished_during_a_gesture_waits_for_its_end() {
     let disk = Disk::new();
     let mut session = disk.session();
-    session.begin("Stock".into());
+    session.begin_transaction("Stock".into());
     for _ in 0..200 {
         session.poll(false);
         assert!(session.is_moving(), "the old version is still shown");
@@ -799,12 +802,12 @@ fn a_refused_reading_does_not_end_a_move() {
     let db = FakeDb::new();
     let mut session = db.session();
     session.ask_review(Some(TransactionId(Default::default())));
-    session.switch(None);
+    session.move_to(None);
     let asked = event(&mut session, |e| match e {
-        Event::Refused(asked, _) => Some(asked),
+        SessionEvent::RequestRefused(asked, _) => Some(asked),
         _ => None,
     });
-    assert_eq!(asked, Asked::Review);
+    assert_eq!(asked, RequestKind::Review);
 }
 
 #[test]
@@ -817,7 +820,7 @@ fn giving_up_unwritten_changes_is_not_announced_as_coming_from_elsewhere() {
     session.discard_unwritten();
     for _ in 0..1000 {
         if let Some(reloaded) = session.poll(true) {
-            assert!(reloaded.moved);
+            assert!(reloaded.place_changed);
             return;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -839,8 +842,8 @@ fn a_project_file_removed_during_use_is_not_silently_written() {
     add(&mut session, "A");
     until(&mut session, true, |s| s.status() == SyncStatus::Failed);
     std::fs::rename(path.with_extension("bak"), &path).unwrap();
-    session.retry();
-    until(&mut session, true, |s| s.pending() == 0);
+    session.retry_writes();
+    until(&mut session, true, |s| s.unwritten_count() == 0);
     assert_eq!(names(&disk.store().load().unwrap().project), ["A"]);
 }
 
@@ -857,7 +860,7 @@ fn an_export_written_before_a_change_is_not_shown() {
     session.ask_export(spec);
     add(&mut session, "Nouveau");
     // Le contrôle suit l'export dans le même fil : une fois là, l'export ancien est arrivé aussi.
-    until(&mut session, false, Session::is_examined);
+    until(&mut session, false, Session::has_current_findings);
     assert_eq!(session.exported(spec), None);
 
     session.ask_export(spec);
@@ -895,22 +898,25 @@ fn an_old_project_is_refused_then_read_or_upgraded_with_a_copy() {
     let disk = Disk::new();
     disk.set_format(3);
     let location = disk.location();
-    let refused = Stores.open(&location).err().unwrap();
+    let refused = StoreConnector.open(&location).err().unwrap();
     assert_eq!(refused.kind, FailureKind::OutdatedSchema);
 
-    let (_, snapshot) = Stores.open_read_only(&location).unwrap();
+    let (_, snapshot) = StoreConnector.open_read_only(&location).unwrap();
     assert_eq!(snapshot.project.name(), "Boutique");
     assert_eq!(Store::inspect(&location).unwrap().format, 3);
 
     // Une copie impossible (le fichier existe) arrête tout.
     let taken = disk.dir.path().join("pris.archibald");
     std::fs::write(&taken, "").unwrap();
-    let failed = Stores.upgrade(&location, Some(&taken)).err().unwrap();
+    let failed = StoreConnector
+        .upgrade(&location, Some(&taken))
+        .err()
+        .unwrap();
     assert_eq!(failed.kind, FailureKind::BackupFailed);
     assert_eq!(Store::inspect(&location).unwrap().format, 3);
 
     let copy = disk.dir.path().join("avant.archibald");
-    Stores.upgrade(&location, Some(&copy)).unwrap();
+    StoreConnector.upgrade(&location, Some(&copy)).unwrap();
     assert_eq!(
         Store::inspect(&location).unwrap().format,
         archibald_store::FORMAT
@@ -935,7 +941,9 @@ fn a_refresh_with_nothing_new_says_so() {
     let mut session = db.session();
     session.refresh();
     assert!(session.is_refreshing());
-    event(&mut session, |e| matches!(e, Event::UpToDate).then_some(()));
+    event(&mut session, |e| {
+        matches!(e, SessionEvent::AlreadyUpToDate).then_some(())
+    });
     assert!(!session.is_refreshing());
 }
 
@@ -949,7 +957,7 @@ fn a_refresh_writes_what_waits_then_reads_the_database() {
     until(&mut session, true, |s| !s.is_refreshing());
     assert_eq!(names(session.project()), ["Ailleurs", "Ici"]);
     assert_eq!(db.names(), ["Ailleurs", "Ici"]);
-    assert_eq!(session.pending(), 0);
+    assert_eq!(session.unwritten_count(), 0);
 }
 
 #[test]
@@ -963,7 +971,7 @@ fn a_refresh_waits_for_the_user_to_stop_typing() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(session.is_refreshing(), "still shown as running");
-    until(&mut session, false, Session::knows_newer);
+    until(&mut session, false, Session::has_changes_to_show);
     assert_eq!(session.newer_count(), Some(1));
     until(&mut session, true, |s| !s.is_refreshing());
     assert_eq!(names(session.project()), ["Ailleurs"]);
@@ -976,7 +984,7 @@ fn a_failed_refresh_is_reported_and_ends() {
     db.with(|s| s.load_down = Some(failure(FailureKind::Connection)));
     session.refresh();
     let failed = event(&mut session, |e| match e {
-        Event::RefreshFailed(f) => Some(f),
+        SessionEvent::RefreshFailed(f) => Some(f),
         _ => None,
     });
     assert_eq!(failed.kind, FailureKind::Connection);

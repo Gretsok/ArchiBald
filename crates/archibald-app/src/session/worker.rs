@@ -1,8 +1,9 @@
 //! Fil qui possède la base. L'interface lui parle par messages et ne l'attend jamais.
 
 use super::{
+    SessionEvent,
     backend::{self, Backend, Connector, Failure, FailureKind, Reviewed},
-    rebase::rebase,
+    rebase::rebase_pending,
 };
 use archibald_core::{ChangeSet, Project};
 use archibald_store::{
@@ -21,7 +22,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug)]
-pub struct Timing {
+pub struct StoreTiming {
     /// Intervalle entre deux lectures de la révision.
     pub poll: Duration,
     /// Attente entre deux essais quand un autre processus occupe la base.
@@ -32,7 +33,7 @@ pub struct Timing {
     pub failure_retry: Duration,
 }
 
-impl Default for Timing {
+impl Default for StoreTiming {
     fn default() -> Self {
         Self {
             poll: Duration::from_secs(2),
@@ -81,7 +82,7 @@ pub struct Application {
 }
 
 /// Le projet tel qu'il est à l'endroit où l'on travaille.
-pub struct Loaded {
+pub struct LoadedProject {
     pub project: Project,
     /// Le même, pour le fil d'analyse : recopié ici plutôt que dans celui de l'interface.
     pub copy: Project,
@@ -89,6 +90,17 @@ pub struct Loaded {
     pub main: Revision,
     /// La transaction ouverte, et le projet dont elle est partie.
     pub transaction: Option<(Transaction, Project)>,
+}
+
+impl LoadedProject {
+    fn new(project: Project, main: Revision, transaction: Option<(Transaction, Project)>) -> Self {
+        Self {
+            copy: project.clone(),
+            project,
+            main,
+            transaction,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -108,11 +120,11 @@ pub struct HistoryPage {
 pub const PAGE: usize = 30;
 
 pub enum Reply {
-    Opened(Box<Loaded>),
+    Opened(Box<LoadedProject>),
     OpenFailed(Failure),
     Written {
         seq: u64,
-        at: Stamp,
+        at: WrittenVersion,
     },
     WriteFailed(Failure),
     /// Un autre processus a écrit : la version locale est périmée.
@@ -121,36 +133,27 @@ pub enum Reply {
     MainMoved(Revision),
     /// Transactions ouvertes ou soumises.
     Transactions(Vec<Transaction>),
-    /// La transaction ouverte a été terminée ailleurs : retour à la version principale.
-    Closed(TransactionStatus),
-    /// Elle l'a été alors que des changements attendaient : ils continuent dans une nouvelle.
-    Continued,
-    /// Un changement local ne pouvait plus s'appliquer à ce que d'autres ont écrit.
-    Dropped,
-    Review(Box<ReviewData>),
-    History(Box<HistoryPage>),
+    /// Rien à faire dans la session : l'interface le lira tel quel.
+    Notify(SessionEvent),
     Applied,
     Discarded,
     /// Cette demande a échoué ; rien n'a changé.
-    Refused(Asked, Failure),
-    /// `seq` : dernier changement pris en compte dans cette lecture. `moved` : elle répond à un
-    /// changement d'endroit.
+    Refused(RequestKind, Failure),
+    /// `seq` : dernier changement pris en compte dans cette lecture. `place_changed` :
+    /// elle répond à un changement d'endroit.
     Loaded {
-        snapshot: Box<Loaded>,
+        snapshot: Box<LoadedProject>,
         seq: u64,
-        moved: bool,
+        place_changed: bool,
     },
     LoadFailed(Failure),
     /// La surveillance a échoué, ou de nouveau réussi (`None`).
     Connection(Option<Failure>),
-    /// Base d'équipe ouverte par son responsable, jamais figée : proposer de la figer sur cette
-    /// version de l'application.
-    OfferPin(Pin),
 }
 
-/// Ce qu'une demande refusée voulait.
+/// Le genre d'une demande refusée : ce qu'il faut défaire dans l'interface en dépend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Asked {
+pub enum RequestKind {
     /// `Switch`, `Begin`, `Apply` ou `Discard`.
     Move,
     Review,
@@ -159,12 +162,12 @@ pub enum Asked {
 }
 
 /// Version obtenue après une écriture.
-pub enum Stamp {
+pub enum WrittenVersion {
     Main(Revision),
     Transaction(Box<Transaction>),
 }
 
-pub enum Start {
+pub enum OpenRequest {
     Open(Location),
     Create(Location, Box<Project>),
     /// Un projet d'une version plus ancienne, lu tel quel.
@@ -174,7 +177,7 @@ pub enum Start {
     Upgrade(Location, Option<PathBuf>),
 }
 
-impl Start {
+impl OpenRequest {
     pub fn location(&self) -> &Location {
         match self {
             Self::Open(location)
@@ -185,48 +188,70 @@ impl Start {
     }
 }
 
-/// Adaptations successives avant de signaler que l'écriture échoue.
-const MAX_CATCH_UPS: u8 = 3;
+/// Adaptations successives de la file avant de signaler que l'écriture échoue.
+const MAX_QUEUE_ADAPTATIONS: u8 = 3;
 
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 pub fn spawn(
-    start: Start,
+    request: OpenRequest,
     connector: Arc<dyn Connector>,
-    timing: Timing,
+    timing: StoreTiming,
     wake: Waker,
     author: String,
 ) -> (Sender<Request>, Receiver<Reply>) {
     let (request_tx, request_rx) = channel();
     let (reply_tx, reply_rx) = channel();
     let fallback = reply_tx.clone();
-    let out = Outbox { tx: reply_tx, wake };
+    let out = ReplySender { tx: reply_tx, wake };
     let body = move || {
-        let location = start.location().clone();
-        let opened = match &start {
-            Start::Open(location) => connector.open(location),
-            Start::Create(location, project) => connector.create(location, project),
-            Start::ReadOnly(location) => connector.open_read_only(location),
-            Start::Upgrade(location, backup) => connector.upgrade(location, backup.as_deref()),
+        let location = request.location().clone();
+        let opened = match &request {
+            OpenRequest::Open(location) => connector.open(location),
+            OpenRequest::Create(location, project) => connector.create(location, project),
+            OpenRequest::ReadOnly(location) => connector.open_read_only(location),
+            OpenRequest::Upgrade(location, backup) => {
+                connector.upgrade(location, backup.as_deref())
+            }
         };
         match opened {
             Ok((mut backend, snapshot)) => {
-                let known = snapshot.revision;
+                let revision = snapshot.revision;
                 // Un échec de lecture ici ne doit rien empêcher : la question attendra.
-                let offer = !matches!(start, Start::ReadOnly(_))
-                    && backend::offers_pin(backend.as_mut()).unwrap_or(false);
-                out.send(Reply::Opened(Box::new(Loaded {
-                    copy: snapshot.project.clone(),
-                    project: snapshot.project,
-                    main: known,
-                    transaction: None,
-                })));
-                if offer {
-                    out.send(Reply::OfferPin(crate::versions::current_pin()));
+                let should_offer_pin = !matches!(request, OpenRequest::ReadOnly(_))
+                    && backend::should_offer_pin(backend.as_mut()).unwrap_or(false);
+                let loaded = LoadedProject::new(snapshot.project, revision, None);
+                out.send(Reply::Opened(Box::new(loaded)));
+                if should_offer_pin {
+                    out.send(Reply::Notify(SessionEvent::PinOffered(
+                        crate::versions::current_pin(),
+                    )));
                 }
-                let mut worker = Worker::new(backend, connector, location, known, timing, out);
-                worker.author = author;
-                worker.run(&request_rx);
+                let known_pulse = Pulse {
+                    revision,
+                    // Jamais égal : la première lecture demande la liste des transactions.
+                    transactions: -1,
+                };
+                let worker = StoreWorker {
+                    backend,
+                    connector,
+                    location,
+                    author,
+                    place: None,
+                    continued: None,
+                    known_pulse,
+                    timing,
+                    out,
+                    queue: VecDeque::new(),
+                    last_seq: 0,
+                    write_state: WriteState::Ready,
+                    connection_suspect: false,
+                    offline: false,
+                    next_poll: Instant::now(),
+                    adaptations: 0,
+                    adapted: false,
+                };
+                worker.serve_requests(&request_rx);
             }
             Err(failure) => out.send(Reply::OpenFailed(failure)),
         }
@@ -239,12 +264,12 @@ pub fn spawn(
     (request_tx, reply_rx)
 }
 
-struct Outbox {
+struct ReplySender {
     tx: Sender<Reply>,
     wake: Waker,
 }
 
-impl Outbox {
+impl ReplySender {
     fn send(&self, reply: Reply) {
         // L'interface a pu fermer la session entre-temps : il n'y a alors plus rien à prévenir.
         let _ = self.tx.send(reply);
@@ -253,7 +278,7 @@ impl Outbox {
 }
 
 #[derive(Clone, Copy)]
-enum Writing {
+enum WriteState {
     Ready,
     /// Base occupée depuis `since` ; nouvel essai à `retry_at`.
     Busy {
@@ -266,7 +291,7 @@ enum Writing {
     },
 }
 
-struct Worker {
+struct StoreWorker {
     backend: Box<dyn Backend>,
     connector: Arc<dyn Connector>,
     location: Location,
@@ -276,57 +301,25 @@ struct Worker {
     place: Option<Reviewed>,
     /// Transaction terminée ailleurs que `place` prolonge.
     continued: Option<TransactionId>,
-    known: Pulse,
-    timing: Timing,
-    out: Outbox,
+    known_pulse: Pulse,
+    timing: StoreTiming,
+    out: ReplySender,
     queue: VecDeque<(u64, ChangeSet)>,
     last_seq: u64,
-    writing: Writing,
-    /// La connexion est peut-être morte : rouvrir avant le prochain accès.
-    broken: bool,
+    write_state: WriteState,
+    /// La connexion est peut-être morte : la rouvrir avant le prochain accès.
+    connection_suspect: bool,
     offline: bool,
     next_poll: Instant,
-    /// Fois où la file a été adaptée à une base qui avait avancé, depuis la dernière écriture.
-    catching_up: u8,
+    /// Combien de fois la file a été adaptée à une base qui avait avancé, depuis la dernière
+    /// écriture.
+    adaptations: u8,
     /// La file a été adaptée : le projet affiché diffère de ce qui sera écrit.
     adapted: bool,
 }
 
-impl Worker {
-    fn new(
-        backend: Box<dyn Backend>,
-        connector: Arc<dyn Connector>,
-        location: Location,
-        known: Revision,
-        timing: Timing,
-        out: Outbox,
-    ) -> Self {
-        Self {
-            backend,
-            connector,
-            location,
-            author: String::new(),
-            place: None,
-            continued: None,
-            known: Pulse {
-                revision: known,
-                // Jamais égal : la première lecture demande la liste des transactions.
-                transactions: -1,
-            },
-            timing,
-            out,
-            queue: VecDeque::new(),
-            last_seq: 0,
-            writing: Writing::Ready,
-            broken: false,
-            offline: false,
-            next_poll: Instant::now(),
-            catching_up: 0,
-            adapted: false,
-        }
-    }
-
-    fn run(mut self, requests: &Receiver<Request>) {
+impl StoreWorker {
+    fn serve_requests(mut self, requests: &Receiver<Request>) {
         loop {
             let wait = self
                 .next_deadline()
@@ -337,22 +330,22 @@ impl Worker {
                     place,
                     changes,
                 }) => {
-                    self.return_to(place);
+                    self.direct_writes_to(place);
                     self.queue.push_back((seq, changes));
                 }
-                Ok(Request::Load) => self.load(),
-                Ok(Request::Retry) => self.writing = Writing::Ready,
+                Ok(Request::Load) => self.reload(),
+                Ok(Request::Retry) => self.write_state = WriteState::Ready,
                 Ok(Request::DiscardAndLoad) => {
                     if let Some((seq, _)) = self.queue.back() {
                         self.last_seq = *seq;
                     }
                     self.queue.clear();
-                    self.catching_up = 0;
+                    self.adaptations = 0;
                     self.adapted = false;
-                    self.writing = Writing::Ready;
-                    self.load();
+                    self.write_state = WriteState::Ready;
+                    self.reload();
                 }
-                Ok(request) => self.serve(request),
+                Ok(request) => self.serve_after_writing(request),
                 // Session fermée.
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
@@ -362,16 +355,16 @@ impl Worker {
                 self.poll();
             }
         }
-        self.finish();
+        self.write_remaining();
     }
 
     fn next_deadline(&self) -> Instant {
         if self.queue.is_empty() {
             return self.next_poll;
         }
-        match self.writing {
-            Writing::Ready => Instant::now(),
-            Writing::Busy { retry_at, .. } | Writing::Failed { retry_at } => retry_at,
+        match self.write_state {
+            WriteState::Ready => Instant::now(),
+            WriteState::Busy { retry_at, .. } | WriteState::Failed { retry_at } => retry_at,
         }
     }
 
@@ -380,23 +373,27 @@ impl Worker {
         while let Some((seq, changes)) = self.queue.front() {
             let (seq, changes) = (*seq, changes.clone());
             let now = Instant::now();
-            let busy_since = match self.writing {
-                Writing::Busy { retry_at, .. } | Writing::Failed { retry_at } if retry_at > now => {
+            let busy_since = match self.write_state {
+                WriteState::Busy { retry_at, .. } | WriteState::Failed { retry_at }
+                    if retry_at > now =>
+                {
                     return;
                 }
-                Writing::Busy { since, .. } => since,
+                WriteState::Busy { since, .. } => since,
                 _ => now,
             };
-            let result = self.ready().and_then(|()| self.write(&changes));
+            let result = self
+                .ensure_store_available()
+                .and_then(|()| self.write_changes(&changes));
             match result {
                 Ok((at, foreign)) => {
                     self.queue.pop_front();
                     self.last_seq = self.last_seq.max(seq);
-                    self.writing = Writing::Ready;
-                    self.broken = false;
+                    self.write_state = WriteState::Ready;
+                    self.connection_suspect = false;
                     self.out.send(Reply::Written { seq, at });
-                    self.set_online();
-                    self.catching_up = 0;
+                    self.report_online();
+                    self.adaptations = 0;
                     if std::mem::take(&mut self.adapted) || foreign {
                         self.out.send(Reply::RemoteChanged);
                     }
@@ -406,23 +403,23 @@ impl Worker {
                         failure.kind,
                         FailureKind::Stale | FailureKind::TransactionClosed | FailureKind::Conflict
                     );
-                    if refused && self.catching_up < MAX_CATCH_UPS {
-                        match self.catch_up(failure.kind) {
+                    if refused && self.adaptations < MAX_QUEUE_ADAPTATIONS {
+                        match self.adapt_queue_to_store(failure.kind) {
                             Ok(()) => continue,
                             Err(error) => failure = error,
                         }
                     }
                     let busy = failure.kind == FailureKind::Busy;
                     if busy && now.duration_since(busy_since) < self.timing.busy_patience {
-                        self.writing = Writing::Busy {
+                        self.write_state = WriteState::Busy {
                             since: busy_since,
                             retry_at: Instant::now() + self.timing.busy_retry,
                         };
                     } else {
-                        self.broken = may_be_disconnected(failure.kind);
+                        self.connection_suspect = may_be_disconnected(failure.kind);
                         // Le prochain essai pourra de nouveau s'adapter à la base.
-                        self.catching_up = 0;
-                        self.writing = Writing::Failed {
+                        self.adaptations = 0;
+                        self.write_state = WriteState::Failed {
                             retry_at: Instant::now() + self.timing.failure_retry,
                         };
                         self.out.send(Reply::WriteFailed(failure));
@@ -434,30 +431,29 @@ impl Worker {
     }
 
     /// À appeler avant chaque accès : la base est en place, rouverte s'il le faut.
-    fn ready(&mut self) -> Result<(), Failure> {
+    fn ensure_store_available(&mut self) -> Result<(), Failure> {
         if !self.connector.is_present(&self.location) {
-            return Err(Failure {
-                kind: FailureKind::Missing,
-                detail: String::new(),
-            });
+            return Err(FailureKind::Missing.into());
         }
-        if self.broken {
+        if self.connection_suspect {
             self.backend = self.connector.open(&self.location)?.0;
         }
         Ok(())
     }
 
     /// Accès en lecture : rouvre la connexion si besoin et patiente si la base est occupée.
-    fn read<T>(
+    fn read_with_retry<T>(
         &mut self,
         read: impl Fn(&mut dyn Backend) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         let started = Instant::now();
         loop {
-            let result = self.ready().and_then(|()| read(&mut *self.backend));
+            let result = self
+                .ensure_store_available()
+                .and_then(|()| read(&mut *self.backend));
             match result {
                 Ok(value) => {
-                    self.broken = false;
+                    self.connection_suspect = false;
                     return Ok(value);
                 }
                 Err(failure) if failure.kind == FailureKind::Busy => {
@@ -467,25 +463,25 @@ impl Worker {
                     thread::sleep(self.timing.busy_retry);
                 }
                 Err(failure) => {
-                    self.broken = may_be_disconnected(failure.kind);
+                    self.connection_suspect = may_be_disconnected(failure.kind);
                     return Err(failure);
                 }
             }
         }
     }
 
-    fn load(&mut self) {
+    fn reload(&mut self) {
         // Ce qui est en file doit être écrit d'abord, sinon la lecture l'ignorerait.
         self.write_queue();
-        match self.load_place() {
+        match self.read_current_place() {
             Ok(snapshot) => {
-                self.known.revision = snapshot.main;
+                self.known_pulse.revision = snapshot.main;
                 self.out.send(Reply::Loaded {
                     snapshot: Box::new(snapshot),
                     seq: self.last_seq,
-                    moved: false,
+                    place_changed: false,
                 });
-                self.set_online();
+                self.report_online();
             }
             Err(failure) => {
                 self.offline = true;
@@ -495,33 +491,33 @@ impl Worker {
     }
 
     /// Un changement s'écrit là où il a été fait, même si sa transaction vient d'être terminée :
-    /// `catch_up` la prolongera. L'envoyer dans la version principale passerait outre l'accord de
+    /// `adapt_queue_to_store` la prolongera. L'envoyer dans la version principale passerait outre l'accord de
     /// l'utilisateur.
-    fn return_to(&mut self, place: Option<TransactionId>) {
+    fn direct_writes_to(&mut self, place: Option<TransactionId>) {
         if place.is_some() && place == self.continued {
             return;
         }
         if self.place.map(|p| p.id) != place {
-            self.place = place.map(|id| Reviewed { id, commits: 0 });
+            self.place = place.map(Reviewed::not_read_yet);
         }
     }
 
     /// Écrit là où l'on travaille. Vrai si quelqu'un d'autre a écrit entre-temps.
-    fn write(&mut self, changes: &ChangeSet) -> Result<(Stamp, bool), Failure> {
+    fn write_changes(&mut self, changes: &ChangeSet) -> Result<(WrittenVersion, bool), Failure> {
         let by = self.signature(String::new());
         let Some(place) = &mut self.place else {
             let commit = self.backend.commit(None, changes, &by)?;
-            let foreign = commit.before.number != self.known.revision.number;
-            self.known.revision = commit.after;
-            return Ok((Stamp::Main(commit.after), foreign));
+            let foreign = commit.before.number != self.known_pulse.revision.number;
+            self.known_pulse.revision = commit.after;
+            return Ok((WrittenVersion::Main(commit.after), foreign));
         };
         let transaction = self.backend.commit_to(*place, changes, &by)?;
         place.commits = transaction.commits;
-        Ok((Stamp::Transaction(Box::new(transaction)), false))
+        Ok((WrittenVersion::Transaction(Box::new(transaction)), false))
     }
 
     /// La base a refusé un changement car elle a avancé : adapte toute la file à son état actuel.
-    fn catch_up(&mut self, kind: FailureKind) -> Result<(), Failure> {
+    fn adapt_queue_to_store(&mut self, kind: FailureKind) -> Result<(), Failure> {
         let target = match self.place {
             None => self.backend.load()?.project,
             Some(place) if kind == FailureKind::TransactionClosed => {
@@ -530,33 +526,29 @@ impl Worker {
                 let closed = self.backend.transaction(place.id)?;
                 let by = self.signature(closed.transaction.signature.message);
                 let fresh = self.backend.begin(&by)?;
-                self.place = Some(Reviewed {
-                    id: fresh.transaction.id,
-                    commits: fresh.transaction.commits,
-                });
+                self.place = Some(Reviewed::from(&fresh.transaction));
                 self.continued = Some(place.id);
-                self.out.send(Reply::Continued);
+                self.out
+                    .send(Reply::Notify(SessionEvent::ContinuedInNewTransaction));
                 // Si elle avait été appliquée, son contenu est déjà là et la fusion le rend vide.
                 self.queue.push_front((0, closed.changes));
                 fresh.project
             }
             Some(place) => {
                 let current = self.backend.transaction(place.id)?;
-                self.place = Some(Reviewed {
-                    commits: current.transaction.commits,
-                    ..place
-                });
+                self.place = Some(Reviewed::from(&current.transaction));
                 current.project
             }
         };
-        let (adapted, dropped) = rebase(&target, self.queue.iter().map(|(_, changes)| changes));
+        let (adapted, dropped) =
+            rebase_pending(&target, self.queue.iter().map(|(_, changes)| changes));
         for ((_, changes), adapted) in self.queue.iter_mut().zip(adapted) {
             *changes = adapted;
         }
-        self.catching_up += 1;
+        self.adaptations += 1;
         self.adapted = true;
         if dropped {
-            self.out.send(Reply::Dropped);
+            self.out.send(Reply::Notify(SessionEvent::ChangeDropped));
         }
         Ok(())
     }
@@ -569,101 +561,91 @@ impl Worker {
         }
     }
 
-    fn load_place(&mut self) -> Result<Loaded, Failure> {
+    fn read_current_place(&mut self) -> Result<LoadedProject, Failure> {
         if let Some(place) = self.place {
-            let main = self.read(|b| b.pulse())?.revision;
-            let snapshot = self.read(|b| b.transaction(place.id))?;
+            let main = self.read_with_retry(|b| b.pulse())?.revision;
+            let snapshot = self.read_with_retry(|b| b.transaction(place.id))?;
             let status = snapshot.transaction.status;
-            if matches!(
-                status,
-                TransactionStatus::Open | TransactionStatus::Submitted
-            ) {
-                self.place = Some(Reviewed {
-                    commits: snapshot.transaction.commits,
-                    ..place
-                });
-                return Ok(Loaded {
-                    copy: snapshot.project.clone(),
-                    project: snapshot.project,
-                    main,
-                    transaction: Some((snapshot.transaction, snapshot.base)),
-                });
+            if is_in_progress(status) {
+                self.place = Some(Reviewed::from(&snapshot.transaction));
+                let transaction = Some((snapshot.transaction, snapshot.base));
+                return Ok(LoadedProject::new(snapshot.project, main, transaction));
             }
             self.place = None;
-            self.out.send(Reply::Closed(status));
+            self.out
+                .send(Reply::Notify(SessionEvent::TransactionClosed(status)));
         }
-        let snapshot = self.read(|b| b.load())?;
-        Ok(Loaded {
-            copy: snapshot.project.clone(),
-            project: snapshot.project,
-            main: snapshot.revision,
-            transaction: None,
-        })
+        let snapshot = self.read_with_retry(|b| b.load())?;
+        Ok(LoadedProject::new(
+            snapshot.project,
+            snapshot.revision,
+            None,
+        ))
     }
 
-    fn serve(&mut self, request: Request) {
+    fn serve_after_writing(&mut self, request: Request) {
         // Ces demandes portent sur ce que l'utilisateur voit : tout doit d'abord être écrit.
         self.write_queue();
-        let asked = match &request {
-            Request::Review(_) => Asked::Review,
-            Request::History { .. } => Asked::History,
-            Request::AnswerPin(_) => Asked::Pin,
-            _ => Asked::Move,
+        let kind = match &request {
+            Request::Review(_) => RequestKind::Review,
+            Request::History { .. } => RequestKind::History,
+            Request::AnswerPin(_) => RequestKind::Pin,
+            _ => RequestKind::Move,
         };
         let result = if self.queue.is_empty() {
-            self.try_serve(request)
+            self.serve(request)
         } else {
-            Err(Failure {
-                kind: FailureKind::Busy,
-                detail: String::new(),
-            })
+            Err(FailureKind::Busy.into())
         };
         if let Err(failure) = result {
-            self.out.send(Reply::Refused(asked, failure));
+            self.out.send(Reply::Refused(kind, failure));
         }
         // Les compteurs ont sans doute bougé.
         self.next_poll = Instant::now();
     }
 
-    fn try_serve(&mut self, request: Request) -> Result<(), Failure> {
+    fn serve(&mut self, request: Request) -> Result<(), Failure> {
         match request {
             Request::Switch(id) => {
-                self.go_to(id.map(|id| Reviewed { id, commits: 0 }))?;
+                self.move_to(id.map(Reviewed::not_read_yet))?;
             }
             Request::Begin(title) => {
                 let by = self.signature(title);
-                let id = self.read(|b| b.begin(&by))?.transaction.id;
-                self.go_to(Some(Reviewed { id, commits: 0 }))?;
+                let id = self.read_with_retry(|b| b.begin(&by))?.transaction.id;
+                self.move_to(Some(Reviewed::not_read_yet(id)))?;
             }
             Request::Review(id) => {
-                let main = self.read(|b| b.load())?;
-                let transaction = id.map(|id| self.read(|b| b.transaction(id))).transpose()?;
+                let main = self.read_with_retry(|b| b.load())?;
+                let transaction = id
+                    .map(|id| self.read_with_retry(|b| b.transaction(id)))
+                    .transpose()?;
                 let data = ReviewData { main, transaction };
-                self.out.send(Reply::Review(Box::new(data)));
+                self.out
+                    .send(Reply::Notify(SessionEvent::ReviewReady(Box::new(data))));
             }
-            Request::Apply(request) => {
-                let by = self.signature(request.message);
-                let (expected, merged) = (request.expected, &request.merged);
-                let commit = self.read(|b| match request.transaction {
+            Request::Apply(application) => {
+                let by = self.signature(application.message);
+                let (expected, merged) = (application.expected, &application.merged);
+                let commit = self.read_with_retry(|b| match application.transaction {
                     Some(reviewed) => b.apply(reviewed, expected, merged, &by),
                     None => b.commit(Some(expected), merged, &by),
                 })?;
-                self.known.revision = commit.after;
+                self.known_pulse.revision = commit.after;
                 self.out.send(Reply::Applied);
-                let applied = request.transaction.map(|r| r.id);
-                self.land(self.place.filter(|p| Some(p.id) != applied));
+                let applied = application.transaction.map(|r| r.id);
+                self.move_to_after_write(self.place.filter(|p| Some(p.id) != applied));
             }
             Request::Discard(id) => {
-                self.read(|b| b.discard(id))?;
+                self.read_with_retry(|b| b.discard(id))?;
                 self.out.send(Reply::Discarded);
-                self.land(self.place.filter(|p| p.id != id));
+                self.move_to_after_write(self.place.filter(|p| p.id != id));
             }
             Request::History { before } => {
                 let main = match before {
-                    None => Some(self.read(|b| b.load())?),
+                    None => Some(self.read_with_retry(|b| b.load())?),
                     Some(_) => None,
                 };
-                let mut commits = self.read(|b| b.history(before, PAGE))?;
+                let mut commits = self.read_with_retry(|b| b.history(before, PAGE))?;
                 // Un commit arrivé entre les deux lectures serait en trop.
                 if let Some(main) = &main {
                     commits.retain(|c| c.revision <= Some(main.revision.number));
@@ -673,25 +655,26 @@ impl Worker {
                     commits,
                     main,
                 };
-                self.out.send(Reply::History(Box::new(page)));
+                self.out
+                    .send(Reply::Notify(SessionEvent::HistoryRead(Box::new(page))));
             }
-            Request::AnswerPin(pin) => self.read(|b| b.answer_pin(pin))?,
-            // Traitées par `run`.
+            Request::AnswerPin(pin) => self.read_with_retry(|b| b.answer_pin(pin))?,
+            // Traitées par `serve_requests`.
             Request::Commit { .. } | Request::Load | Request::Retry | Request::DiscardAndLoad => {}
         }
         Ok(())
     }
 
     /// Change d'endroit et lit le projet qui s'y trouve ; reste sur place si c'est impossible.
-    fn go_to(&mut self, place: Option<Reviewed>) -> Result<(), Failure> {
+    fn move_to(&mut self, place: Option<Reviewed>) -> Result<(), Failure> {
         let previous = std::mem::replace(&mut self.place, place);
-        match self.load_place() {
+        match self.read_current_place() {
             Ok(snapshot) => {
-                self.known.revision = snapshot.main;
+                self.known_pulse.revision = snapshot.main;
                 self.out.send(Reply::Loaded {
                     snapshot: Box::new(snapshot),
                     seq: self.last_seq,
-                    moved: true,
+                    place_changed: true,
                 });
                 Ok(())
             }
@@ -702,10 +685,10 @@ impl Worker {
         }
     }
 
-    /// Comme `go_to`, après une écriture faite : il n'y a plus rien à refuser. Si la lecture
+    /// Comme `move_to`, mais une fois l'écriture faite : il n'y a plus rien à refuser. Si la lecture
     /// échoue, elle sera refaite.
-    fn land(&mut self, place: Option<Reviewed>) {
-        if let Err(failure) = self.go_to(place) {
+    fn move_to_after_write(&mut self, place: Option<Reviewed>) {
+        if let Err(failure) = self.move_to(place) {
             self.place = place;
             self.offline = true;
             self.out.send(Reply::LoadFailed(failure));
@@ -713,18 +696,18 @@ impl Worker {
     }
 
     /// Compare les compteurs de la base à ceux que l'on connaît.
-    fn watch(&mut self) -> Result<(), Failure> {
-        let pulse = self.read(|b| b.pulse())?;
-        if pulse.revision.number != self.known.revision.number {
-            self.known.revision = pulse.revision;
+    fn check_for_outside_changes(&mut self) -> Result<(), Failure> {
+        let pulse = self.read_with_retry(|b| b.pulse())?;
+        if pulse.revision.number != self.known_pulse.revision.number {
+            self.known_pulse.revision = pulse.revision;
             self.out.send(Reply::MainMoved(pulse.revision));
             if self.place.is_none() {
                 self.out.send(Reply::RemoteChanged);
             }
         }
-        if pulse.transactions != self.known.transactions {
-            let transactions = self.read(|b| b.transactions())?;
-            self.known.transactions = pulse.transactions;
+        if pulse.transactions != self.known_pulse.transactions {
+            let transactions = self.read_with_retry(|b| b.transactions())?;
+            self.known_pulse.transactions = pulse.transactions;
             if let Some(place) = self.place {
                 let current = transactions.iter().find(|t| t.id == place.id);
                 if current.is_none_or(|t| t.commits != place.commits) {
@@ -737,8 +720,8 @@ impl Worker {
     }
 
     fn poll(&mut self) {
-        match self.watch() {
-            Ok(()) => self.set_online(),
+        match self.check_for_outside_changes() {
+            Ok(()) => self.report_online(),
             Err(failure) => {
                 if !std::mem::replace(&mut self.offline, true) {
                     self.out.send(Reply::Connection(Some(failure)));
@@ -748,23 +731,31 @@ impl Worker {
         self.next_poll = Instant::now() + self.timing.poll;
     }
 
-    fn set_online(&mut self) {
+    fn report_online(&mut self) {
         if std::mem::take(&mut self.offline) {
             self.out.send(Reply::Connection(None));
         }
     }
 
     /// Dernières écritures avant l'arrêt. Un échec déjà signalé a droit à un seul essai de plus.
-    fn finish(mut self) {
-        self.writing = Writing::Ready;
+    fn write_remaining(mut self) {
+        self.write_state = WriteState::Ready;
         loop {
             self.write_queue();
-            match self.writing {
-                Writing::Busy { .. } => thread::sleep(self.timing.busy_retry),
+            match self.write_state {
+                WriteState::Busy { .. } => thread::sleep(self.timing.busy_retry),
                 _ => break,
             }
         }
     }
+}
+
+/// La transaction n'est ni appliquée ni abandonnée. Soumise, elle accepte encore des commits.
+pub fn is_in_progress(status: TransactionStatus) -> bool {
+    matches!(
+        status,
+        TransactionStatus::Open | TransactionStatus::Submitted
+    )
 }
 
 /// Une erreur de la base elle-même, et non un refus : la connexion est peut-être morte.

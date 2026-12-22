@@ -5,8 +5,8 @@ pub mod backend;
 mod rebase;
 pub mod worker;
 
-use crate::live::{Previous, Story};
-use analysis::{ExportSpec, Exported, Findings, Job, Report, Tell};
+use crate::replay::{ChangeBatch, ReplacedProject};
+use analysis::{Baseline, ExportSpec, Exported, Findings, Job, Report};
 use archibald_core::{ChangeSet, Command, CommandError, EntityId, Project, Workspace};
 use archibald_store::{Location, Revision, Transaction, TransactionId, TransactionStatus};
 use backend::{Connector, Failure, FailureKind};
@@ -19,8 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 use worker::{
-    Application, Asked, HistoryPage, Loaded, Reply, Request, ReviewData, Stamp, Start, Timing,
-    Waker,
+    Application, HistoryPage, LoadedProject, OpenRequest, Reply, Request, RequestKind, ReviewData,
+    StoreTiming, Waker, WrittenVersion, is_in_progress,
 };
 
 /// Pourquoi le projet ouvert ne peut pas être modifié ici.
@@ -50,14 +50,14 @@ pub enum OpeningState {
 
 impl Opening {
     pub fn start(
-        start: Start,
+        start: OpenRequest,
         connector: Arc<dyn Connector>,
-        timing: Timing,
+        timing: StoreTiming,
         wake: Waker,
         author: String,
     ) -> Self {
         let location = start.location().clone();
-        let read_only = matches!(start, Start::ReadOnly(_));
+        let read_only = matches!(start, OpenRequest::ReadOnly(_));
         let (tx, rx) = worker::spawn(start, connector, timing, wake.clone(), author);
         Self {
             location,
@@ -76,32 +76,32 @@ impl Opening {
                     epoch: 0,
                     project: Box::new(loaded.copy),
                     base: None,
-                    tell: Tell::Nothing,
+                    baseline: Baseline::None,
                 });
                 OpeningState::Ready(Box::new(Session {
                     workspace: Workspace::new(loaded.project),
                     location: self.location,
                     tx: self.tx,
                     rx: self.rx,
-                    sent: 0,
-                    acked: 0,
+                    last_sent: 0,
+                    last_written: 0,
                     revision: loaded.main,
-                    shown_main: loaded.main.number,
+                    displayed_revision: loaded.main.number,
                     failure: None,
                     offline: None,
-                    stale: false,
-                    loading: false,
+                    has_unread_changes: false,
+                    reading: false,
                     refreshing: false,
                     epoch: 0,
                     transaction: None,
                     transactions: Vec::new(),
-                    listed: false,
-                    announced: HashSet::new(),
-                    watching: None,
-                    restored: false,
+                    knows_transactions: false,
+                    announced_ai_work: HashSet::new(),
+                    entering_to_replay: None,
+                    removed_reappeared: false,
                     moving: false,
-                    landing: false,
-                    expected: false,
+                    has_moved: false,
+                    reload_is_ours: false,
                     events: Vec::new(),
                     jobs,
                     reports,
@@ -133,41 +133,42 @@ pub struct Session {
     tx: Sender<Request>,
     rx: Receiver<Reply>,
     /// Numéros du dernier changement envoyé et du dernier changement écrit.
-    sent: u64,
-    acked: u64,
+    last_sent: u64,
+    last_written: u64,
     revision: Revision,
     failure: Option<Failure>,
     offline: Option<Failure>,
     /// La base contient des changements que nous n'avons pas encore lus.
-    stale: bool,
-    loading: bool,
+    has_unread_changes: bool,
+    /// Une lecture de la base est demandée.
+    reading: bool,
     /// L'utilisateur a demandé de relire la base ; vrai jusqu'à ce que la lecture soit montrée ou
     /// ait échoué.
     refreshing: bool,
     /// Révision de la version principale que reflète le projet affiché, écritures d'ici
     /// comprises : l'écart avec `revision` compte ce que d'autres ont publié depuis.
-    shown_main: i64,
+    displayed_revision: i64,
     epoch: u64,
     /// La transaction où l'on travaille.
     transaction: Option<Transaction>,
     /// Transactions en cours.
     transactions: Vec<Transaction>,
     /// La liste des transactions a été lue au moins une fois : la suite est nouvelle.
-    listed: bool,
+    knows_transactions: bool,
     /// Transactions où l'on a déjà dit qu'une IA travaille.
-    announced: HashSet<TransactionId>,
+    announced_ai_work: HashSet<TransactionId>,
     /// Transaction où l'on entre pour voir ce qui s'y est fait depuis son départ.
-    watching: Option<TransactionId>,
-    /// Des éléments supprimés viennent de revenir dans `shown`, pour mémoire.
-    restored: bool,
+    entering_to_replay: Option<TransactionId>,
+    /// Des éléments supprimés viennent de revenir dans `project_with_removed`, pour mémoire.
+    removed_reappeared: bool,
     /// Un changement d'endroit est demandé : rien ne doit être modifié d'ici là.
     moving: bool,
     /// Le fil de la base a changé d'endroit ; reste à afficher le projet qui s'y trouve.
-    landing: bool,
+    has_moved: bool,
     /// La prochaine lecture répond à ce que l'utilisateur vient de demander ici : fusion appliquée
     /// ou changements abandonnés.
-    expected: bool,
-    events: Vec<Event>,
+    reload_is_ours: bool,
+    events: Vec<SessionEvent>,
     jobs: Sender<Job>,
     reports: Receiver<Report>,
     findings: Option<Box<Findings>>,
@@ -181,38 +182,42 @@ pub struct Session {
 /// Le projet affiché vient d'être remplacé.
 pub struct Reloaded {
     /// On a changé d'endroit, ou appliqué une fusion : rien n'est venu d'ailleurs.
-    pub moved: bool,
+    pub place_changed: bool,
     /// On entre dans une transaction pour la regarder depuis son départ.
-    pub watched: bool,
+    pub from_base: bool,
     /// Ce qui était affiché.
-    pub previous: Previous,
+    pub replaced: ReplacedProject,
     /// Époque du projet qui l'a remplacé en premier ; les suivants ont suivi dans la même image.
-    pub since: u64,
+    pub epoch: u64,
 }
 
 /// Réponses ponctuelles du fil de la base, à traiter une fois.
-pub enum Event {
+pub enum SessionEvent {
     /// Ce qu'une version venue d'ailleurs a changé ; suit un `Reloaded` sans déplacement, ou
     /// l'entrée dans une transaction que l'on veut regarder.
-    Changed(Box<Story>),
+    ChangedElsewhere(Box<ChangeBatch>),
     /// Une IA écrit dans cette transaction, où l'on n'est pas. Une fois par transaction.
     AiWorking(Transaction),
     /// Transactions soumises depuis la dernière fois.
-    Submitted(Vec<Transaction>),
-    Closed(TransactionStatus),
-    Continued,
-    /// Un changement fait ici n'a pas pu être gardé.
-    Dropped,
-    Review(Box<ReviewData>),
-    History(Box<HistoryPage>),
-    Applied,
-    Discarded,
-    Refused(Asked, Failure),
+    TransactionsSubmitted(Vec<Transaction>),
+    /// La transaction ouverte a été terminée ailleurs : retour à la version principale.
+    TransactionClosed(TransactionStatus),
+    /// Elle l'a été alors que des changements attendaient : ils continuent dans une nouvelle.
+    ContinuedInNewTransaction,
+    /// Un changement fait ici ne pouvait plus s'appliquer à ce que d'autres ont écrit.
+    ChangeDropped,
+    ReviewReady(Box<ReviewData>),
+    HistoryRead(Box<HistoryPage>),
+    /// La fusion relue est écrite dans la version principale.
+    MergeApplied,
+    TransactionDiscarded,
+    /// Cette demande a échoué ; rien n'a changé.
+    RequestRefused(RequestKind, Failure),
     /// Proposer de figer le projet sur cette version : base d'équipe, à son responsable, une fois.
-    OfferPin(archibald_store::Pin),
+    PinOffered(archibald_store::Pin),
     /// Le rafraîchissement demandé n'a rien trouvé de nouveau. S'il a trouvé quelque chose,
-    /// `Changed` le dit.
-    UpToDate,
+    /// `ChangedElsewhere` le dit.
+    AlreadyUpToDate,
     /// Le rafraîchissement demandé n'a pas pu lire la base.
     RefreshFailed(Failure),
 }
@@ -234,18 +239,18 @@ impl Session {
     }
 
     /// Le projet tel que le graphe le montre : avec ce que la transaction ouverte a supprimé.
-    pub fn shown(&self) -> &Project {
+    pub fn project_with_removed(&self) -> &Project {
         let shown = self.findings().and_then(|f| f.with_removed.as_deref());
         shown.unwrap_or_else(|| self.project())
     }
 
     /// Montré pour mémoire : la transaction ouverte l'a supprimé.
     pub fn is_removed(&self, id: EntityId) -> bool {
-        self.project().get(id).is_none() && self.shown().get(id).is_some()
+        self.project().get(id).is_none() && self.project_with_removed().get(id).is_some()
     }
 
     /// Vrai si `findings` correspond au projet affiché.
-    pub fn is_examined(&self) -> bool {
+    pub fn has_current_findings(&self) -> bool {
         self.findings().is_some_and(|f| f.epoch == self.epoch)
     }
 
@@ -286,6 +291,12 @@ impl Session {
         self.transaction.as_ref()
     }
 
+    /// Où l'on travaille ; `None` : dans la version principale.
+    pub fn transaction_id(&self) -> Option<TransactionId> {
+        self.transaction.as_ref().map(|t| t.id)
+    }
+
+    /// Transactions en cours.
     pub fn transactions(&self) -> &[Transaction] {
         &self.transactions
     }
@@ -294,35 +305,36 @@ impl Session {
         self.moving
     }
 
-    /// Vrai si `shown` vient de retrouver des éléments supprimés, depuis le dernier appel.
-    pub fn take_restored(&mut self) -> bool {
-        std::mem::take(&mut self.restored)
+    /// Vrai si `project_with_removed` vient de retrouver des éléments supprimés, depuis le dernier appel.
+    pub fn take_removed_reappeared(&mut self) -> bool {
+        std::mem::take(&mut self.removed_reappeared)
     }
 
-    pub fn take_events(&mut self) -> Vec<Event> {
+    pub fn take_events(&mut self) -> Vec<SessionEvent> {
         std::mem::take(&mut self.events)
     }
 
     /// Va travailler dans cette transaction, ou dans la version principale.
-    pub fn switch(&mut self, to: Option<TransactionId>) {
-        self.move_with(Request::Switch(to));
+    pub fn move_to(&mut self, to: Option<TransactionId>) {
+        self.request_move(Request::Switch(to));
     }
 
-    /// Entre dans cette transaction ; `Event::Changed` racontera ce qui s'y est fait depuis son
-    /// départ.
-    pub fn watch(&mut self, id: TransactionId) {
-        self.watching = Some(id);
-        self.switch(Some(id));
+    /// Entre dans cette transaction ; `SessionEvent::ChangedElsewhere` dira ce qui s'y est fait
+    /// depuis son départ.
+    pub fn enter_and_replay(&mut self, id: TransactionId) {
+        self.entering_to_replay = Some(id);
+        self.move_to(Some(id));
     }
 
-    pub fn begin(&mut self, title: String) {
-        if self.read_only.is_some() {
+    pub fn begin_transaction(&mut self, title: String) {
+        self.request_move(Request::Begin(title));
+    }
+
+    /// En lecture seule, on peut encore aller voir ailleurs, mais rien écrire.
+    fn request_move(&mut self, request: Request) {
+        if self.read_only.is_some() && !matches!(request, Request::Switch(_)) {
             return;
         }
-        self.move_with(Request::Begin(title));
-    }
-
-    fn move_with(&mut self, request: Request) {
         self.moving = self.tx.send(request).is_ok();
     }
 
@@ -334,11 +346,8 @@ impl Session {
         let _ = self.tx.send(Request::History { before });
     }
 
-    pub fn apply(&mut self, application: Application) {
-        if self.read_only.is_some() {
-            return;
-        }
-        self.move_with(Request::Apply(Box::new(application)));
+    pub fn apply_merge(&mut self, application: Application) {
+        self.request_move(Request::Apply(Box::new(application)));
     }
 
     /// Fige le projet sur `pin`, ou le laisse libre ; la question ne sera plus posée.
@@ -347,10 +356,7 @@ impl Session {
     }
 
     pub fn discard_transaction(&mut self, id: TransactionId) {
-        if self.read_only.is_some() {
-            return;
-        }
-        self.move_with(Request::Discard(id));
+        self.request_move(Request::Discard(id));
     }
 
     pub fn failure(&self) -> Option<&Failure> {
@@ -363,15 +369,15 @@ impl Session {
 
     /// Le format du projet est plus récent que celui de cette version : ce qui reste à écrire ne
     /// le sera jamais, et réessayer n'y changerait rien.
-    fn outdated_by_newer(&mut self) {
+    fn become_read_only(&mut self) {
         if matches!(self.read_only, Some(ReadOnly::Newer { .. })) {
             return;
         }
-        let lost = self.pending();
-        self.acked = self.sent;
+        let lost = self.unwritten_count();
+        self.last_written = self.last_sent;
         self.failure = None;
         self.offline = None;
-        self.stale = false;
+        self.has_unread_changes = false;
         self.read_only = Some(ReadOnly::Newer { lost });
         // Le fil oublie sa file d'attente ; la relecture qui suit échoue sans conséquence.
         let _ = self.tx.send(Request::DiscardAndLoad);
@@ -382,8 +388,8 @@ impl Session {
     }
 
     /// Nombre d'étapes pas encore écrites.
-    pub fn pending(&self) -> u64 {
-        self.sent - self.acked
+    pub fn unwritten_count(&self) -> u64 {
+        self.last_sent - self.last_written
     }
 
     pub fn status(&self) -> SyncStatus {
@@ -391,7 +397,7 @@ impl Session {
             SyncStatus::Failed
         } else if self.offline.is_some() {
             SyncStatus::Offline
-        } else if self.pending() > 0 {
+        } else if self.unwritten_count() > 0 {
             SyncStatus::Saving
         } else {
             SyncStatus::Saved
@@ -403,29 +409,27 @@ impl Session {
             return Ok(ChangeSet(Vec::new()));
         }
         let changes = self.workspace.execute(command)?;
-        self.send(&changes);
+        self.record_changes(&changes);
         Ok(changes)
     }
 
     pub fn undo(&mut self) {
-        if self.read_only.is_some() {
-            return;
-        }
-        if let Some(changes) = self.workspace.undo() {
-            self.send(&changes);
+        if self.read_only.is_none()
+            && let Some(changes) = self.workspace.undo()
+        {
+            self.record_changes(&changes);
         }
     }
 
     pub fn redo(&mut self) {
-        if self.read_only.is_some() {
-            return;
-        }
-        if let Some(changes) = self.workspace.redo() {
-            self.send(&changes);
+        if self.read_only.is_none()
+            && let Some(changes) = self.workspace.redo()
+        {
+            self.record_changes(&changes);
         }
     }
 
-    fn send(&mut self, changes: &ChangeSet) {
+    fn record_changes(&mut self, changes: &ChangeSet) {
         if changes.is_empty() {
             return;
         }
@@ -435,13 +439,13 @@ impl Session {
             changes: changes.clone(),
         });
         if let Some(findings) = &mut self.findings {
-            findings.follow(changes);
+            findings.apply_changes(changes);
         }
-        self.forget_missing();
-        self.sent += 1;
+        self.drop_missing_diagnostics();
+        self.last_sent += 1;
         let request = Request::Commit {
-            seq: self.sent,
-            place: self.transaction.as_ref().map(|t| t.id),
+            seq: self.last_sent,
+            place: self.transaction_id(),
             changes: changes.clone(),
         };
         if self.tx.send(request).is_err() {
@@ -449,7 +453,7 @@ impl Session {
         }
     }
 
-    pub fn retry(&mut self) {
+    pub fn retry_writes(&mut self) {
         self.failure = None;
         let _ = self.tx.send(Request::Retry);
     }
@@ -464,7 +468,7 @@ impl Session {
         }
         self.refreshing = self.tx.send(Request::Load).is_ok();
         // La surveillance n'en demande pas une seconde pendant celle-ci.
-        self.loading |= self.refreshing;
+        self.reading |= self.refreshing;
     }
 
     /// Un rafraîchissement demandé est en cours.
@@ -474,23 +478,23 @@ impl Session {
 
     /// La base contient des changements venus d'ailleurs, pas encore affichés (par exemple
     /// pendant une saisie).
-    pub fn knows_newer(&self) -> bool {
-        self.stale && self.read_only.is_none()
+    pub fn has_changes_to_show(&self) -> bool {
+        self.has_unread_changes && self.read_only.is_none()
     }
 
     /// Combien de changements de la version principale attendent d'être affichés, quand la
     /// session le sait : au moins un dès qu'elle sait que la base a avancé.
     pub fn newer_count(&self) -> Option<i64> {
-        let behind = self.revision.number - self.shown_main;
-        self.knows_newer().then_some(behind.max(1))
+        let behind = self.revision.number - self.displayed_revision;
+        self.has_changes_to_show().then_some(behind.max(1))
     }
 
     /// Renonce aux changements non écrits et relit la base.
     pub fn discard_unwritten(&mut self) {
         self.failure = None;
-        self.acked = self.sent;
-        self.loading = true;
-        self.expected = true;
+        self.last_written = self.last_sent;
+        self.reading = true;
+        self.reload_is_ours = true;
         let _ = self.tx.send(Request::DiscardAndLoad);
     }
 
@@ -502,41 +506,40 @@ impl Session {
     pub fn poll(&mut self, may_reload: bool) -> Option<Reloaded> {
         let mut replaced: Option<Reloaded> = None;
         while let Ok(reply) = self.rx.try_recv() {
-            if let Some(new) = self.receive(reply, may_reload) {
-                let moved = new.moved;
-                // Le premier dit ce qui était affiché, sauf si l'on a changé d'endroit depuis.
-                if moved || replaced.is_none() {
-                    replaced = Some(new);
-                }
+            // Le premier dit ce qui était affiché, sauf si l'on a changé d'endroit depuis.
+            if let Some(new) = self.receive_reply(reply, may_reload)
+                && (new.place_changed || replaced.is_none())
+            {
+                replaced = Some(new);
             }
         }
         while let Ok(report) = self.reports.try_recv() {
             match report {
-                Report::Changed(story) => self.events.push(Event::Changed(story)),
+                Report::Changed(batch) => self.events.push(SessionEvent::ChangedElsewhere(batch)),
                 Report::Exported(exported) => self.exported = Some(exported),
                 Report::Findings(mut findings) => {
                     if findings.epoch != self.epoch
                         && let Some(previous) = &mut self.findings
                     {
-                        findings.keep_shown(previous);
+                        findings.keep_displayed_marks(previous);
                     }
                     let old = self.findings.as_ref().map(|f| &f.with_removed);
                     let new = &findings.with_removed;
-                    self.restored |= new.is_some() && old != Some(new);
+                    self.removed_reappeared |= new.is_some() && old != Some(new);
                     self.findings = Some(findings);
-                    self.forget_missing();
+                    self.drop_missing_diagnostics();
                 }
             }
         }
-        let free = !self.moving || self.landing;
-        let wants_load = self.stale && !self.loading && free && self.offline.is_none();
-        if wants_load && self.pending() == 0 && may_reload {
-            self.loading = self.tx.send(Request::Load).is_ok();
+        let free = !self.moving || self.has_moved;
+        let wants_load = self.has_unread_changes && !self.reading && free && self.offline.is_none();
+        if wants_load && self.unwritten_count() == 0 && may_reload {
+            self.reading = self.tx.send(Request::Load).is_ok();
         }
         replaced
     }
 
-    fn receive(&mut self, reply: Reply, may_reload: bool) -> Option<Reloaded> {
+    fn receive_reply(&mut self, reply: Reply, may_reload: bool) -> Option<Reloaded> {
         let newer = |failure: &Failure| failure.kind == FailureKind::NewerSchema;
         match &reply {
             Reply::WriteFailed(f)
@@ -545,85 +548,85 @@ impl Session {
             | Reply::Connection(Some(f))
                 if newer(f) =>
             {
-                if let Reply::Refused(Asked::Move, _) = reply {
+                if let Reply::Refused(RequestKind::Move, _) = reply {
                     self.moving = false;
                 }
-                self.loading = false;
+                self.reading = false;
                 self.refreshing = false;
-                self.outdated_by_newer();
+                self.become_read_only();
                 return None;
             }
             _ => {}
         }
         match reply {
             Reply::Written { seq, at } => {
-                self.acked = self.acked.max(seq);
+                self.last_written = self.last_written.max(seq);
                 match (at, &mut self.transaction) {
-                    (Stamp::Main(revision), _) => {
-                        self.shown_main = self.shown_main.max(revision.number);
+                    (WrittenVersion::Main(revision), _) => {
+                        self.displayed_revision = self.displayed_revision.max(revision.number);
                         self.revision = revision;
                     }
-                    (Stamp::Transaction(info), Some(open)) if open.id == info.id => {
+                    (WrittenVersion::Transaction(info), Some(open)) if open.id == info.id => {
                         *open = *info;
                     }
-                    (Stamp::Transaction(_), _) => {}
+                    (WrittenVersion::Transaction(_), _) => {}
                 }
                 self.failure = None;
             }
             // Un échec peut arriver après que l'on a renoncé à ce qu'il concernait.
-            Reply::WriteFailed(failure) if self.pending() > 0 => self.failure = Some(failure),
+            Reply::WriteFailed(failure) if self.unwritten_count() > 0 => {
+                self.failure = Some(failure)
+            }
             Reply::WriteFailed(_) => {}
-            Reply::RemoteChanged => self.stale = true,
+            Reply::RemoteChanged => self.has_unread_changes = true,
             Reply::MainMoved(revision) => self.revision = revision,
             Reply::Transactions(list) => self.receive_transactions(list),
-            Reply::Closed(status) => self.events.push(Event::Closed(status)),
-            Reply::Continued => self.events.push(Event::Continued),
-            Reply::Dropped => self.events.push(Event::Dropped),
-            Reply::Review(data) => self.events.push(Event::Review(data)),
-            Reply::History(page) => self.events.push(Event::History(page)),
+            Reply::Notify(event) => self.events.push(event),
             // `moving` reste vrai jusqu'à la lecture du projet, qui suit toujours.
             Reply::Applied => {
-                self.expected = true;
-                self.landing = true;
-                self.events.push(Event::Applied);
+                self.reload_is_ours = true;
+                self.has_moved = true;
+                self.events.push(SessionEvent::MergeApplied);
             }
             Reply::Discarded => {
-                self.landing = true;
-                self.events.push(Event::Discarded);
+                self.has_moved = true;
+                self.events.push(SessionEvent::TransactionDiscarded);
             }
             Reply::Refused(asked, failure) => {
-                if asked == Asked::Move {
+                if asked == RequestKind::Move {
                     self.moving = false;
-                    self.watching = None;
+                    self.entering_to_replay = None;
                 }
-                self.events.push(Event::Refused(asked, failure));
+                self.events
+                    .push(SessionEvent::RequestRefused(asked, failure));
             }
             Reply::Connection(offline) => self.offline = offline,
-            Reply::OfferPin(pin) => self.events.push(Event::OfferPin(pin)),
             Reply::LoadFailed(failure) => {
-                self.loading = false;
+                self.reading = false;
                 if std::mem::take(&mut self.refreshing) {
-                    self.events.push(Event::RefreshFailed(failure.clone()));
+                    self.events
+                        .push(SessionEvent::RefreshFailed(failure.clone()));
                 }
                 self.offline = Some(failure);
-                self.stale = true;
+                self.has_unread_changes = true;
             }
             Reply::Loaded {
                 snapshot,
                 seq,
-                moved,
+                place_changed,
             } => {
-                self.loading = false;
-                self.landing |= moved;
-                self.stale = seq != self.sent || self.pending() > 0 || !may_reload;
+                self.reading = false;
+                self.has_moved |= place_changed;
+                self.has_unread_changes =
+                    seq != self.last_sent || self.unwritten_count() > 0 || !may_reload;
                 // Sinon, la surveillance relira plus tard ; le rafraîchissement reste en cours.
-                if !self.stale {
-                    if std::mem::take(&mut self.landing) {
+                if !self.has_unread_changes {
+                    if std::mem::take(&mut self.has_moved) {
                         self.moving = false;
                     }
-                    let replaced = self.replace(*snapshot);
+                    let replaced = self.replace_project(*snapshot);
                     if std::mem::take(&mut self.refreshing) && replaced.is_none() {
-                        self.events.push(Event::UpToDate);
+                        self.events.push(SessionEvent::AlreadyUpToDate);
                     }
                     return replaced;
                 }
@@ -633,96 +636,95 @@ impl Session {
         None
     }
 
-    fn replace(&mut self, loaded: Loaded) -> Option<Reloaded> {
+    fn replace_project(&mut self, loaded: LoadedProject) -> Option<Reloaded> {
         self.revision = loaded.main;
-        self.shown_main = loaded.main.number;
-        let here = self.transaction.as_ref().map(|t| t.id);
+        self.displayed_revision = loaded.main.number;
+        let here = self.transaction_id();
         let (transaction, base) = loaded.transaction.unzip();
         let there = transaction.as_ref().map(|t: &Transaction| t.id);
         self.transaction = transaction;
-        let moved = std::mem::take(&mut self.expected) || here != there;
-        if !moved && loaded.project == *self.project() {
+        let place_changed = std::mem::take(&mut self.reload_is_ours) || here != there;
+        if !place_changed && loaded.project == *self.project() {
             return None;
         }
-        let watching = self.watching.take();
-        let watched = moved && there.is_some() && there == watching;
+        let to_replay = self.entering_to_replay.take();
+        let from_base = place_changed && there.is_some() && there == to_replay;
         let workspace = std::mem::replace(&mut self.workspace, Workspace::new(loaded.project));
         self.epoch += 1;
         let _ = self.jobs.send(Job::Load {
             epoch: self.epoch,
             project: Box::new(loaded.copy),
             base: base.map(Box::new),
-            tell: match (moved, watched) {
-                (_, true) => Tell::SinceBase,
-                (true, false) => Tell::Nothing,
-                (false, false) => Tell::SincePrevious,
+            baseline: match (place_changed, from_base) {
+                (_, true) => Baseline::TransactionBase,
+                (true, false) => Baseline::None,
+                (false, false) => Baseline::PreviousVersion,
             },
         });
         // Marques d'une autre version : mieux vaut rien, le temps du calcul.
-        let marked = self.findings.as_mut().map(|f| f.forget_transaction());
+        let marked = self.findings.as_mut().map(|f| f.take_transaction_marks());
         let (marks, with_removed) = marked.unwrap_or_default();
-        self.forget_missing();
+        self.drop_missing_diagnostics();
         Some(Reloaded {
-            moved,
-            watched,
-            previous: Previous {
+            place_changed,
+            from_base,
+            replaced: ReplacedProject {
                 workspace,
                 with_removed,
                 marks,
             },
-            since: self.epoch,
+            epoch: self.epoch,
         })
     }
 
-    fn forget_missing(&mut self) {
+    fn drop_missing_diagnostics(&mut self) {
         if let Some(findings) = &mut self.findings {
-            findings.forget_missing(self.workspace.project());
+            findings.drop_missing_diagnostics(self.workspace.project());
         }
     }
 
     fn receive_transactions(&mut self, list: Vec<Transaction>) {
-        let submitted = |t: &&Transaction| t.status == TransactionStatus::Submitted;
-        let known: Vec<_> = self.transactions.iter().filter(submitted).collect();
-        let new = list.iter().filter(submitted);
+        let is_submitted = |t: &Transaction| t.status == TransactionStatus::Submitted;
+        let was_submitted = |t: &Transaction| {
+            let mut known = self.transactions.iter();
+            known.any(|known| known.id == t.id && is_submitted(known))
+        };
         // À l'ouverture du projet, celles qui attendaient déjà comptent comme nouvelles.
-        let new: Vec<_> = new.filter(|t| known.iter().all(|k| k.id != t.id)).collect();
+        let new = list.iter().filter(|t| is_submitted(t) && !was_submitted(t));
+        let new: Vec<_> = new.cloned().collect();
         if !new.is_empty() {
-            let new = new.into_iter().cloned().collect();
-            self.events.push(Event::Submitted(new));
+            self.events.push(SessionEvent::TransactionsSubmitted(new));
         }
-        let here = self.transaction.as_ref().map(|t| t.id);
-        self.announced.extend(here);
+        self.announced_ai_work.extend(self.transaction_id());
         for transaction in &list {
             let known = self.transactions.iter().find(|k| k.id == transaction.id);
             let advanced = known.is_none_or(|k| k.commits != transaction.commits);
+            // Une IA rapide a pu la soumettre entre deux lectures.
             let working = transaction.has_ai_commits
-                && matches!(
-                    transaction.status,
-                    // Une IA rapide a pu la soumettre entre deux lectures.
-                    TransactionStatus::Open | TransactionStatus::Submitted
-                )
+                && is_in_progress(transaction.status)
                 && advanced
-                && self.listed;
-            if working && self.announced.insert(transaction.id) {
-                self.events.push(Event::AiWorking(transaction.clone()));
+                && self.knows_transactions;
+            if working && self.announced_ai_work.insert(transaction.id) {
+                self.events
+                    .push(SessionEvent::AiWorking(transaction.clone()));
             }
         }
-        self.listed = true;
+        self.knows_transactions = true;
         self.transactions = list;
     }
 
     /// Attend au plus `patience` que tout soit écrit. Faux s'il reste des changements ; la session
     /// reste alors utilisable, pour laisser choisir entre réessayer et renoncer.
-    pub fn settle(&mut self, patience: Duration) -> bool {
+    pub fn wait_until_written(&mut self, patience: Duration) -> bool {
         let deadline = Instant::now() + patience;
-        while self.pending() > 0 && self.failure.is_none() {
+        while self.unwritten_count() > 0 && self.failure.is_none() {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
-                Ok(reply) => drop(self.receive(reply, false)),
+                Ok(reply) => drop(self.receive_reply(reply, false)),
                 Err(_) => break,
             }
         }
-        self.pending() == 0
+        self.unwritten_count() == 0
     }
 }
 

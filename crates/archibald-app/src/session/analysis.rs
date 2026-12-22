@@ -5,7 +5,7 @@
 //! tout le projet à chaque modification.
 
 use super::worker::Waker;
-use crate::{diff::ProjectDiff, live::Story};
+use crate::{diff::ProjectDiff, replay::ChangeBatch};
 use archibald_canvas::ChangeMark;
 use archibald_core::{
     Change, ChangeSet, Diagnostic, Entity, EntityId, Project, SystemId, diagnose,
@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Marques d'une transaction, et le projet complété de ce qu'elle a supprimé.
-pub(super) type Marked = (HashMap<EntityId, ChangeMark>, Option<Box<Project>>);
+pub(super) type TransactionMarks = (HashMap<EntityId, ChangeMark>, Option<Box<Project>>);
 
 /// Ce que l'on sait du projet à une époque de la session.
 #[derive(Default)]
@@ -35,12 +35,12 @@ pub struct Findings {
 
 impl Findings {
     /// Les éléments supprimés depuis n'ont plus rien à montrer.
-    pub(super) fn forget_missing(&mut self, project: &Project) {
+    pub(super) fn drop_missing_diagnostics(&mut self, project: &Project) {
         self.diagnostics.retain(|d| project.get(d.target).is_some());
     }
 
     /// Suit une modification en attendant le prochain calcul : le graphe montre `with_removed`.
-    pub(super) fn follow(&mut self, changes: &ChangeSet) {
+    pub(super) fn apply_changes(&mut self, changes: &ChangeSet) {
         let Some(shown) = &mut self.with_removed else {
             return;
         };
@@ -54,13 +54,13 @@ impl Findings {
     }
 
     /// Oublie ce qui ne vaut que pour la version quittée.
-    pub(super) fn forget_transaction(&mut self) -> Marked {
+    pub(super) fn take_transaction_marks(&mut self) -> TransactionMarks {
         (std::mem::take(&mut self.marks), self.with_removed.take())
     }
 
     /// Ce calcul date d'avant les dernières modifications : le graphe garde ce qu'il montre, déjà
     /// tenu à jour par `follow`. Sinon un élément créé à l'instant disparaîtrait un moment.
-    pub(super) fn keep_shown(&mut self, previous: &mut Self) {
+    pub(super) fn keep_displayed_marks(&mut self, previous: &mut Self) {
         self.marks = std::mem::take(&mut previous.marks);
         self.with_removed = previous.with_removed.take();
     }
@@ -89,12 +89,12 @@ pub struct Exported {
 
 /// D'où part le récit d'un projet qui arrive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Tell {
-    Nothing,
+pub(super) enum Baseline {
+    None,
     /// De la version précédente.
-    SincePrevious,
+    PreviousVersion,
     /// Du point de départ de la transaction.
-    SinceBase,
+    TransactionBase,
 }
 
 pub(super) enum Job {
@@ -104,7 +104,7 @@ pub(super) enum Job {
         /// Le projet dont la transaction ouverte est partie.
         base: Option<Box<Project>>,
         /// Dire ce qui distingue ce projet d'un autre.
-        tell: Tell,
+        baseline: Baseline,
     },
     Change {
         epoch: u64,
@@ -118,7 +118,7 @@ pub(super) enum Job {
 }
 
 pub(super) enum Report {
-    Changed(Box<Story>),
+    Changed(Box<ChangeBatch>),
     Findings(Box<Findings>),
     Exported(Box<Exported>),
 }
@@ -129,11 +129,11 @@ pub(super) fn spawn(wake: Waker) -> (Sender<Job>, Receiver<Report>) {
     // Sans ce fil, le projet reste modifiable : seuls les points à revoir manquent.
     let _ = thread::Builder::new()
         .name("archibald-analysis".to_owned())
-        .spawn(move || run(&job_rx, &report_tx, &wake));
+        .spawn(move || run_jobs(&job_rx, &report_tx, &wake));
     (job_tx, report_rx)
 }
 
-fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
+fn run_jobs(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
     let mut project = None;
     let mut base = None;
     while let Ok(first) = jobs.recv() {
@@ -147,16 +147,21 @@ fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
                     epoch: at,
                     project: new,
                     base: from,
-                    tell,
+                    baseline,
                 } => {
-                    let before = match tell {
-                        Tell::Nothing => None,
-                        Tell::SincePrevious => project.take(),
-                        Tell::SinceBase => from.as_deref().cloned(),
+                    let before = match baseline {
+                        Baseline::None => None,
+                        Baseline::PreviousVersion => project.take(),
+                        Baseline::TransactionBase => from.as_deref().cloned(),
                     };
                     if let Some(before) = before {
-                        let story = Story::new(at, before, &new, tell == Tell::SinceBase);
-                        let _ = reports.send(Report::Changed(Box::new(story)));
+                        let batch = ChangeBatch::new(
+                            at,
+                            before,
+                            &new,
+                            baseline == Baseline::TransactionBase,
+                        );
+                        let _ = reports.send(Report::Changed(Box::new(batch)));
                         // Les contrôles qui suivent peuvent durer : le graphe attend ce récit.
                         wake();
                     }
@@ -177,7 +182,7 @@ fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
                     let Some(project) = &project else {
                         continue;
                     };
-                    let text = export(project, spec);
+                    let text = write_export(project, spec);
                     let exported = Box::new(Exported {
                         epoch: at,
                         spec,
@@ -193,7 +198,7 @@ fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
         let Some(project) = project.as_ref().filter(|_| changed) else {
             continue;
         };
-        let findings = Box::new(examine(project, base.as_deref(), epoch));
+        let findings = Box::new(compute_findings(project, base.as_deref(), epoch));
         if reports.send(Report::Findings(findings)).is_err() {
             return;
         }
@@ -201,14 +206,14 @@ fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
     }
 }
 
-fn export(project: &Project, spec: ExportSpec) -> String {
+fn write_export(project: &Project, spec: ExportSpec) -> String {
     match spec.format {
         Format::Markdown => to_markdown(project, spec.scope, spec.lang),
         Format::Json => to_json(project, spec.scope),
     }
 }
 
-fn examine(project: &Project, base: Option<&Project>, epoch: u64) -> Findings {
+fn compute_findings(project: &Project, base: Option<&Project>, epoch: u64) -> Findings {
     let diagnostics = diagnose(project);
     let mut flagged: HashSet<_> = diagnostics.iter().map(|d| d.target).collect();
     // Un membre signalé marque aussi sa classe, seule visible de loin.
@@ -223,15 +228,15 @@ fn examine(project: &Project, base: Option<&Project>, epoch: u64) -> Findings {
         flagged,
         with_removed: base
             .zip(diff.as_ref())
-            .and_then(|(base, diff)| with_removed(base, project, diff))
+            .and_then(|(base, diff)| restore_removed(base, project, diff))
             .map(Box::new),
-        marks: diff.map_or_else(HashMap::new, marks),
+        marks: diff.map_or_else(HashMap::new, marks_from_diff),
     }
 }
 
 /// Remet dans le projet ce que la transaction en a retiré. `None` s'il n'y a rien à remettre, ou si
 /// le résultat n'est pas un projet que l'on peut parcourir sans risque.
-fn with_removed(base: &Project, project: &Project, diff: &ProjectDiff) -> Option<Project> {
+fn restore_removed(base: &Project, project: &Project, diff: &ProjectDiff) -> Option<Project> {
     let pairs: HashSet<_> = project.dependencies().map(|d| (d.from, d.to)).collect();
     let removed: Vec<_> = diff
         .removed
@@ -259,7 +264,7 @@ fn with_removed(base: &Project, project: &Project, diff: &ProjectDiff) -> Option
         .or_else(|| complete(&mut removed.iter().filter(structure)))
 }
 
-fn marks(diff: ProjectDiff) -> HashMap<EntityId, ChangeMark> {
+fn marks_from_diff(diff: ProjectDiff) -> HashMap<EntityId, ChangeMark> {
     let mark = |ids: Vec<EntityId>, mark| ids.into_iter().map(move |id| (id, mark));
     mark(diff.added, ChangeMark::Added)
         .chain(mark(diff.modified, ChangeMark::Modified))
@@ -285,13 +290,13 @@ mod tests {
             (id, changes)
         };
         let (jobs, reports) = spawn(Arc::new(|| {}));
-        let load = |project: &Project, tell| Job::Load {
+        let load = |project: &Project, baseline| Job::Load {
             epoch: 0,
             project: Box::new(project.clone()),
             base: Some(Box::new(base.clone())),
-            tell,
+            baseline,
         };
-        jobs.send(load(&base, Tell::Nothing)).unwrap();
+        jobs.send(load(&base, Baseline::None)).unwrap();
         let ((a, first), (b, second)) = (add("A"), add(""));
         for (epoch, changes) in [(1, first), (2, second)] {
             jobs.send(Job::Change { epoch, changes }).unwrap();
@@ -306,11 +311,11 @@ mod tests {
         assert_eq!(findings.marks[&a], ChangeMark::Added);
         assert!(findings.flagged.contains(&b), "it has no name");
 
-        jobs.send(load(&base, Tell::SincePrevious)).unwrap();
-        let Report::Changed(story) = reports.recv().unwrap() else {
+        jobs.send(load(&base, Baseline::PreviousVersion)).unwrap();
+        let Report::Changed(batch) = reports.recv().unwrap() else {
             panic!("the reload is announced first");
         };
-        assert_eq!(story.diff.removed.len(), 2);
+        assert_eq!(batch.diff.removed.len(), 2);
     }
 
     #[test]
@@ -321,7 +326,7 @@ mod tests {
             epoch: 0,
             project: Box::new(project.clone()),
             base: None,
-            tell: Tell::Nothing,
+            baseline: Baseline::None,
         })
         .unwrap();
         let system = System::new(Some(project.root()), "Paiement", Position::default());
@@ -367,7 +372,11 @@ mod tests {
             gone.clone().into(),
         ];
         base.apply(&ChangeSet(all.into_iter().map(Change::created).collect()));
-        assert!(examine(&base, Some(&base), 0).with_removed.is_none());
+        assert!(
+            compute_findings(&base, Some(&base), 0)
+                .with_removed
+                .is_none()
+        );
 
         // B disparaît avec son contenu.
         let mut project = base.clone();
@@ -378,12 +387,12 @@ mod tests {
             Change::deleted(b.clone()),
         ]);
         project.apply(&delete);
-        let mut findings = examine(&project, Some(&base), 1);
+        let mut findings = compute_findings(&project, Some(&base), 1);
         assert_eq!(*findings.with_removed.clone().unwrap(), base);
         assert_eq!(findings.marks[&EntityId::System(b.id)], ChangeMark::Removed);
 
         // Rétabli : plus rien ne le dit supprimé, avant même le calcul suivant.
-        findings.follow(&delete.inverse());
+        findings.apply_changes(&delete.inverse());
         assert!(findings.marks.is_empty());
 
         // Une dépendance refaite entre les mêmes systèmes ne se dédouble pas.
@@ -392,6 +401,10 @@ mod tests {
             Change::deleted(kept),
             Change::created(link(a.id, b.id)),
         ]));
-        assert!(examine(&project, Some(&base), 2).with_removed.is_none());
+        assert!(
+            compute_findings(&project, Some(&base), 2)
+                .with_removed
+                .is_none()
+        );
     }
 }

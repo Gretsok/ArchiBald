@@ -25,9 +25,9 @@ use egui::{
 use std::path::PathBuf;
 
 /// Hauteur d'une carte de projet récent.
-const CARD: f32 = 64.0;
+const RECENT_CARD_HEIGHT: f32 = 64.0;
 /// Hauteur du bas de la carte d'accueil.
-const FOOTER: f32 = 48.0;
+const FOOTER_HEIGHT: f32 = 48.0;
 
 #[derive(Default)]
 pub struct Home {
@@ -37,20 +37,20 @@ pub struct Home {
 }
 
 enum HomeDialog {
-    New(NewProject),
-    Remote(Remote),
+    NewProject(NewProjectForm),
+    Remote(RemoteForm),
     /// Le projet vient d'une version plus ancienne : le mettre à jour, ou le lire tel quel.
     Upgrade(Location),
 }
 
 #[derive(Default)]
-struct NewProject {
+struct NewProjectForm {
     name: String,
     /// Chemin choisi à la main ; sinon il suit le nom.
     path: Option<PathBuf>,
 }
 
-impl NewProject {
+impl NewProjectForm {
     fn path(&self) -> PathBuf {
         match &self.path {
             Some(path) => with_project_extension(path.clone()),
@@ -59,7 +59,7 @@ impl NewProject {
     }
 }
 
-struct Remote {
+struct RemoteForm {
     host: String,
     port: String,
     database: String,
@@ -69,11 +69,11 @@ struct Remote {
     tls: bool,
     /// Nom du projet à créer ; `None` pour ouvrir celui qui s'y trouve.
     create: Option<String>,
-    /// Base déjà connue : il ne manque que le mot de passe.
-    known: bool,
+    /// Base d'un projet récent : tout est connu, sauf le mot de passe, qui n'est jamais enregistré.
+    only_password_missing: bool,
 }
 
-impl Default for Remote {
+impl Default for RemoteForm {
     fn default() -> Self {
         Self {
             host: String::new(),
@@ -83,13 +83,13 @@ impl Default for Remote {
             password: String::new(),
             tls: true,
             create: None,
-            known: false,
+            only_password_missing: false,
         }
     }
 }
 
-impl Remote {
-    fn from_known(config: PostgresConfig) -> Self {
+impl RemoteForm {
+    fn without_password(config: PostgresConfig) -> Self {
         Self {
             host: config.host,
             port: config.port.to_string(),
@@ -98,12 +98,12 @@ impl Remote {
             password: String::new(),
             tls: config.tls,
             create: None,
-            known: true,
+            only_password_missing: true,
         }
     }
 
     /// Paramètres complets, ou la clé du message qui dit ce qui manque.
-    fn config(&self) -> Result<PostgresConfig, &'static str> {
+    fn to_config(&self) -> Result<PostgresConfig, &'static str> {
         let required = |text: &str| {
             let text = text.trim();
             (!text.is_empty()).then(|| text.to_owned())
@@ -136,17 +136,17 @@ pub struct HomeEnv<'a> {
 impl Home {
     pub fn ask_new_project(&mut self) {
         self.failure = None;
-        self.dialog = Some(HomeDialog::New(NewProject::default()));
+        self.dialog = Some(HomeDialog::NewProject(NewProjectForm::default()));
     }
 
     pub fn ask_remote(&mut self, known: Option<PostgresConfig>) {
         self.failure = None;
-        let remote = known.map_or_else(Remote::default, Remote::from_known);
+        let remote = known.map_or_else(RemoteForm::default, RemoteForm::without_password);
         self.dialog = Some(HomeDialog::Remote(remote));
     }
 
     pub fn set_new_project_path(&mut self, path: PathBuf) {
-        if let Some(HomeDialog::New(new)) = &mut self.dialog {
+        if let Some(HomeDialog::NewProject(new)) = &mut self.dialog {
             new.path = Some(path);
         }
     }
@@ -166,7 +166,7 @@ impl Home {
     }
 
     /// Projet ouvert : plus rien ne doit rester, surtout pas un mot de passe.
-    pub fn reset(&mut self) {
+    pub fn clear(&mut self) {
         *self = Self::default();
     }
 
@@ -177,7 +177,7 @@ impl Home {
     pub fn show(&mut self, ui: &mut Ui, env: &HomeEnv<'_>, out: &mut Vec<Action>) {
         let palette = Palette::of(ui.ctx());
         let full = ui.max_rect();
-        drafting_table(ui, full, palette);
+        paint_drafting_table(ui, full, palette);
 
         let margin = if full.width() < 760.0 { 12.0 } else { 40.0 };
         let narrow = full.width() - 2.0 * margin < 620.0;
@@ -189,7 +189,7 @@ impl Home {
         let content_height: f32 = ui.data(|d| d.get_temp(measured)).unwrap_or(440.0);
         let size = vec2(
             (full.width() - 2.0 * margin).min(840.0),
-            (content_height + 8.0 + 2.0 * top + FOOTER)
+            (content_height + 8.0 + 2.0 * top + FOOTER_HEIGHT)
                 .max(380.0)
                 .min(full.height() - 2.0 * margin),
         );
@@ -201,7 +201,7 @@ impl Home {
         ui.painter()
             .rect(card, radius, palette.sheet, border, StrokeKind::Inside);
 
-        let (body, footer) = card.split_top_bottom_at_y(card.bottom() - FOOTER);
+        let (body, footer) = card.split_top_bottom_at_y(card.bottom() - FOOTER_HEIGHT);
         let content = body.shrink2(vec2(padding - 4.0, top));
         let builder = UiBuilder::new().id_salt("home").max_rect(content);
         ui.scope_builder(builder, |ui| {
@@ -212,7 +212,7 @@ impl Home {
                 // Une marge pour les ombres et les anneaux de focus, que le défilement rognerait.
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(4, 4))
-                    .show(ui, |ui| self.content(ui, env, palette, out));
+                    .show(ui, |ui| self.project_choices(ui, env, palette, out));
             });
             let height = shown.content_size.y;
             if (height - content_height).abs() > 0.5 {
@@ -224,7 +224,13 @@ impl Home {
         self.dialogs(ui.ctx(), env, out);
     }
 
-    fn content(&self, ui: &mut Ui, env: &HomeEnv<'_>, palette: &Palette, out: &mut Vec<Action>) {
+    fn project_choices(
+        &self,
+        ui: &mut Ui,
+        env: &HomeEnv<'_>,
+        palette: &Palette,
+        out: &mut Vec<Action>,
+    ) {
         let tr = |key| env.lang.tr(key);
         ui.horizontal(|ui| {
             widgets::brand(ui, 48.0, false);
@@ -337,37 +343,27 @@ impl Home {
     }
 
     fn dialogs(&mut self, ctx: &Context, env: &HomeEnv<'_>, out: &mut Vec<Action>) {
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
         let lang = env.lang;
         let busy = env.opening.is_some();
-        let failure = self.failure.as_ref().map(|(failure, _)| failure);
-        let close = lang.tr("app.close");
-        let closed = match &mut self.dialog {
-            None => return,
-            Some(HomeDialog::New(new)) => {
-                let title = lang.tr("new.title");
-                dialog::show(ctx, "new", title, close, 500.0, |ui, opened| {
-                    ui.add_enabled_ui(!busy, |ui| new.show(ui, lang, opened, out));
-                    failure.inspect(|f| show_failure(ui, lang, f, None));
-                })
-                .1
-            }
-            Some(HomeDialog::Remote(remote)) => {
-                let title = lang.tr("remote.title");
-                dialog::show(ctx, "remote", title, close, 500.0, |ui, opened| {
-                    ui.add_enabled_ui(!busy, |ui| remote.show(ui, lang, opened, busy, out));
-                    failure.inspect(|f| show_failure(ui, lang, f, None));
-                })
-                .1
-            }
-            Some(HomeDialog::Upgrade(location)) => {
-                let title = lang.tr("upgrade.title");
-                dialog::show(ctx, "upgrade", title, close, 520.0, |ui, opened| {
-                    ui.add_enabled_ui(!busy, |ui| upgrade(ui, lang, location, opened, out));
-                    failure.inspect(|f| show_failure(ui, lang, f, None));
-                })
-                .1
-            }
+        let (id, title, width) = match dialog {
+            HomeDialog::NewProject(_) => ("new", "new.title", 500.0),
+            HomeDialog::Remote(_) => ("remote", "remote.title", 500.0),
+            HomeDialog::Upgrade(_) => ("upgrade", "upgrade.title", 520.0),
         };
+        let (title, close) = (lang.tr(title), lang.tr("app.close"));
+        let ((), closed) = dialog::show(ctx, id, title, close, width, |ui, opened| {
+            ui.add_enabled_ui(!busy, |ui| match dialog {
+                HomeDialog::NewProject(form) => form.show(ui, lang, opened, out),
+                HomeDialog::Remote(form) => form.show(ui, lang, opened, busy, out),
+                HomeDialog::Upgrade(location) => upgrade_choices(ui, lang, location, opened, out),
+            });
+            if let Some((failure, _)) = &self.failure {
+                show_failure(ui, lang, failure, None);
+            }
+        });
         if closed {
             self.dialog = None;
             self.failure = None;
@@ -375,7 +371,7 @@ impl Home {
     }
 }
 
-impl NewProject {
+impl NewProjectForm {
     fn show(
         &mut self,
         ui: &mut Ui,
@@ -383,7 +379,7 @@ impl NewProject {
         JustOpened(just_opened): JustOpened,
         out: &mut Vec<Action>,
     ) {
-        let (name, enter) = input(ui, lang.tr("new.name"), &mut self.name, "", false);
+        let (name, enter) = labeled_input(ui, lang.tr("new.name"), &mut self.name, "", false);
         if just_opened {
             name.request_focus();
         }
@@ -426,7 +422,7 @@ impl NewProject {
     }
 }
 
-impl Remote {
+impl RemoteForm {
     fn show(
         &mut self,
         ui: &mut Ui,
@@ -437,7 +433,7 @@ impl Remote {
     ) {
         let tr = |key| lang.tr(key);
         let mut submit = false;
-        if self.known {
+        if self.only_password_missing {
             ui.label(tr("remote.known"));
         } else {
             let mut creating = self.create.is_some();
@@ -449,7 +445,7 @@ impl Remote {
         }
         ui.add_space(12.0);
         if let Some(name) = &mut self.create {
-            submit |= input(ui, tr("new.name"), name, "", false).1;
+            submit |= labeled_input(ui, tr("new.name"), name, "", false).1;
             ui.add_space(4.0);
         }
         let (host, enter) = ui
@@ -458,7 +454,7 @@ impl Remote {
                 let host = ui
                     .vertical(|ui| {
                         ui.set_width(width - 98.0);
-                        input(
+                        labeled_input(
                             ui,
                             tr("remote.host"),
                             &mut self.host,
@@ -470,7 +466,7 @@ impl Remote {
                 let port = ui
                     .vertical(|ui| {
                         ui.set_width(90.0);
-                        input(ui, tr("remote.port"), &mut self.port, "5432", false)
+                        labeled_input(ui, tr("remote.port"), &mut self.port, "5432", false)
                     })
                     .inner;
                 (host.0, host.1 || port.1)
@@ -479,14 +475,20 @@ impl Remote {
         submit |= enter;
         ui.add_space(4.0);
         let database = &mut self.database;
-        submit |= input(ui, tr("remote.database"), database, "", false).1;
+        submit |= labeled_input(ui, tr("remote.database"), database, "", false).1;
         ui.add_space(4.0);
-        submit |= input(ui, tr("remote.user"), &mut self.user, "", false).1;
+        submit |= labeled_input(ui, tr("remote.user"), &mut self.user, "", false).1;
         ui.add_space(4.0);
-        let (password, enter) = input(ui, tr("remote.password"), &mut self.password, "", true);
+        let (password, enter) =
+            labeled_input(ui, tr("remote.password"), &mut self.password, "", true);
         submit |= enter;
         if just_opened {
-            if self.known { &password } else { &host }.request_focus();
+            if self.only_password_missing {
+                &password
+            } else {
+                &host
+            }
+            .request_focus();
         }
         widgets::hint(ui, tr("remote.password_help"));
         ui.add_space(4.0);
@@ -494,7 +496,7 @@ impl Remote {
         if !self.tls {
             widgets::alert(ui, tr("remote.no_tls"));
         }
-        let config = self.config();
+        let config = self.to_config();
         dialog::buttons(ui, |ui| {
             let text = match (busy, &self.create) {
                 (true, _) => "remote.connecting",
@@ -525,7 +527,7 @@ impl Remote {
 }
 
 /// Champ d'une fenêtre, étiquette au-dessus. Renvoie aussi vrai si Entrée l'a validé.
-fn input(
+fn labeled_input(
     ui: &mut Ui,
     label: &str,
     text: &mut String,
@@ -544,14 +546,14 @@ fn input(
 
 /// Fenêtre « Mettre ce projet à jour ? ». Jamais sans accord : après, les versions plus anciennes
 /// ne peuvent plus l'ouvrir.
-fn upgrade(
+fn upgrade_choices(
     ui: &mut Ui,
     lang: Lang,
     location: &Location,
     JustOpened(just_opened): JustOpened,
     out: &mut Vec<Action>,
 ) {
-    let name = upgrade_name(location);
+    let name = familiar_name(location);
     ui.add(Label::new(lang.tr_with("upgrade.text", &[("name", &name)])).wrap());
     if let Location::Postgres(_) = location {
         ui.add_space(6.0);
@@ -560,22 +562,19 @@ fn upgrade(
     ui.add_space(6.0);
     widgets::hint(ui, lang.tr("upgrade.copy_help"));
     dialog::buttons(ui, |ui| {
-        let copy = widgets::button(ui, Look::Accent, None, lang.tr("upgrade.with_copy"));
+        let mut upgrade_button = |look, text, copy| {
+            let button = widgets::button(ui, look, None, lang.tr(text));
+            if button.clicked() {
+                let location = location.clone();
+                out.push(Action::Upgrade { location, copy });
+            }
+            button
+        };
+        let with_copy = upgrade_button(Look::Accent, "upgrade.with_copy", true);
         if just_opened {
-            copy.request_focus();
+            with_copy.request_focus();
         }
-        if copy.clicked() {
-            out.push(Action::Upgrade {
-                location: location.clone(),
-                copy: true,
-            });
-        }
-        if widgets::button(ui, Look::Outline, None, lang.tr("upgrade.without_copy")).clicked() {
-            out.push(Action::Upgrade {
-                location: location.clone(),
-                copy: false,
-            });
-        }
+        upgrade_button(Look::Outline, "upgrade.without_copy", false);
     });
     // À part : les deux boutons de mise à jour prennent déjà la largeur de la fenêtre.
     ui.add_space(6.0);
@@ -589,7 +588,7 @@ fn upgrade(
 }
 
 /// Le nom sous lequel l'utilisateur connaît le projet : son fichier, ou sa base.
-fn upgrade_name(location: &Location) -> String {
+fn familiar_name(location: &Location) -> String {
     match location {
         Location::Sqlite(path) => path.file_stem().map_or_else(
             || path.display().to_string(),
@@ -602,7 +601,7 @@ fn upgrade_name(location: &Location) -> String {
 /// Où proposer de garder la copie d'avant une mise à jour : à côté du fichier, ou dans les
 /// documents pour une base distante. Le nom dit de quand elle date.
 pub fn backup_path(location: &Location, lang: Lang) -> PathBuf {
-    let name = upgrade_name(location);
+    let name = familiar_name(location);
     let stem = file_stem(&lang.tr_with("upgrade.copy_name", &[("name", &name)]));
     let dir = match location {
         Location::Sqlite(path) => path.parent().map(PathBuf::from).unwrap_or_default(),
@@ -611,7 +610,7 @@ pub fn backup_path(location: &Location, lang: Lang) -> PathBuf {
     with_project_extension(dir.join(stem))
 }
 
-pub fn show_failure(ui: &mut Ui, lang: Lang, failure: &Failure, location: Option<&str>) {
+fn show_failure(ui: &mut Ui, lang: Lang, failure: &Failure, location: Option<&str>) {
     ui.add_space(8.0);
     widgets::alert(ui, lang.tr(failure.message_key()));
     let mut details: Vec<&str> = location.into_iter().collect();
@@ -622,7 +621,7 @@ pub fn show_failure(ui: &mut Ui, lang: Lang, failure: &Failure, location: Option
 }
 
 /// Fond quadrillé, comme la table de travail de l'éditeur.
-fn drafting_table(ui: &Ui, rect: Rect, palette: &Palette) {
+fn paint_drafting_table(ui: &Ui, rect: Rect, palette: &Palette) {
     let painter = ui.painter();
     painter.rect_filled(rect, 0.0, palette.table);
     let stroke = Stroke::new(1.0, palette.grid);
@@ -667,11 +666,14 @@ fn recent_card(
     recent: &Recent,
     out: &mut Vec<Action>,
 ) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), RECENT_CARD_HEIGHT),
+        Sense::hover(),
+    );
     let (main, more) = rect.split_left_right_at_x(rect.right() - widgets::CONTROL - 14.0);
     let response = ui.interact(main, ui.scope_id().with("open"), Sense::click());
     let name = archibald_export::display_name(env.lang, &recent.name);
-    let place = recent.location.display();
+    let place = recent.location.readable_address();
     let when = time_text::ago(env.lang, env.now_ms, recent.opened_at_ms);
     let enabled = ui.is_enabled();
     response.widget_info(|| {
@@ -731,13 +733,13 @@ fn recent_card(
                 small.clone(),
                 palette.ink_soft,
             );
-            let put = |at: Pos2, text: &str, font, width: f32, color| {
+            let paint_text = |at: Pos2, text: &str, font, width: f32, color| {
                 let text = WidgetText::from(text);
                 let galley = text.into_galley(ui, Some(TextWrapMode::Truncate), width, font);
                 ui.painter().galley(at, galley, color);
             };
             let title = FontId::new(15.0, theme::display());
-            put(
+            paint_text(
                 pos2(left, top),
                 &name,
                 title,
@@ -745,8 +747,8 @@ fn recent_card(
                 palette.ink,
             );
             let width = main.right() - left - 8.0;
-            let shown = elide_start(ui, &place, &small, width);
-            put(
+            let shown = elide_path_start(ui, &place, &small, width);
+            paint_text(
                 pos2(left, top + 22.0),
                 &shown,
                 small,
@@ -759,7 +761,7 @@ fn recent_card(
         widgets::focus_ring(ui, rect, theme::RADIUS_CARD);
     }
     if response.on_hover_text(&place).clicked() {
-        out.push(open_recent(&recent.location));
+        out.push(action_to_open(&recent.location));
     }
 
     let slot = Rect::from_center_size(
@@ -781,16 +783,18 @@ fn recent_card(
     });
 }
 
-fn open_recent(location: &SavedLocation) -> Action {
-    match (location, location.postgres_without_password()) {
-        (_, Some(config)) => Action::AskRemote(Some(Location::Postgres(config))),
-        (SavedLocation::Sqlite { path }, None) => Action::Open(Location::Sqlite(path.clone())),
-        (SavedLocation::Postgres { .. }, None) => Action::AskRemote(None),
+fn action_to_open(location: &SavedLocation) -> Action {
+    match location {
+        SavedLocation::Sqlite { path } => Action::Open(Location::Sqlite(path.clone())),
+        SavedLocation::Postgres { .. } => {
+            let config = location.postgres_without_password();
+            Action::AskRemote(config.map(Location::Postgres))
+        }
     }
 }
 
 /// Coupe le début d'un chemin trop long : la fin, avec le nom du fichier, est la partie utile.
-fn elide_start(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
+fn elide_path_start(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
     let measure = |text: &str| {
         let color = egui::Color32::PLACEHOLDER;
         let galley = ui
@@ -815,7 +819,7 @@ mod tests {
 
     #[test]
     fn a_new_project_path_follows_the_name_until_chosen() {
-        let mut new = NewProject {
+        let mut new = NewProjectForm {
             name: "Ma boutique".into(),
             path: None,
         };
@@ -827,20 +831,20 @@ mod tests {
 
     #[test]
     fn remote_settings_say_what_is_missing() {
-        let mut remote = Remote::default();
+        let mut remote = RemoteForm::default();
         assert!(remote.tls, "encrypted by default");
-        assert_eq!(remote.config().err(), Some("remote.missing_host"));
+        assert_eq!(remote.to_config().err(), Some("remote.missing_host"));
         remote.host = " db ".into();
         remote.database = "specs".into();
-        assert_eq!(remote.config().err(), Some("remote.missing_user"));
+        assert_eq!(remote.to_config().err(), Some("remote.missing_user"));
         remote.user = "alice".into();
         remote.port = "99999".into();
-        assert_eq!(remote.config().err(), Some("remote.bad_port"));
+        assert_eq!(remote.to_config().err(), Some("remote.bad_port"));
         remote.port = "5433".into();
-        let config = remote.config().ok().unwrap();
+        let config = remote.to_config().ok().unwrap();
         assert_eq!((config.host.as_str(), config.port), ("db", 5433));
         remote.create = Some("  ".into());
-        assert_eq!(remote.config().err(), Some("remote.missing_name"));
+        assert_eq!(remote.to_config().err(), Some("remote.missing_name"));
     }
 
     #[test]
@@ -853,7 +857,7 @@ mod tests {
             tls: true,
         };
         assert!(matches!(
-            open_recent(&location),
+            action_to_open(&location),
             Action::AskRemote(Some(Location::Postgres(c))) if c.password.is_empty()
         ));
     }

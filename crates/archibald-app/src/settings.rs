@@ -27,7 +27,7 @@ pub enum ThemeChoice {
 impl ThemeChoice {
     pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
-    pub fn preference(self) -> egui::ThemePreference {
+    pub fn egui_preference(self) -> egui::ThemePreference {
         match self {
             Self::System => egui::ThemePreference::System,
             Self::Light => egui::ThemePreference::Light,
@@ -81,7 +81,7 @@ pub enum Wheel {
 impl Wheel {
     pub const ALL: [Self; 3] = [Self::Auto, Self::Zoom, Self::Pan];
 
-    pub fn mode(self) -> archibald_canvas::WheelMode {
+    pub fn canvas_mode(self) -> archibald_canvas::WheelMode {
         match self {
             Self::Auto => archibald_canvas::WheelMode::Auto,
             Self::Zoom => archibald_canvas::WheelMode::Zoom,
@@ -111,7 +111,7 @@ pub enum Effects {
 impl Effects {
     pub const ALL: [Self; 3] = [Self::None, Self::Light, Self::Generous];
 
-    pub fn level(self) -> archibald_canvas::Effects {
+    pub fn canvas_level(self) -> archibald_canvas::Effects {
         match self {
             Self::None => archibald_canvas::Effects::None,
             Self::Light => archibald_canvas::Effects::Light,
@@ -228,7 +228,7 @@ impl From<&Location> for SavedLocation {
 
 impl SavedLocation {
     /// Emplacement lisible, sans secret.
-    pub fn display(&self) -> String {
+    pub fn readable_address(&self) -> String {
         match self {
             Self::Sqlite { path } => path.display().to_string(),
             Self::Postgres {
@@ -324,7 +324,7 @@ impl Settings {
             .ok()
             .and_then(|text| toml::from_str::<Self>(&text).ok())
             .unwrap_or_default()
-            .sanitized()
+            .with_valid_ranges()
     }
 
     /// Écriture atomique : un arrêt brutal laisse l'ancien fichier intact.
@@ -347,7 +347,8 @@ impl Settings {
         written
     }
 
-    fn sanitized(mut self) -> Self {
+    /// Le fichier se modifie à la main : une valeur folle ne doit pas rendre l'interface inutilisable.
+    fn with_valid_ranges(mut self) -> Self {
         self.ui_scale = self.ui_scale.clamp(UI_SCALES[0], 200);
         self.volume = self.volume.clamp(1, 100);
         self.window = self.window.filter(|w| {
@@ -362,7 +363,7 @@ impl Settings {
     }
 
     /// Place le projet en tête des récents, sans doublon.
-    pub fn remember(&mut self, name: &str, location: SavedLocation, now_ms: i64) {
+    pub fn add_recent(&mut self, name: &str, location: SavedLocation, now_ms: i64) {
         self.recents.retain(|r| r.location != location);
         let recent = Recent {
             name: name.to_owned(),
@@ -373,7 +374,7 @@ impl Settings {
         self.recents.truncate(MAX_RECENTS);
     }
 
-    pub fn tuning(&self) -> Tuning {
+    pub fn sound_tuning(&self) -> Tuning {
         Tuning {
             volume: if self.sound { self.volume } else { 0 },
             timbre: self.timbre,
@@ -396,7 +397,7 @@ pub fn system_lang() -> Lang {
 }
 
 /// Fichier de réglages de l'utilisateur ; `None` si le système n'indique aucun dossier personnel.
-pub fn default_path() -> Option<PathBuf> {
+pub fn user_settings_path() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "ArchiBald")
         .map(|d| d.config_dir().join("settings.toml"))
 }
@@ -436,9 +437,9 @@ mod tests {
             window: Some([1200.0, 800.0]),
             ..Settings::default()
         };
-        settings.remember("Boutique", (&remote()).into(), 42);
+        settings.add_recent("Boutique", (&remote()).into(), 42);
         let local = Location::Sqlite("C:\\a b\\x.archibald".into());
-        settings.remember("Local", (&local).into(), 43);
+        settings.add_recent("Local", (&local).into(), 43);
         settings.save(&path).unwrap();
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -471,11 +472,11 @@ mod tests {
         let mut settings = Settings::default();
         for i in 0..20 {
             let location = Location::Sqlite(format!("{i}.archibald").into());
-            settings.remember("p", (&location).into(), i);
+            settings.add_recent("p", (&location).into(), i);
         }
         assert_eq!(settings.recents.len(), MAX_RECENTS);
         let third = settings.recents[2].location.clone();
-        settings.remember("renommé", third, 99);
+        settings.add_recent("renommé", third, 99);
         assert_eq!(settings.recents.len(), MAX_RECENTS);
         assert_eq!(settings.recents[0].name, "renommé");
     }

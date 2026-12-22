@@ -9,8 +9,8 @@ use archibald_app::{
     app::{ArchiBald, Services},
     files::Files,
     session::{
-        backend::{Backend, Connector, Failure, FailureKind, Opened, Reviewed, Stores},
-        worker::Timing,
+        backend::{Backend, Connector, Failure, FailureKind, Opened, Reviewed, StoreConnector},
+        worker::StoreTiming,
     },
     settings::{Motion, Settings, ThemeChoice},
 };
@@ -132,16 +132,22 @@ impl Breakable {
 
 impl Connector for Breakable {
     fn open(&self, location: &Location) -> Result<Opened, Failure> {
-        Stores.open(location).map(|o| self.wrap(o))
+        StoreConnector.open(location).map(|o| self.wrap(o))
     }
     fn create(&self, location: &Location, project: &Project) -> Result<Opened, Failure> {
-        Stores.create(location, project).map(|o| self.wrap(o))
+        StoreConnector
+            .create(location, project)
+            .map(|o| self.wrap(o))
     }
     fn open_read_only(&self, location: &Location) -> Result<Opened, Failure> {
-        Stores.open_read_only(location).map(|o| self.wrap(o))
+        StoreConnector
+            .open_read_only(location)
+            .map(|o| self.wrap(o))
     }
     fn upgrade(&self, location: &Location, backup: Option<&Path>) -> Result<Opened, Failure> {
-        Stores.upgrade(location, backup).map(|o| self.wrap(o))
+        StoreConnector
+            .upgrade(location, backup)
+            .map(|o| self.wrap(o))
     }
 }
 
@@ -253,23 +259,23 @@ pub struct App {
 
 impl App {
     pub fn home(options: Options) -> Self {
-        Self::start(options, None, false)
+        Self::launch(options, None, false)
     }
 
     /// Ouvre la boutique de démonstration.
     pub fn shop(options: Options) -> Self {
-        Self::start(options, Some(demo::shop()), false)
+        Self::launch(options, Some(demo::shop()), false)
     }
 
     /// Ouvre le projet donné.
     pub fn open(options: Options, project: Project) -> Self {
-        Self::start(options, Some(project), false)
+        Self::launch(options, Some(project), false)
     }
 
     /// Ouvre la boutique, enregistrée par une version plus ancienne (format 3) : l'application
     /// demande quoi faire avant de l'ouvrir.
     pub fn old_shop(options: Options) -> Self {
-        Self::start(options, Some(demo::shop()), true)
+        Self::launch(options, Some(demo::shop()), true)
     }
 
     /// Ce que ferait une autre version d'ArchiBald : changer le format du projet ouvert.
@@ -282,7 +288,7 @@ impl App {
         Store::inspect(&location).unwrap().format
     }
 
-    fn start(options: Options, project: Option<Project>, old: bool) -> Self {
+    fn launch(options: Options, project: Option<Project>, old: bool) -> Self {
         // L'horloge part avant que la base ne date quoi que ce soit.
         now_ms();
         let dir = tempfile::tempdir().unwrap();
@@ -311,9 +317,9 @@ impl App {
                 shared: options.shared,
             }),
             files: Box::new(files.clone()),
-            timing: Timing {
+            timing: StoreTiming {
                 poll: Duration::from_millis(40),
-                ..Timing::default()
+                ..StoreTiming::default()
             },
             settings_path: Some(settings_path),
             now_ms,
@@ -371,7 +377,7 @@ impl App {
             let editor = self.harness.state().editor();
             let waiting = editor.is_some_and(|e| {
                 e.session.status() == archibald_app::session::SyncStatus::Saving
-                    || !e.session.is_examined()
+                    || !e.session.has_current_findings()
             });
             if !waiting {
                 break;

@@ -13,7 +13,7 @@ pub struct ProjectDiff {
 
 /// Ce qu'il faut montrer : un graphe et les nœuds à y sélectionner.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Touched {
+pub struct TouchedNodes {
     pub graph: SystemId,
     pub nodes: BTreeSet<NodeId>,
 }
@@ -33,23 +33,18 @@ impl ProjectDiff {
                 Some(_) => {}
             }
         }
-        diff.removed = old
-            .keys()
-            .filter(|id| !new.contains_key(id))
-            .copied()
-            .collect();
+        let removed = old.into_keys().filter(|id| !new.contains_key(id));
+        diff.removed = removed.collect();
         diff
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.modified.is_empty() && self.removed.is_empty()
-    }
-
-    /// Ajoute ce qui a changé ensuite : le tout dit ce qui sépare le premier projet du dernier.
-    pub fn then(&mut self, next: &Self) {
-        let set = |ids: &[EntityId]| ids.iter().copied().collect::<BTreeSet<_>>();
-        let (mut added, mut modified) = (set(&self.added), set(&self.modified));
-        let mut removed = set(&self.removed);
+    /// Ajoute ce qui a changé ensuite : le tout dit ce qui sépare le premier projet du dernier, sans
+    /// avoir à garder les projets eux-mêmes.
+    pub fn extend_with(&mut self, next: &Self) {
+        let take_set = |ids: &mut Vec<EntityId>| BTreeSet::from_iter(std::mem::take(ids));
+        let mut added = take_set(&mut self.added);
+        let mut modified = take_set(&mut self.modified);
+        let mut removed = take_set(&mut self.removed);
         for id in &next.added {
             // Supprimé puis rétabli : au pire modifié.
             if removed.remove(id) {
@@ -65,8 +60,9 @@ impl ProjectDiff {
                 removed.insert(*id);
             }
         }
-        let list = |ids: BTreeSet<EntityId>| ids.into_iter().collect();
-        (self.added, self.modified, self.removed) = (list(added), list(modified), list(removed));
+        self.added.extend(added);
+        self.modified.extend(modified);
+        self.removed.extend(removed);
     }
 
     /// « 2 ajoutés, 1 modifié ».
@@ -89,26 +85,26 @@ impl ProjectDiff {
 
     /// Nœuds ajoutés ou modifiés à sélectionner : ceux du graphe ouvert s'il y en a, sinon ceux du
     /// graphe qui en compte le plus.
-    pub fn touched(&self, project: &Project, open: SystemId) -> Option<Touched> {
+    pub fn touched_nodes(&self, project: &Project, open: SystemId) -> Option<TouchedNodes> {
         let mut by_graph: BTreeMap<SystemId, BTreeSet<NodeId>> = BTreeMap::new();
         for id in self.added.iter().chain(&self.modified) {
-            if let Some((graph, node)) = node_of(project, *id) {
+            if let Some((graph, node)) = node_containing(project, *id) {
                 by_graph.entry(graph).or_default().insert(node);
             }
         }
         if let Some(nodes) = by_graph.remove(&open) {
-            return Some(Touched { graph: open, nodes });
+            return Some(TouchedNodes { graph: open, nodes });
         }
         by_graph
             .into_iter()
             .max_by_key(|(_, nodes)| nodes.len())
-            .map(|(graph, nodes)| Touched { graph, nodes })
+            .map(|(graph, nodes)| TouchedNodes { graph, nodes })
     }
 }
 
 /// Nœud qui porte cette entité et graphe où il se trouve. `None` pour la racine, qui n'est nulle
 /// part un nœud.
-pub fn node_of(project: &Project, id: EntityId) -> Option<(SystemId, NodeId)> {
+pub fn node_containing(project: &Project, id: EntityId) -> Option<(SystemId, NodeId)> {
     let system = match id {
         EntityId::System(system) | EntityId::MetadataValue(system, _) => system,
         EntityId::MetadataField(field) => project.metadata_field(field)?.owner,
@@ -129,7 +125,7 @@ pub fn node_of(project: &Project, id: EntityId) -> Option<(SystemId, NodeId)> {
 
 /// Le système resté ouvert après une modification : le premier qui existe encore dans `path`, qui va
 /// du système ouvert jusqu'à la racine.
-pub fn surviving_graph(path: &[SystemId], after: &Project) -> SystemId {
+pub fn nearest_surviving_graph(path: &[SystemId], after: &Project) -> SystemId {
     let survivor = path.iter().find(|id| after.system(**id).is_some());
     survivor.copied().unwrap_or_else(|| after.root())
 }
@@ -173,7 +169,7 @@ mod tests {
             modified: vec![root],
             removed: vec![back],
         };
-        all.then(&ProjectDiff {
+        all.extend_with(&ProjectDiff {
             added: vec![back],
             modified: vec![kept, root],
             removed: vec![brief],
@@ -203,7 +199,7 @@ mod tests {
         assert_eq!(diff.modified, [EntityId::System(kept)]);
         assert_eq!(diff.removed, [EntityId::System(lost)]);
         assert_eq!(diff.summary(Lang::Fr), "1 ajouté, 1 modifié, 1 supprimé");
-        assert!(ProjectDiff::between(&after, &after).is_empty());
+        assert_eq!(ProjectDiff::between(&after, &after), ProjectDiff::default());
     }
 
     #[test]
@@ -229,9 +225,9 @@ mod tests {
             },
         );
         let diff = ProjectDiff::between(&before, &after);
-        let in_root = diff.touched(&after, root).unwrap();
+        let in_root = diff.touched_nodes(&after, root).unwrap();
         assert_eq!(in_root.nodes, BTreeSet::from([NodeId::System(a)]));
-        let inside = diff.touched(&after, a).unwrap();
+        let inside = diff.touched_nodes(&after, a).unwrap();
         assert_eq!(inside.graph, a);
         assert_eq!(inside.nodes.len(), 2, "the attribute points to its class");
     }
@@ -246,7 +242,7 @@ mod tests {
         after.apply(&ChangeSet(vec![Change::updated(old, root)]));
         let diff = ProjectDiff::between(&before, &after);
         assert_eq!(diff.modified.len(), 1);
-        assert_eq!(diff.touched(&after, after.root()), None);
+        assert_eq!(diff.touched_nodes(&after, after.root()), None);
     }
 
     #[test]
@@ -258,9 +254,9 @@ mod tests {
         let b = system(&mut before, a, "B");
         let c = system(&mut before, b, "C");
         let path = path_to_root(&before, c);
-        assert_eq!(surviving_graph(&path, &after), a);
-        assert_eq!(surviving_graph(&path, &before), c);
+        assert_eq!(nearest_surviving_graph(&path, &after), a);
+        assert_eq!(nearest_surviving_graph(&path, &before), c);
         let other = Project::new("Autre");
-        assert_eq!(surviving_graph(&path, &other), other.root());
+        assert_eq!(nearest_surviving_graph(&path, &other), other.root());
     }
 }

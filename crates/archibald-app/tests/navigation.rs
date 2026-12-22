@@ -246,7 +246,7 @@ fn with_reference(options: Options) -> (App, SystemId, SystemId) {
 fn act(app: &mut App, action: Action) {
     let lang = app.harness.state().settings().lang();
     let editor = app.harness.state_mut().editor_mut().unwrap();
-    assert!(editor.handle(action, lang).is_none());
+    assert!(editor.perform(action, lang).is_none());
     app.settle();
 }
 

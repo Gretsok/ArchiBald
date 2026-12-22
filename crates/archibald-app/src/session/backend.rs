@@ -1,12 +1,11 @@
 //! Frontière avec le magasin, pour pouvoir tester la session avec une base simulée.
 
 use archibald_core::{ChangeSet, Project};
-use std::path::Path;
-
 use archibald_store::{
     Commit, Location, LoggedCommit, Pin, ProjectInfo, Pulse, Revision, Signature, Snapshot, Store,
     StoreError, Transaction, TransactionId, TransactionSnapshot,
 };
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureKind {
@@ -50,7 +49,7 @@ impl Failure {
         }
     }
 
-    /// Ce qui s'est passé et quoi faire.
+    /// Clé du texte qui dit ce qui s'est passé et quoi faire.
     pub fn message_key(&self) -> &'static str {
         match self.kind {
             FailureKind::Busy => "failure.busy",
@@ -66,6 +65,16 @@ impl Failure {
             FailureKind::TransactionClosed => "failure.transaction_closed",
             FailureKind::Connection => "failure.connection",
             FailureKind::Other => "failure.other",
+        }
+    }
+}
+
+/// Sans message technique : il n'y a rien à ajouter au texte traduit.
+impl From<FailureKind> for Failure {
+    fn from(kind: FailureKind) -> Self {
+        Self {
+            kind,
+            detail: String::new(),
         }
     }
 }
@@ -119,6 +128,22 @@ pub struct Reviewed {
     pub commits: i64,
 }
 
+impl Reviewed {
+    /// Sa version sera connue à la prochaine lecture ; d'ici là, la base refuserait d'y écrire.
+    pub fn not_read_yet(id: TransactionId) -> Self {
+        Self { id, commits: 0 }
+    }
+}
+
+impl From<&Transaction> for Reviewed {
+    fn from(transaction: &Transaction) -> Self {
+        Self {
+            id: transaction.id,
+            commits: transaction.commits,
+        }
+    }
+}
+
 /// Les opérations de [`Store`], de même nom et de même sens.
 pub trait Backend: Send {
     fn load(&mut self) -> Result<Snapshot, Failure>;
@@ -158,8 +183,8 @@ pub trait Backend: Send {
     fn answer_pin(&mut self, pin: Option<Pin>) -> Result<(), Failure>;
 }
 
-/// Proposer de figer : une base d'équipe pas encore figée, à qui en est responsable, une fois.
-pub fn offers_pin(backend: &mut dyn Backend) -> Result<bool, Failure> {
+/// Faut-il proposer de figer le projet sur cette version ? Oui pour une base d'équipe pas encore figée, à qui en est responsable, une fois.
+pub fn should_offer_pin(backend: &mut dyn Backend) -> Result<bool, Failure> {
     if !backend.is_shared() {
         return Ok(false);
     }
@@ -255,10 +280,10 @@ impl Backend for Store {
     }
 }
 
-/// Les vraies bases.
-pub struct Stores;
+/// Les vraies bases, SQLite et PostgreSQL.
+pub struct StoreConnector;
 
-impl Connector for Stores {
+impl Connector for StoreConnector {
     fn is_present(&self, location: &Location) -> bool {
         match location {
             Location::Sqlite(path) => path.exists(),
@@ -278,10 +303,7 @@ impl Connector for Stores {
 
     fn upgrade(&self, location: &Location, backup: Option<&Path>) -> Result<Opened, Failure> {
         if !Store::may_upgrade(location)? {
-            return Err(Failure {
-                kind: FailureKind::NotMaintainer,
-                detail: String::new(),
-            });
+            return Err(FailureKind::NotMaintainer.into());
         }
         if let Some(dest) = backup {
             Store::backup(location, dest).map_err(|e| Failure {
