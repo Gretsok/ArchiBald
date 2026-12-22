@@ -332,6 +332,17 @@ impl App {
 
     /// Laisse l'interface et le fil de la base finir.
     pub fn settle(&mut self) {
+        // Les événements en attente (un clic) peuvent ouvrir un projet. L'indicateur d'ouverture
+        // redessine sans fin : `run` épuiserait ses images avant que la base ait répondu, d'autant
+        // plus vite que les tests tournent en parallèle.
+        self.harness.run_steps(3);
+        for _ in 0..1000 {
+            if !self.harness.state().is_opening() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
+        }
         self.harness.run();
         for _ in 0..200 {
             let editor = self.harness.state().editor();
