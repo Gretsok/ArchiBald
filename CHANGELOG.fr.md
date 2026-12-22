@@ -16,9 +16,13 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 - **Des actions dans les systèmes.** Une action a son entrée et sa sortie, en valeurs typées, en
   texte libre ou les deux, et peut avoir ses dépendances. La carte d'un système liste ses premières
   actions.
-- **Tous les points d'entrée au même endroit.** Ctrl+Maj+E montre les tâches et les endpoints HTTP
-  du projet, rangés par application et par système. Filtrez par nom, route ou moment, puis Entrée
-  vous mène au nœud.
+- **Dire ce qui sort du programme.** Quatre points de sortie s'ajoutent : l'**appel HTTP** (méthode,
+  adresse, ce qui est envoyé, la réponse), le **fichier** écrit, le **message** publié pour un autre
+  programme (file, événement, webhook) et la **notification** à quelqu'un (e-mail, SMS, push). Leur
+  bord gauche en encoche les distingue des points d'entrée, qui pointent vers la droite.
+- **Toutes les entrées et les sorties au même endroit.** Ctrl+Maj+E montre les tâches, les endpoints
+  HTTP et les points de sortie du projet, rangés par application et par système. Filtrez par sens,
+  par nom, par adresse ou par fichier, puis Entrée vous mène au nœud.
 - **Renvoyer à un système d'un autre graphe.** « Nouveau renvoi… » pose un nœud qui désigne un
   système décrit ailleurs, sans le recopier. Un double-clic y mène ; « Voir les références », dans
   le menu du système visé, liste tous ses renvois.
@@ -45,8 +49,8 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 - **Le format des projets change.** Ouvrir un projet d'une version précédente propose de le mettre
   à jour, en gardant une copie si vous voulez. Sur PostgreSQL, le responsable doit ensuite redonner
   leurs droits aux membres avec `archibald-cli grants <rôle>`.
-- **Les exports décrivent tous les nouveaux nœuds**, avec une section « Points d'entrée ». Le JSON
-  passe en version 2 : les champs de la version 1 gardent leur nom et leur sens.
+- **Les exports décrivent tous les nouveaux nœuds**, avec les sections « Points d'entrée » et
+  « Points de sortie ». Le JSON passe en version 2 : les champs de la version 1 gardent leur nom et leur sens.
 
 ## [0.2.0] - 2026-12-19
 

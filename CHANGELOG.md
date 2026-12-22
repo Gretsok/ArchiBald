@@ -15,9 +15,13 @@ Every change that matters to ArchiBald users, newest first. The format follows
   bar; the inspector changes the kind of an existing node.
 - **Actions inside systems.** An action has an input and an output, as typed values, free text or
   both, and can have its own dependencies. A system's card lists its first actions.
-- **Every entry point in one place.** Ctrl+Shift+E shows the project's tasks and HTTP endpoints,
-  sorted by application and system. Filter by name, route or schedule, then press Enter to go to
-  the node.
+- **Say what leaves the program.** Four exit points are available: the **HTTP call** (method,
+  address, what is sent, the response), the **file** written, the **message** published for another
+  program (queue, event, webhook) and the **notification** sent to someone (email, SMS, push). The
+  notch in their left edge sets them apart from entry points, which point to the right.
+- **Every entry and exit in one place.** Ctrl+Shift+E shows the project's tasks, HTTP endpoints and
+  exit points, sorted by application and system. Filter by direction, name, address or file, then
+  press Enter to go to the node.
 - **Refer to a system from another graph.** "New reference…" adds a node that points to a system
   described elsewhere, without copying it. Double-click to go there; "Show references", in the
   target's menu, lists every reference to it.
@@ -43,8 +47,8 @@ Every change that matters to ArchiBald users, newest first. The format follows
 - **The project format changes.** Opening a project from an earlier version offers to update it,
   keeping a copy if you like. On PostgreSQL, the maintainer must then grant members their rights
   again with `archibald-cli grants <role>`.
-- **Exports describe all the new nodes**, with an "Entry points" section. JSON moves to version 2:
-  version 1 fields keep their names and meaning.
+- **Exports describe all the new nodes**, with "Entry points" and "Exit points" sections. JSON
+  moves to version 2: version 1 fields keep their names and meaning.
 
 ## [0.2.0] - 2026-12-19
 

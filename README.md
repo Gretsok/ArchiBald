@@ -56,13 +56,15 @@ nothing else should be added. **Structures**, **enumerations** and collections (
 Not everything fits in a diagram. Add a **comment** to any node or attribute, and **context
 links** to a web page or a project file. Your AI assistant gets them along with the specs.
 
-### Show where the program starts
+### Show what comes in and what goes out
 
 ![Inside the subscription service: an HTTP endpoint and a scheduled task call two actions, which rely on references to Accounts and Payments; below them, a structure and an enumeration](docs/images/en/nodes.png)
 
 Mark whatever runs as a single executable as an **application**, third-party services as **external
 systems**, and place scheduled **tasks** and **HTTP endpoints** where they live.
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> lists all these entry points. **Actions** say what each
+On the other side, say what the program produces: **HTTP calls**, **files**, **messages** for other
+programs, **notifications** to people.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> lists all these entries and exits. **Actions** say what each
 system can do, with their input and output. Each kind has its own shape and icon.
 
 Need a system described elsewhere? Add a **reference**: it points to that system without copying
