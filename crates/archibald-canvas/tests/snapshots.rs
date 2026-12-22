@@ -4,7 +4,7 @@ mod common;
 
 use archibald_canvas::ChangeMark;
 use archibald_core::{EntityId, NodeId, Project, SystemId};
-use common::{Host, Shop, harness, harness_at, shop, snapshot_options};
+use common::{Host, Shop, gallery, harness, harness_at, shop, snapshot_options};
 use egui::{Event, Key, Theme, pos2};
 use egui_kittest::kittest::Queryable;
 use std::collections::HashMap;
@@ -335,4 +335,49 @@ fn close_up_light() {
 #[test]
 fn close_up_dark() {
     close_up(Theme::Dark, "close_up_dark", |ids| NodeId::Class(ids.order));
+}
+
+/// Tous les genres de nœuds côte à côte : système, application, externe, référence, action,
+/// tâche, endpoint, classe, structure, énumération.
+fn all_kinds(theme: Theme, name: &str) {
+    let (project, _) = gallery();
+    let mut h = harness(Host::new(project), (1480.0, 960.0), theme);
+    h.run();
+    h.snapshot_options(name, &snapshot_options());
+}
+
+#[test]
+fn all_kinds_light() {
+    all_kinds(Theme::Light, "all_kinds_light");
+}
+
+#[test]
+fn all_kinds_dark() {
+    all_kinds(Theme::Dark, "all_kinds_dark");
+}
+
+/// De loin : silhouettes, contours et icônes restent, le nom seul.
+#[test]
+fn all_kinds_far() {
+    let (project, ids) = gallery();
+    let mut h = harness(Host::new(project), (900.0, 560.0), Theme::Light);
+    h.run();
+    h.state_mut().canvas.set_zoom(ids.root, 0.42);
+    h.run();
+    h.snapshot_options("all_kinds_far", &snapshot_options());
+}
+
+/// Un endpoint choisi (anneau qui épouse la flèche) et une référence survolée, de près.
+#[test]
+fn entry_point_selected_and_reference_hovered() {
+    let (project, ids) = gallery();
+    let mut host = Host::new(project);
+    host.canvas.set_zoom(ids.root, 1.0);
+    host.canvas.reveal(ids.root, NodeId::System(ids.endpoint));
+    let mut h = harness_at(host, (900.0, 300.0), Theme::Dark, 2.0);
+    h.run();
+    let reference = h.get_by_label_contains("Renvoi vers").rect().center();
+    h.hover_at(reference);
+    h.run();
+    h.snapshot_options("entry_selected_reference_hovered", &snapshot_options());
 }
