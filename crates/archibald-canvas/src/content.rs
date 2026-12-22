@@ -348,9 +348,15 @@ impl Reader<'_> {
             let mut own_actions = actions.get(&s.id).cloned().unwrap_or_default();
             own_actions.sort_by_key(|a| a.id);
             let io = |direction| self.io(s, direction);
+            let aim = (s.kind == SystemKind::Reference).then(|| self.aim(s));
+            // Une référence porte le nom de sa cible : le sien n'apprend rien.
+            let name = match &aim {
+                Some(aim) if aim.target.is_some() => aim.name.clone(),
+                _ => self.named(&s.name),
+            };
             NodeContent {
                 id: NodeId::System(s.id),
-                name: self.named(&s.name),
+                name,
                 description: s.description.trim().to_owned(),
                 position: s.position,
                 notes: Notes::of(&s.comment, &s.links),
@@ -369,7 +375,7 @@ impl Reader<'_> {
                     recurrence: flat(&s.recurrence),
                     method: s.http_method,
                     route: flat(&s.route),
-                    reference: (s.kind == SystemKind::Reference).then(|| self.aim(s)),
+                    reference: aim,
                 }),
             }
         };
@@ -541,15 +547,23 @@ impl Reader<'_> {
             }
         }
         // Nœud du graphe qui représente `s`, et s'il le représente exactement.
+        // Une référence plus proche de `s` que son ancêtre visible le représente mieux : la
+        // dépendance va à « Comptabilité » plutôt qu'au « Back-office » qui la contient.
         let place = |s: SystemId| {
-            if let Some(visible) = self.project.visible_in(self.graph, s) {
-                return Some((visible, visible == s));
+            let visible = self.project.visible_in(self.graph, s);
+            if visible == Some(s) {
+                return Some((s, true));
             }
-            if stand_ins.is_empty() || self.project.is_ancestor_or_self(s, self.graph) {
-                return None;
+            if !stand_ins.is_empty() && !self.project.is_ancestor_or_self(s, self.graph) {
+                let chain = self.project.ancestors_or_self(s);
+                let closer = chain
+                    .take_while(|a| Some(a.id) != visible)
+                    .find_map(|a| stand_ins.get(&a.id).map(|r| (*r, a.id == s)));
+                if closer.is_some() {
+                    return closer;
+                }
             }
-            let mut chain = self.project.ancestors_or_self(s);
-            chain.find_map(|a| stand_ins.get(&a.id).map(|r| (*r, a.id == s)))
+            visible.map(|v| (v, false))
         };
         for d in self.project.dependencies() {
             let (from, to) = (place(d.from), place(d.to));
