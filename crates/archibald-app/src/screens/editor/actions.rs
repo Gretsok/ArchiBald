@@ -287,7 +287,10 @@ impl Editor {
                 if let Some(cue) = sounds::cue_for_changes(&changes) {
                     let place = sounds::position_of_changes(&changes, self.graph);
                     let pan = place.map_or(0.0, |at| self.canvas.stereo_pan_of(self.graph, at));
-                    self.sound.offer(Sound::new(cue).with_pan(pan));
+                    let family = sounds::family_of_changes(&changes);
+                    self.sound.offer(Sound::new(cue).with_pan(pan).on(family));
+                } else if sounds::is_edit(&changes) {
+                    self.sound.offer(Sound::new(Cue::Confirm));
                 }
                 if !explicit {
                     self.announce_dependencies(&changes, lang);

@@ -8,12 +8,20 @@ use serde::{Deserialize, Serialize};
 /// Geste à faire entendre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cue {
+    /// Un bouton ou un menu.
+    Press,
+    /// Un champ où l'on entre pour écrire.
+    Field,
+    /// Une case ou un choix qui bascule.
+    Toggle,
+    /// Une saisie validée.
+    Confirm,
     Select,
     /// Un bloc quitte la table.
     Lift,
     /// Un cran de la trame franchi pendant un déplacement.
     Tick,
-    /// Le « poc » d'un bloc qu'on pose.
+    /// Le « toc » d'un bloc qu'on pose.
     Drop,
     /// Un bloc créé : système, structure de données.
     Create,
@@ -34,7 +42,11 @@ pub enum Cue {
 }
 
 impl Cue {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 20] = [
+        Self::Press,
+        Self::Field,
+        Self::Toggle,
+        Self::Confirm,
         Self::Select,
         Self::Lift,
         Self::Tick,
@@ -53,18 +65,60 @@ impl Cue {
         Self::Refuse,
     ];
 
-    pub(crate) fn notes(self) -> impl Iterator<Item = Note> {
+    /// Les notes de ce geste sur ce genre de bloc : une action est plus aiguë, une entrée monte, une
+    /// sortie descend, comme leurs sons de création.
+    pub(crate) fn notes_on(self, family: BlockFamily) -> impl Iterator<Item = Note> {
+        let family = if self.depends_on_family() {
+            family
+        } else {
+            BlockFamily::Container
+        };
+        let (first, then) = match family {
+            BlockFamily::Container => (1.0, None),
+            BlockFamily::Action => (1.26, None),
+            BlockFamily::Entry => (1.0, Some(1.5)),
+            BlockFamily::Exit => (1.5, Some(1.0)),
+        };
+        let shifted = move |note: Note, ratio: f32| Note {
+            hertz: note.hertz * ratio,
+            ..note
+        };
+        let second = then.into_iter().flat_map(move |ratio| {
+            self.notes().map(move |note| Note {
+                delay: note.delay + 0.055,
+                gain: note.gain * 0.7,
+                ..shifted(note, ratio)
+            })
+        });
+        self.notes().map(move |n| shifted(n, first)).chain(second)
+    }
+
+    fn depends_on_family(self) -> bool {
+        matches!(self, Self::Select | Self::Lift | Self::Drop | Self::Delete)
+    }
+
+    fn notes(self) -> impl Iterator<Item = Note> {
         // Départ, hauteur, niveau, extinction, hauteur de départ, souffle : les champs de `Note`.
         let rows: &'static [[f32; 6]] = match self {
-            Self::Select => &[[0.0, 784.0, 0.1, 0.03, 1.0, 0.1]],
-            Self::Lift => &[[0.0, 392.0, 0.2, 0.045, 0.8, 0.3]],
+            Self::Press => &[[0.0, 880.0, 0.075, 0.014, 1.0, 0.6]],
+            Self::Field => &[[0.0, 523.0, 0.075, 0.022, 1.0, 0.2]],
+            Self::Toggle => &[
+                [0.0, 659.0, 0.07, 0.014, 1.0, 0.4],
+                [0.04, 880.0, 0.07, 0.02, 1.0, 0.1],
+            ],
+            Self::Confirm => &[[0.0, 587.0, 0.09, 0.04, 1.0, 0.1]],
+            Self::Select => &[[0.0, 784.0, 0.09, 0.03, 1.0, 0.1]],
+            Self::Lift => &[[0.0, 392.0, 0.13, 0.045, 0.8, 0.3]],
             Self::Tick => &[[0.0, 1174.0, 0.035, 0.011, 1.0, 0.3]],
             Self::Drop => &[
-                [0.0, 131.0, 0.7, 0.075, 1.8, 1.0],
-                [0.004, 262.0, 0.2, 0.04, 1.3, 0.0],
+                // « Toc » : une petite tuile sur la table. Sec, et sans basse qui résonne. Un
+                // éclat au contact, le corps, puis la tuile qui finit de se coucher.
+                [0.0, 1568.0, 0.1, 0.007, 1.0, 1.0],
+                [0.0, 523.0, 0.24, 0.02, 1.08, 0.8],
+                [0.048, 587.0, 0.05, 0.012, 1.0, 0.4],
             ],
-            Self::Create => &[[0.0, 523.0, 0.42, 0.085, 0.6, 0.3]],
-            Self::CreateAction => &[[0.0, 659.0, 0.38, 0.07, 0.6, 0.3]],
+            Self::Create => &[[0.0, 523.0, 0.3, 0.085, 0.6, 0.3]],
+            Self::CreateAction => &[[0.0, 659.0, 0.28, 0.07, 0.6, 0.3]],
             Self::CreateEntry => &[
                 [0.0, 440.0, 0.3, 0.06, 0.7, 0.2],
                 [0.075, 659.0, 0.34, 0.09, 0.8, 0.1],
@@ -77,7 +131,7 @@ impl Cue {
                 [0.0, 392.0, 0.24, 0.05, 0.9, 0.4],
                 [0.07, 587.0, 0.32, 0.1, 1.0, 0.2],
             ],
-            Self::Delete => &[[0.0, 330.0, 0.3, 0.08, 1.9, 0.9]],
+            Self::Delete => &[[0.0, 330.0, 0.24, 0.08, 1.7, 0.6]],
             Self::Undo => &[
                 [0.0, 587.0, 0.2, 0.05, 1.0, 0.2],
                 [0.06, 440.0, 0.22, 0.07, 1.0, 0.1],
@@ -101,8 +155,8 @@ impl Cue {
                 [0.24, 1047.0, 0.26, 0.3, 1.0, 0.0],
             ],
             Self::Refuse => &[
-                [0.0, 165.0, 0.4, 0.05, 1.1, 0.5],
-                [0.1, 147.0, 0.4, 0.07, 1.1, 0.5],
+                [0.0, 165.0, 0.28, 0.05, 1.1, 0.4],
+                [0.1, 147.0, 0.28, 0.07, 1.1, 0.4],
             ],
         };
         rows.iter().copied().map(Note::from_row)
@@ -115,14 +169,40 @@ impl Cue {
             _ => 0.03,
         }
     }
+
+    /// Enchaîné, ce son se promène dans la gamme. Un cran a déjà sa hauteur ; une fête et un refus
+    /// doivent se reconnaître à coup sûr.
+    pub(crate) fn wanders(self) -> bool {
+        !matches!(self, Self::Tick | Self::Done | Self::Refuse)
+    }
+}
+
+/// Ce que représente le bloc manipulé.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BlockFamily {
+    /// Système, application, classe… : ce qui contient ou décrit.
+    #[default]
+    Container,
+    Action,
+    /// Par où l'on entre dans le programme.
+    Entry,
+    /// Par où il agit sur le dehors.
+    Exit,
+}
+
+impl BlockFamily {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 4] = [Self::Container, Self::Action, Self::Entry, Self::Exit];
 }
 
 /// Couleur commune à tous les sons.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Timbre {
-    /// Chaud et mat, comme des pièces de bois qu'on pose.
+    /// Feutré : peu d'attaque, presque pas de glissement de hauteur. Rien de cartoon.
     #[default]
+    Soft,
+    /// Chaud et mat, comme des pièces de bois qu'on pose.
     Wood,
     /// Rond, presque sans attaque.
     Bubble,
@@ -131,16 +211,27 @@ pub enum Timbre {
 }
 
 impl Timbre {
-    pub const ALL: [Self; 3] = [Self::Wood, Self::Bubble, Self::Glass];
+    pub const ALL: [Self; 4] = [Self::Soft, Self::Wood, Self::Bubble, Self::Glass];
 
     pub(crate) fn voicing(self) -> &'static Voicing {
         match self {
+            Self::Soft => &Voicing {
+                partials: &[(1.0, 1.0, 1.0), (2.0, 0.14, 0.5)],
+                breath: 0.2,
+                cutoff: 700.0,
+                length: 0.9,
+                rise: 0.35,
+                fall: 0.4,
+                attack: 0.005,
+            },
             Self::Wood => &Voicing {
-                partials: &[(1.0, 1.0, 1.0), (2.76, 0.32, 0.42), (5.4, 0.1, 0.2)],
-                breath: 0.5,
-                cutoff: 1700.0,
+                partials: &[(1.0, 1.0, 1.0), (2.76, 0.24, 0.42), (5.4, 0.06, 0.2)],
+                breath: 0.4,
+                cutoff: 1400.0,
                 length: 1.0,
-                rise: 1.0,
+                rise: 0.8,
+                fall: 0.8,
+                attack: 0.0035,
             },
             Self::Bubble => &Voicing {
                 partials: &[(1.0, 1.0, 1.0), (2.0, 0.07, 0.6)],
@@ -148,6 +239,8 @@ impl Timbre {
                 cutoff: 900.0,
                 length: 0.95,
                 rise: 1.7,
+                fall: 1.0,
+                attack: 0.003,
             },
             Self::Glass => &Voicing {
                 partials: &[
@@ -160,6 +253,8 @@ impl Timbre {
                 cutoff: 4200.0,
                 length: 2.3,
                 rise: 1.0,
+                fall: 1.0,
+                attack: 0.003,
             },
         }
     }
@@ -201,8 +296,12 @@ pub(crate) struct Voicing {
     /// Coupure du souffle, en hertz.
     pub cutoff: f32,
     pub length: f32,
-    /// Accentue la montée des notes qui montent.
+    /// Ampleur du glissement des notes qui montent, puis de celles qui tombent : 1 suit la
+    /// partition, 0 le supprime. C'est lui qui fait « cartoon ».
     pub rise: f32,
+    pub fall: f32,
+    /// Montée du son, en secondes : plus elle est lente, plus le contact est doux.
+    pub attack: f32,
 }
 
 /// Demi-tons d'une gamme pentatonique majeure.

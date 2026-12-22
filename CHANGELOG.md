@@ -22,11 +22,13 @@ Every change that matters to ArchiBald users, newest first. The format follows
   program (queue, event, webhook) and the **notification** sent to someone (email, SMS, push). The
   notch in their left edge sets them apart from entry points, which point to the right.
 - **A plan that feels good to handle.** A block pops in when you create it, lifts when you grab it
-  and lands with a soft thud: a small bounce, a ripple, a glowing grid, neighbours that quiver.
+  and lands with a short tap: a small bounce, a ripple, a glowing grid, neighbours that quiver.
   Arrows draw themselves and deleted blocks shrink away. "Graph effects" in the menu offers none,
   light or generous; reduced animations turn them all off.
 - **Quiet sounds for each gesture**: creating, moving, linking, deleting, undoing, applying a
-  transaction. "Sounds" in the menu sets the volume and the tone (wood, bubble or glass), and
+  transaction, and small clicks for the buttons, checkboxes and fields. They match the kind of block
+  and vary when you repeat an action. ArchiBald asks whether to keep them when you open your first
+  project. "Sounds" in the menu sets the volume and the tone (soft, wood, bubble or glass), and
   Ctrl+Shift+M turns the sound off or back on. Typing stays silent.
 - **Watch the AI build the project live.** As soon as an AI starts writing, ArchiBald follows it: the
   graph builds up block by block before your eyes, and the view moves from system to system with it.

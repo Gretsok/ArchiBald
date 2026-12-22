@@ -109,6 +109,10 @@ pub enum Action {
     SetEffects(Effects),
     /// Volume des sons, en pour cent ; `None` les coupe.
     SetVolume(Option<u8>),
+    /// Réponse à la question du premier projet ouvert.
+    AnswerSoundQuestion {
+        keep: bool,
+    },
     SetTimbre(Timbre),
     /// Coupe le son, ou le remet comme il était.
     ToggleSound,

@@ -1,6 +1,8 @@
 //! Ce que les gestes font ressentir : intensité des effets visuels, et gestes signalés à
 //! l'application pour qu'elle les fasse entendre. Le graphe ne connaît aucun son.
 
+use archibald_core::NodeId;
+
 /// Petits effets décoratifs autour d'un geste (ondes, éclats, trame éclairée, voisins qui
 /// frémissent). Sans animations (`CanvasInput::motion`), il n'y en a aucun.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -33,4 +35,6 @@ pub struct ReportedGesture {
     pub moment: GestureMoment,
     /// Place dans la vue : -1 au bord gauche, 1 au bord droit.
     pub pan: f32,
+    /// Bloc concerné ; aucun pour un lien, ou pour un cran de la trame.
+    pub node: Option<NodeId>,
 }

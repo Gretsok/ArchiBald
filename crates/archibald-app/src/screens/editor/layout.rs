@@ -223,7 +223,8 @@ impl Editor {
             }
         }
         for felt in self.canvas.take_reported_gestures() {
-            self.sound.offer(sounds::gesture_sound(felt));
+            self.sound
+                .offer(sounds::gesture_sound(felt, self.session.project()));
         }
         out.extend(
             events

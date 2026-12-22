@@ -23,6 +23,7 @@ follow_ai = "Follow the AI automatically"
 sounds = "Sounds"
 sounds_off = "Off"
 timbre = "Tone"
+timbre_soft = "Soft"
 timbre_wood = "Wood"
 timbre_bubble = "Bubble"
 timbre_glass = "Glass"
@@ -288,6 +289,13 @@ zoom = "+ and -, Ctrl+wheel"
 fit = "F"
 newline = "Shift+Enter"
 escape = "Escape"
+
+[sound_question]
+title = "Sound on or off?"
+text = "ArchiBald goes along with your gestures with small sounds: placing a block, linking, ticking a box."
+later = "You can change your mind in the \"…\" menu at the top right, or with {key}."
+keep = "Keep the sounds"
+mute = "Turn them off"
 
 [notice]
 show = "Show"

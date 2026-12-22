@@ -1,11 +1,40 @@
 //! Calcul des sons. Fonction pure : mêmes paramètres, mêmes échantillons.
 
-use crate::score::{Cue, Timbre, semitones};
+use crate::{
+    Sound,
+    score::{Timbre, semitones},
+};
 use std::f32::consts::TAU;
 
-/// Désaccords, en centièmes de demi-ton : le même geste ne sonne jamais deux fois tout à fait
-/// pareil, ce qui évite la lassitude.
-pub(crate) const VARIANTS: [f32; 4] = [-14.0, -4.0, 6.0, 15.0];
+/// Une façon de jouer le même son. Comme une main qui ne tape jamais deux fois pareil : la hauteur
+/// ne suffit pas, l'éclat et la durée changent aussi.
+pub(crate) struct Variant {
+    /// Désaccord, en centièmes de demi-ton.
+    cents: f32,
+    /// Durée, rapportée à la normale.
+    length: f32,
+    /// Niveau des harmoniques et du souffle, rapporté à la normale.
+    brightness: f32,
+    level: f32,
+}
+
+const fn variant(cents: f32, length: f32, brightness: f32, level: f32) -> Variant {
+    Variant {
+        cents,
+        length,
+        brightness,
+        level,
+    }
+}
+
+pub(crate) const VARIANTS: [Variant; 6] = [
+    variant(0.0, 1.0, 1.0, 1.0),
+    variant(-38.0, 1.12, 0.6, 0.96),
+    variant(24.0, 0.88, 1.2, 0.9),
+    variant(-16.0, 0.94, 0.8, 0.86),
+    variant(42.0, 0.84, 0.7, 0.94),
+    variant(-55.0, 1.08, 1.1, 0.9),
+];
 
 const LONGEST: f32 = 1.6;
 /// Extinction finale : couper une résonance net ferait un clic.
@@ -13,46 +42,56 @@ const FADE: f32 = 0.06;
 /// Niveau sous lequel on n'entend plus rien.
 const FLOOR: f32 = 1e-4;
 
-/// Son en mono. `variant` choisit le désaccord, `degree` la hauteur dans la gamme.
-pub(crate) fn render(cue: Cue, timbre: Timbre, variant: usize, degree: u8, rate: u32) -> Vec<f32> {
+/// Son en mono, à son niveau normal : `gain` et `pan` se règlent au mélange. `variant` choisit la
+/// façon de le jouer.
+pub(crate) fn render(sound: Sound, timbre: Timbre, variant: usize, rate: u32) -> Vec<f32> {
+    let notes = || sound.cue.notes_on(sound.family);
     let voicing = timbre.voicing();
+    let variant = &VARIANTS[variant % VARIANTS.len()];
+    let length = voicing.length * variant.length;
     let rate = rate as f32;
-    let tail = cue
-        .notes()
-        .map(|n| n.delay + n.decay * voicing.length * 7.0)
+    let tail = notes()
+        .map(|n| n.delay + n.decay * length * 7.0)
         .fold(0.0, f32::max);
     let len = (rate * (tail.min(LONGEST) + 0.09)).ceil() as usize;
     let mut out = vec![0.0f32; len];
-    let detune = (VARIANTS[variant % VARIANTS.len()] / 1200.0 + semitones(degree) / 12.0).exp2();
-    for note in cue.notes() {
+    let detune = (variant.cents / 1200.0 + semitones(sound.degree) / 12.0).exp2();
+    for note in notes() {
         let start = ((note.delay * rate) as usize).min(len);
-        let decay = note.decay * voicing.length;
-        for &(ratio, level, span) in voicing.partials {
+        let decay = note.decay * length;
+        let gain = note.gain * variant.level;
+        for (rank, &(ratio, level, span)) in voicing.partials.iter().enumerate() {
+            let level = if rank == 0 {
+                level
+            } else {
+                level * variant.brightness
+            };
             let target = note.hertz * ratio * detune;
             // Au-delà de la moitié de la fréquence d'échantillonnage, la note se replierait.
             if target >= rate * 0.45 {
                 continue;
             }
-            let from = if note.from < 1.0 {
-                note.from.powf(voicing.rise)
+            let glide = if note.from < 1.0 {
+                voicing.rise
             } else {
-                note.from
+                voicing.fall
             };
+            let from = note.from.powf(glide);
             let mut phase = 0.0f32;
             for (i, sample) in out[start..].iter_mut().enumerate() {
                 let t = i as f32 / rate;
-                let envelope = (t / 0.0025).min(1.0) * (-t / (decay * span)).exp();
+                let envelope = (t / voicing.attack).min(1.0) * (-t / (decay * span)).exp();
                 if t > 0.01 && envelope < FLOOR {
                     break;
                 }
                 let hertz = target * (1.0 + (from - 1.0) * (-t / 0.018).exp());
                 phase = (phase + hertz / rate).fract();
-                *sample += (TAU * phase).sin() * note.gain * level * envelope;
+                *sample += (TAU * phase).sin() * gain * level * envelope;
             }
         }
         add_breath(
             &mut out[start..],
-            note.gain * note.breath * voicing.breath,
+            gain * note.breath * voicing.breath * variant.brightness,
             decay,
             voicing.cutoff,
             rate,
@@ -100,6 +139,7 @@ fn add_reflections(out: &mut [f32], rate: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::score::{BlockFamily, Cue};
 
     const RATES: [u32; 3] = [16_000, 44_100, 48_000];
 
@@ -111,7 +151,13 @@ mod tests {
         for cue in Cue::ALL {
             for timbre in Timbre::ALL {
                 for rate in RATES {
-                    check(cue, timbre, rate, &render(cue, timbre, 2, 4, rate));
+                    for family in BlockFamily::ALL {
+                        let sound = Sound {
+                            degree: 4,
+                            ..Sound::new(cue).on(family)
+                        };
+                        check(cue, timbre, rate, &render(sound, timbre, 2, rate));
+                    }
                 }
             }
         }
@@ -148,7 +194,7 @@ mod tests {
     #[test]
     fn the_sound_heard_all_the_time_is_the_quietest() {
         for timbre in Timbre::ALL {
-            let level = |cue| peak(&render(cue, timbre, 0, 0, 48_000));
+            let level = |cue| peak(&render(Sound::new(cue), timbre, 0, 48_000));
             let tick = level(Cue::Tick);
             for cue in Cue::ALL.into_iter().filter(|c| *c != Cue::Tick) {
                 assert!(level(cue) > tick * 1.5, "{cue:?} {timbre:?}");
@@ -157,9 +203,69 @@ mod tests {
         }
     }
 
+    /// Énergie au-dessous de `hertz`, rapportée au total.
+    fn bass(samples: &[f32], hertz: f32, rate: f32) -> f32 {
+        let smoothing = 1.0 - (-TAU * hertz / rate).exp();
+        let (mut one, mut two, mut low, mut all) = (0.0, 0.0, 0.0, 0.0);
+        for s in samples {
+            one += smoothing * (s - one);
+            two += smoothing * (one - two);
+            low += two * two;
+            all += s * s;
+        }
+        low / all
+    }
+
+    #[test]
+    fn a_block_lands_like_a_tile_not_like_a_drum() {
+        for timbre in Timbre::ALL {
+            for family in BlockFamily::ALL {
+                let sound = render(Sound::new(Cue::Drop).on(family), timbre, 0, 48_000);
+                let bass = bass(&sound, 200.0, 48_000.0);
+                assert!(bass < 0.05, "{timbre:?} {family:?}: {bass}");
+                assert!(peak(&sound) < 0.45, "{timbre:?} {family:?}");
+            }
+            // Sec : passé 90 ms, il n'en reste presque rien.
+            if timbre != Timbre::Glass {
+                let sound = render(Sound::new(Cue::Drop), timbre, 0, 48_000);
+                assert!(peak(&sound[4_320..]) < peak(&sound) * 0.15, "{timbre:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn handling_a_block_sounds_like_its_kind() {
+        for cue in [Cue::Select, Cue::Lift, Cue::Drop, Cue::Delete] {
+            let of = |f| render(Sound::new(cue).on(f), Timbre::Soft, 0, 48_000);
+            for (i, a) in BlockFamily::ALL.into_iter().enumerate() {
+                for b in &BlockFamily::ALL[i + 1..] {
+                    assert_ne!(of(a), of(*b), "{cue:?} {a:?} {b:?}");
+                }
+            }
+        }
+        let of = |f| render(Sound::new(Cue::Undo).on(f), Timbre::Soft, 0, 48_000);
+        assert_eq!(of(BlockFamily::Container), of(BlockFamily::Exit));
+    }
+
+    #[test]
+    fn touching_the_panel_stays_in_the_background() {
+        for timbre in Timbre::ALL {
+            let level = |cue| peak(&render(Sound::new(cue), timbre, 0, 48_000));
+            for cue in [Cue::Press, Cue::Field, Cue::Toggle, Cue::Confirm] {
+                assert!(level(cue) < level(Cue::Create) * 0.5, "{cue:?} {timbre:?}");
+            }
+        }
+    }
+
     #[test]
     fn repeats_and_steps_change_the_pitch() {
-        let of = |variant, degree| render(Cue::Tick, Timbre::Wood, variant, degree, 48_000);
+        let of = |variant, degree| {
+            let tick = Sound {
+                degree,
+                ..Sound::new(Cue::Tick)
+            };
+            render(tick, Timbre::Wood, variant, 48_000)
+        };
         assert_ne!(of(0, 0), of(1, 0));
         assert_ne!(of(0, 0), of(0, 1));
         assert_eq!(of(0, 0), of(0, 0));

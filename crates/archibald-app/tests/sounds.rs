@@ -186,6 +186,34 @@ fn the_sound_is_cut_and_restored_from_the_keyboard() {
 }
 
 #[test]
+fn the_panel_answers_with_small_clicks() {
+    let mut app = App::shop(Options::default());
+    app.go_to("Paiement");
+    app.take_all_cues();
+    // Une case à cocher.
+    let strict = app
+        .harness
+        .get_by_role_and_label(Role::CheckBox, "Strictes");
+    strict.click();
+    app.wait_until_idle();
+    assert_eq!(app.take_all_cues(), [Cue::Toggle]);
+    // Un champ : le toucher s'entend, y écrire non, le valider si.
+    let name = app.harness.get_by_role_and_label(Role::TextInput, "Nom");
+    name.click();
+    app.wait_until_idle();
+    assert_eq!(app.take_all_cues(), [Cue::Field]);
+    app.harness.get_by(|n| n.is_focused()).type_text("ments");
+    app.harness.run_steps(100);
+    assert_eq!(app.take_all_cues(), NONE, "typing is silent");
+    app.key(Key::Enter);
+    assert!(app.project().systems().any(|s| s.name.contains("ments")));
+    assert_eq!(app.take_all_cues(), [Cue::Confirm]);
+    // Un bouton qui crée ne fait entendre que la création.
+    app.click("Nouveau système");
+    assert_eq!(app.take_all_cues(), [Cue::Create]);
+}
+
+#[test]
 fn volume_and_tone_are_heard_when_chosen_and_kept() {
     let mut app = App::home(Options::default());
     let choose = |app: &mut App, choice: &str| {
@@ -211,6 +239,59 @@ fn volume_and_tone_are_heard_when_chosen_and_kept() {
     choose(&mut app, "25");
     assert_eq!(app.take_cues(), [Cue::Create, Cue::Drop]);
     assert_eq!(app.tuning().volume, 25);
+}
+
+#[test]
+fn the_first_open_project_asks_once_whether_to_keep_the_sound() {
+    let mut shots = SnapshotResults::new();
+    let first = || Options {
+        first_launch: true,
+        ..Options::default()
+    };
+    // L'accueil ne demande rien, et se tait en attendant.
+    let mut app = App::home(first());
+    app.click("Réglages");
+    assert!(!app.has("Avec ou sans le son"));
+    assert_eq!(app.take_all_cues(), NONE);
+
+    let mut app = App::shop(first());
+    app.wait_until_idle();
+    app.snapshot(&mut shots, "sound_question_fr_light");
+    assert_eq!(app.take_all_cues(), NONE);
+    assert!(!saved(&app).sound_question_answered);
+    app.click("Garder les sons");
+    app.harness.run_steps(40);
+    assert_eq!(app.take_cues(), [Cue::Create, Cue::Drop], "a sample");
+    let kept = saved(&app);
+    assert!(kept.sound && kept.sound_question_answered);
+    assert!(!app.has("Avec ou sans le son"));
+
+    let mut app = App::shop(first());
+    app.click("Couper les sons");
+    app.harness.run_steps(40);
+    assert_eq!(app.take_all_cues(), NONE);
+    let muted = saved(&app);
+    assert!(!muted.sound && muted.sound_question_answered);
+
+    // Fermer sans choisir garde les sons.
+    let mut app = App::shop(first());
+    app.key(Key::Escape);
+    let kept = saved(&app);
+    assert!(kept.sound && kept.sound_question_answered);
+}
+
+#[test]
+fn tuning_the_sound_from_the_home_screen_is_already_an_answer() {
+    let mut app = App::home(Options {
+        first_launch: true,
+        ..Options::default()
+    });
+    app.click("Réglages");
+    app.click("Sons");
+    app.choose("Verre");
+    assert!(saved(&app).sound_question_answered);
+    app.harness.run_steps(40);
+    assert_eq!(app.take_cues(), [Cue::Create, Cue::Drop]);
 }
 
 #[test]

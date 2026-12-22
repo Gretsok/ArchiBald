@@ -9,7 +9,7 @@ mod score;
 mod speaker;
 mod synth;
 
-pub use score::{Cue, Timbre};
+pub use score::{BlockFamily, Cue, Timbre};
 pub use speaker::Speaker;
 
 /// Un son à jouer.
@@ -23,6 +23,8 @@ pub struct Sound {
     /// Degré d'une gamme pentatonique : les crans d'un déplacement montent et descendent sans
     /// jamais sonner faux.
     pub degree: u8,
+    /// Sur quel genre de bloc : prendre une action ne sonne pas comme prendre un système.
+    pub family: BlockFamily,
 }
 
 impl Sound {
@@ -32,7 +34,13 @@ impl Sound {
             pan: 0.0,
             gain: 1.0,
             degree: 0,
+            family: BlockFamily::Container,
         }
+    }
+
+    pub const fn on(mut self, family: BlockFamily) -> Self {
+        self.family = family;
+        self
     }
 
     pub const fn with_pan(mut self, pan: f32) -> Self {

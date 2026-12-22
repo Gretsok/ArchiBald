@@ -188,6 +188,7 @@ pub const VOLUMES: [u8; 4] = [25, 50, 75, 100];
 
 pub fn timbre_label_key(timbre: Timbre) -> &'static str {
     match timbre {
+        Timbre::Soft => "app.timbre_soft",
         Timbre::Wood => "app.timbre_wood",
         Timbre::Bubble => "app.timbre_bubble",
         Timbre::Glass => "app.timbre_glass",
@@ -287,6 +288,8 @@ pub struct Settings {
     pub follow_ai: bool,
     /// Sons des gestes.
     pub sound: bool,
+    /// La question du premier projet ouvert a eu sa réponse.
+    pub sound_question_answered: bool,
     /// De 1 à 100 ; conservé quand le son est coupé.
     pub volume: u8,
     pub timbre: Timbre,
@@ -309,6 +312,7 @@ impl Default for Settings {
             live_speed: ReplaySpeed::default(),
             follow_ai: true,
             sound: true,
+            sound_question_answered: false,
             volume: 50,
             timbre: Timbre::default(),
             window: None,
@@ -432,6 +436,7 @@ mod tests {
             live_speed: ReplaySpeed::Double,
             follow_ai: false,
             sound: false,
+            sound_question_answered: true,
             volume: 75,
             timbre: Timbre::Glass,
             window: Some([1200.0, 800.0]),
