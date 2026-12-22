@@ -1,8 +1,13 @@
 //! Changements et conflits, champ par champ, dans les termes que l'IA emploie elle-même.
 
 use crate::{
-    plan::explain,
-    refs::{kind_label, owner_of, path_of, uuid_of},
+    ops::{
+        ClassKindInput, DirectionInput, HttpMethodInput, LinkKindInput, PassingInput,
+        SystemKindInput,
+    },
+    plan::explain_command_error,
+    refs::{Kind, kind_label, owner_of, path_of, uuid_of},
+    view::entity_json,
 };
 use archibald_core::*;
 use serde_json::{Map, Value, json};
@@ -11,11 +16,14 @@ use uuid::Uuid;
 
 /// Projets où chercher le nom d'une entité citée, par ordre de préférence : elle peut n'exister
 /// que d'un côté.
-pub type Names<'a> = &'a [&'a Project];
+pub type NameSources<'a> = &'a [&'a Project];
 
-fn path(names: Names, id: EntityId) -> String {
-    let known = names.iter().find(|p| p.get(id).is_some());
-    known.map_or_else(|| "(unknown)".into(), |p| path_of(p, id))
+fn project_with<'a>(names: NameSources<'a>, id: EntityId) -> Option<&'a Project> {
+    names.iter().copied().find(|p| p.entity(id).is_some())
+}
+
+fn path_in(names: NameSources, id: EntityId) -> String {
+    project_with(names, id).map_or_else(|| "(unknown)".into(), |p| path_of(p, id))
 }
 
 fn field_name(id: EntityId, field: Field) -> &'static str {
@@ -26,7 +34,8 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::Owner => "parent",
         Field::Position => "position",
         Field::StrictDependencies => "strict_dependencies",
-        Field::Kind => "options",
+        Field::Kind if matches!(id, EntityId::MetadataField(_)) => "options",
+        Field::Kind => "kind",
         Field::Required => "required",
         Field::Scope => "own",
         Field::Order => "order",
@@ -37,24 +46,53 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::MethodsExhaustive => "methods_exhaustive",
         Field::Type => "type",
         Field::Passing => "passing",
+        Field::Comment => "comment",
+        Field::Links => "links",
+        Field::Target => "reference_target",
+        Field::Input => "input",
+        Field::Output => "output",
+        Field::Schedule => "schedule",
+        Field::Recurrence => "recurrence",
+        Field::HttpMethod => "http_method",
+        Field::Route => "route",
+        Field::Destination => "destination",
+        Field::Direction => "direction",
     }
 }
 
 /// Champs d'une entité, hormis ceux qui ne changent jamais.
-fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
-    let system = |id: SystemId| json!(path(names, EntityId::System(id)));
+fn field_values(names: NameSources, entity: &Entity) -> Vec<(Field, Value)> {
+    let system = |id: SystemId| json!(path_in(names, EntityId::System(id)));
     let position = |p: Position| json!({ "x": p.x, "y": p.y });
+    // Toujours les mêmes champs pour un genre d'entité : avant et après se comparent rang à rang.
     let mut out = match entity {
         Entity::System(e) => vec![
             (Field::Name, json!(e.name)),
+            (Field::Kind, json!(SystemKindInput::from(e.kind))),
             (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+            (Field::Links, links_json(&e.links)),
             (Field::Owner, e.parent.map_or(Value::Null, system)),
             (Field::StrictDependencies, json!(e.strict_dependencies)),
+            (Field::Target, e.target.map_or(Value::Null, system)),
+            (Field::Input, json!(e.input)),
+            (Field::Output, json!(e.output)),
+            (Field::Schedule, json!(e.schedule)),
+            (Field::Recurrence, json!(e.recurrence)),
+            (
+                Field::HttpMethod,
+                json!(HttpMethodInput::from(e.http_method)),
+            ),
+            (Field::Route, json!(e.route)),
+            (Field::Destination, json!(e.destination)),
             (Field::Position, position(e.position)),
         ],
         Entity::Class(e) => vec![
             (Field::Name, json!(e.name)),
+            (Field::Kind, json!(ClassKindInput::from(e.kind))),
             (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+            (Field::Links, links_json(&e.links)),
             (Field::Owner, system(e.system)),
             (Field::AttributesExhaustive, json!(e.attributes_exhaustive)),
             (Field::MethodsExhaustive, json!(e.methods_exhaustive)),
@@ -86,46 +124,77 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
             (Field::To, system(e.to)),
             (Field::Description, json!(e.description)),
         ],
-        Entity::Method(e) => vec![
-            (Field::Name, json!(e.name)),
-            (Field::Description, json!(e.description)),
-            (Field::Order, json!(e.order)),
-        ],
         Entity::Attribute(Attribute {
             name,
             description,
+            comment,
+            order,
+            ..
+        })
+        | Entity::Method(Method {
+            name,
+            description,
+            comment,
             order,
             ..
         })
         | Entity::Parameter(Parameter {
             name,
             description,
+            comment,
+            order,
+            ..
+        })
+        | Entity::IoValue(IoValue {
+            name,
+            description,
+            comment,
             order,
             ..
         }) => vec![
             (Field::Name, json!(name)),
             (Field::Description, json!(description)),
+            (Field::Comment, json!(comment)),
             (Field::Order, json!(order)),
         ],
-        Entity::ReturnValue(e) => vec![(Field::Description, json!(e.description))],
+        Entity::ReturnValue(e) => vec![
+            (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+        ],
     };
+    if let Entity::IoValue(value) = entity {
+        let direction = DirectionInput::from(value.direction);
+        out.push((Field::Direction, json!(direction)));
+    }
     if let Some(spec) = entity.type_spec() {
-        let ty = match &spec.ty {
-            TypeRef::Unspecified => json!(""),
-            TypeRef::External(text) => json!(text),
-            TypeRef::Class(id) => json!({ "class": path(names, EntityId::Class(*id)) }),
-        };
-        let passing = match spec.passing {
-            Passing::Unspecified => "unspecified",
-            Passing::Copy => "copy",
-            Passing::Reference => "reference",
-        };
-        out.extend([(Field::Type, ty), (Field::Passing, json!(passing))]);
+        out.push((Field::Type, type_json(names, &spec.ty)));
+        out.push((Field::Passing, json!(PassingInput::from(spec.passing))));
     }
     out
 }
 
-fn option_label(names: Names, field: MetadataFieldId, option: MetadataOptionId) -> String {
+fn links_json(links: &[ContextLink]) -> Value {
+    let all = links.iter().map(|l| {
+        let kind = LinkKindInput::from(l.kind);
+        json!({ "target": l.target, "label": l.label, "kind": kind })
+    });
+    Value::Array(all.collect())
+}
+
+/// Récursif : la profondeur d'un type est bornée ([`archibald_core::MAX_TYPE_DEPTH`]).
+fn type_json(names: NameSources, ty: &TypeRef) -> Value {
+    match ty {
+        TypeRef::Unspecified => json!(""),
+        TypeRef::External(text) => json!(text),
+        TypeRef::Class(id) => json!({ "class": path_in(names, EntityId::Class(*id)) }),
+        TypeRef::List(item) => json!({ "list": type_json(names, item) }),
+        TypeRef::Map(key, value) => {
+            json!({ "map": { "key": type_json(names, key), "value": type_json(names, value) } })
+        }
+    }
+}
+
+fn option_label(names: NameSources, field: MetadataFieldId, option: MetadataOptionId) -> String {
     let label = names
         .iter()
         .find_map(|p| match &p.metadata_field(field)?.kind {
@@ -137,8 +206,11 @@ fn option_label(names: Names, field: MetadataFieldId, option: MetadataOptionId) 
     label.unwrap_or_else(|| "(unknown choice)".into())
 }
 
-fn element(names: Names, id: EntityId) -> Value {
-    let mut value = json!({ "kind": kind_label(id), "path": path(names, id) });
+fn element_json(names: NameSources, id: EntityId) -> Value {
+    if let Some(project) = project_with(names, id) {
+        return entity_json(project, id);
+    }
+    let mut value = json!({ "kind": kind_label(id), "path": path_in(names, id) });
     if let Some(uuid) = uuid_of(id) {
         value["id"] = uuid.to_string().into();
     }
@@ -146,72 +218,80 @@ fn element(names: Names, id: EntityId) -> Value {
 }
 
 /// Un objet par entité touchée. Les simples déplacements à l'écran sont comptés, pas listés.
-pub fn changes(names: Names, changes: &ChangeSet) -> Value {
-    let mut lists: [Vec<Value>; 3] = Default::default();
+pub fn changes_json(names: NameSources, changes: &ChangeSet) -> Value {
+    let (mut added, mut modified, mut deleted) = (Vec::new(), Vec::new(), Vec::new());
     let mut moved = 0;
-    let added = changes.0.iter().filter(|c| c.before.is_none());
-    let added: BTreeSet<_> = added.filter_map(Change::entity_id).collect();
-    let inside_added = |id| {
-        let known = names.iter().find(|p| p.get(id).is_some());
-        let owner = known.and_then(|p| owner_of(p, id));
-        owner.is_some_and(|o| added.contains(&o))
+    let created = changes.0.iter().filter(|c| c.before.is_none());
+    let created: BTreeSet<_> = created.filter_map(Change::entity_id).collect();
+    let is_inside_created = |id| {
+        let owner = project_with(names, id).and_then(|p| owner_of(p, id));
+        owner.is_some_and(|o| created.contains(&o))
     };
     for change in &changes.0 {
         let Some(id) = change.entity_id() else {
             continue;
         };
-        let mut entry = element(names, id);
+        let mut entry = element_json(names, id);
         match (&change.before, &change.after) {
             (Some(before), Some(after)) => {
-                let before = fields(names, before);
-                let after = fields(names, after);
-                let mut modified = Map::new();
-                for ((field, old), (_, new)) in before.into_iter().zip(after) {
-                    if old != new && field != Field::Position {
-                        let values = json!({ "before": old, "after": new });
-                        modified.insert(field_name(id, field).into(), values);
-                    }
-                }
-                if modified.is_empty() {
+                let fields = modified_fields(names, before, after);
+                if fields.is_empty() {
                     moved += 1;
                 } else {
-                    entry["fields"] = modified.into();
-                    lists[1].push(entry);
+                    entry["fields"] = fields.into();
+                    modified.push(entry);
                 }
             }
             (None, Some(after)) => {
-                let shown = fields(names, after).into_iter();
-                let shown = shown.filter(|(f, v)| {
-                    // Le chemin dit déjà le nom, le propriétaire et les deux bouts d'un lien.
-                    !matches!(
-                        f,
-                        Field::Position
-                            | Field::Order
-                            | Field::Name
-                            | Field::Owner
-                            | Field::From
-                            | Field::To
-                    ) && !is_default(v)
-                });
-                let shown: Map<_, _> = shown
-                    .map(|(f, v)| (field_name(id, f).to_owned(), v))
-                    .collect();
-                if !shown.is_empty() {
-                    entry["fields"] = shown.into();
+                let fields = fields_worth_showing(names, after);
+                if !fields.is_empty() {
+                    entry["fields"] = fields.into();
                 }
                 // Le chemin suffit à désigner le contenu d'un élément lui-même ajouté.
-                if inside_added(id)
+                if is_inside_created(id)
                     && let Some(entry) = entry.as_object_mut()
                 {
                     entry.remove("id");
                 }
-                lists[0].push(entry);
+                added.push(entry);
             }
-            _ => lists[2].push(entry),
+            _ => deleted.push(entry),
         }
     }
-    let [added, modified, deleted] = lists;
     json!({ "added": added, "modified": modified, "deleted": deleted, "moved_on_screen": moved })
+}
+
+/// Champs dont la valeur a changé, avant et après, sans la position à l'écran.
+fn modified_fields(names: NameSources, before: &Entity, after: &Entity) -> Map<String, Value> {
+    let id = after.id();
+    let before = field_values(names, before).into_iter();
+    before
+        .zip(field_values(names, after))
+        .filter(|((field, old), (_, new))| old != new && *field != Field::Position)
+        .map(|((field, old), (_, new))| {
+            let values = json!({ "before": old, "after": new });
+            (field_name(id, field).to_owned(), values)
+        })
+        .collect()
+}
+
+/// Champs d'un élément ajouté qui apprennent quelque chose à l'IA.
+fn fields_worth_showing(names: NameSources, added: &Entity) -> Map<String, Value> {
+    let id = added.id();
+    let is_worth_showing = |field: Field, value: &Value| match field {
+        // Le chemin dit déjà le nom, le propriétaire et les deux bouts d'un lien.
+        Field::Position | Field::Order | Field::Name | Field::Owner | Field::From | Field::To => {
+            false
+        }
+        // Le genre le plus simple va sans dire.
+        Field::Kind if matches!(value.as_str(), Some("standard" | "class")) => false,
+        _ => !is_default(value),
+    };
+    field_values(names, added)
+        .into_iter()
+        .filter(|(field, value)| is_worth_showing(*field, value))
+        .map(|(field, value)| (field_name(id, field).to_owned(), value))
+        .collect()
 }
 
 fn is_default(value: &Value) -> bool {
@@ -226,7 +306,7 @@ fn is_default(value: &Value) -> bool {
 // --- Conflits ---
 
 /// Désigne l'entité d'un conflit, même sans identifiant propre (valeur, retour).
-fn key(id: EntityId) -> String {
+fn conflict_key(id: EntityId) -> String {
     let kind = kind_label(id).replace(' ', "_");
     match id {
         EntityId::MetadataValue(system, field) => format!("{kind}:{system}:{field}"),
@@ -235,45 +315,41 @@ fn key(id: EntityId) -> String {
     }
 }
 
-pub fn parse_key(text: &str) -> Option<EntityId> {
+pub fn parse_conflict_key(text: &str) -> Option<EntityId> {
     let mut parts = text.trim().split(':');
-    let kind = parts.next()?;
+    let label = parts.next()?;
     let ids: Vec<Uuid> = parts.map(Uuid::parse_str).collect::<Result<_, _>>().ok()?;
-    Some(match (kind, &ids[..]) {
-        ("system", &[id]) => EntityId::System(SystemId(id)),
-        ("class", &[id]) => EntityId::Class(ClassId(id)),
-        ("attribute", &[id]) => EntityId::Attribute(AttributeId(id)),
-        ("method", &[id]) => EntityId::Method(MethodId(id)),
-        ("parameter", &[id]) => EntityId::Parameter(ParameterId(id)),
-        ("metadata_field", &[id]) => EntityId::MetadataField(MetadataFieldId(id)),
-        ("dependency", &[id]) => EntityId::Dependency(DependencyId(id)),
-        ("return_value", &[id]) => EntityId::ReturnValue(MethodId(id)),
-        ("metadata_value", &[system, field]) => {
-            EntityId::MetadataValue(SystemId(system), MetadataFieldId(field))
+    match (label, &ids[..]) {
+        ("return_value", &[id]) => Some(EntityId::ReturnValue(MethodId(id))),
+        ("metadata_value", &[system, field]) => Some(EntityId::MetadataValue(
+            SystemId(system),
+            MetadataFieldId(field),
+        )),
+        (label, &[id]) => {
+            let mut kinds = Kind::ALL.into_iter();
+            let kind = kinds.find(|k| k.label().replace(' ', "_") == label)?;
+            Some(kind.entity_id(id))
         }
-        _ => return None,
-    })
+        _ => None,
+    }
 }
 
-pub fn conflicts(names: Names, conflicts: &[Conflict]) -> Value {
+pub fn conflicts_json(names: NameSources, conflicts: &[Conflict]) -> Value {
     conflicts
         .iter()
         .map(|conflict| {
             let id = conflict.entity;
-            let side = |entity: &Option<Entity>| -> Map<String, Value> {
-                let all = entity.as_ref().map(|e| fields(names, e));
-                all.into_iter()
-                    .flatten()
-                    .filter(|(field, _)| match &conflict.kind {
-                        ConflictKind::BothChanged(disputed) => disputed.contains(field),
-                        _ => *field != Field::Position,
-                    })
-                    .map(|(field, value)| (field_name(id, field).to_owned(), value))
-                    .collect()
-            };
-            let present = |entity: &Option<Entity>| match entity {
-                Some(_) => Value::Object(side(entity)),
-                None => Value::Null,
+            let side = |entity: &Option<Entity>| -> Value {
+                let Some(entity) = entity else {
+                    return Value::Null;
+                };
+                let shown = field_values(names, entity).into_iter();
+                let shown = shown.filter(|(field, _)| match &conflict.kind {
+                    ConflictKind::BothChanged(disputed) => disputed.contains(field),
+                    _ => *field != Field::Position,
+                });
+                let shown = shown.map(|(field, value)| (field_name(id, field).to_owned(), value));
+                Value::Object(shown.collect())
             };
             let problem = match &conflict.kind {
                 ConflictKind::BothChanged(_) => {
@@ -290,20 +366,21 @@ pub fn conflicts(names: Names, conflicts: &[Conflict]) -> Value {
                     "it needs the {} \"{}\", which no longer exists in the main version. Only \
                      \"main\" can be kept.",
                     kind_label(*missing),
-                    path(names, *missing)
+                    path_in(names, *missing)
                 ),
                 ConflictKind::Invalid(error) => {
                     let main = names.first();
-                    let reason = main.map_or_else(|| error.to_string(), |p| explain(p, error));
+                    let reason =
+                        main.map_or_else(|| error.to_string(), |p| explain_command_error(p, error));
                     format!("{reason} Only \"main\" can be kept.")
                 }
             };
-            let mut entry = element(names, id);
-            entry["conflict"] = key(id).into();
+            let mut entry = element_json(names, id);
+            entry["conflict"] = conflict_key(id).into();
             entry["problem"] = problem.into();
-            entry["base"] = present(&conflict.base);
-            entry["main"] = present(&conflict.target);
-            entry["transaction"] = present(&conflict.incoming);
+            entry["base"] = side(&conflict.base);
+            entry["main"] = side(&conflict.target);
+            entry["transaction"] = side(&conflict.incoming);
             entry
         })
         .collect()
@@ -325,10 +402,10 @@ mod tests {
         ids.push(EntityId::ReturnValue(MethodId::new()));
         ids.push(EntityId::MetadataValue(p.root(), MetadataFieldId::new()));
         for id in ids {
-            assert_eq!(parse_key(&key(id)), Some(id));
+            assert_eq!(parse_conflict_key(&conflict_key(id)), Some(id));
         }
         for odd in ["", "class", "class:x", "what:1", "Invoice"] {
-            assert_eq!(parse_key(odd), None, "{odd}");
+            assert_eq!(parse_conflict_key(odd), None, "{odd}");
         }
     }
 
@@ -349,7 +426,7 @@ mod tests {
             Change::updated(before, after),
             Change::updated(class(&p, "Price"), moved),
         ]);
-        let json = changes(&[&p], &set);
+        let json = changes_json(&[&p], &set);
         assert_eq!(
             json["modified"][0]["fields"],
             json!({"system": {"before": "Billing", "after": "Catalog/Common"}})
@@ -375,9 +452,54 @@ mod tests {
             target: named("Bill"),
             incoming: named("Receipt"),
         };
-        let json = &conflicts(&[&p], &[conflict])[0];
+        let json = &conflicts_json(&[&p], &[conflict])[0];
         assert_eq!(json["path"], "Billing/Invoice");
         assert_eq!(json["main"], json!({"name": "Bill"}));
         assert_eq!(json["transaction"], json!({"name": "Receipt"}));
+    }
+
+    #[test]
+    fn new_fields_are_shown_in_the_words_of_the_operations() {
+        let before = shop();
+        let after = crate::plan::tests::with_kinds();
+        let set = ChangeSet(
+            after
+                .entities()
+                .into_iter()
+                .filter(|e| before.entity(e.id()).is_none())
+                .map(Change::created)
+                .collect(),
+        );
+        let json = changes_json(&[&after], &set);
+        let added = json["added"].as_array().unwrap();
+        let at = |path: &str| added.iter().find(|e| e["path"] == path).unwrap().clone();
+        let endpoint = at("Backend/Get invoice");
+        assert_eq!(endpoint["kind"], "HTTP endpoint");
+        assert_eq!(endpoint["fields"]["kind"], "http_endpoint");
+        assert_eq!(endpoint["fields"]["http_method"], "GET");
+        assert_eq!(endpoint["fields"]["route"], "/invoices/{id}");
+        assert_eq!(
+            at("Catalog/Billing")["fields"]["reference_target"],
+            "Billing"
+        );
+        assert_eq!(at("Backend")["fields"]["links"][1]["kind"], "local_path");
+        let output = at("Backend/Get invoice/invoice");
+        assert_eq!(output["kind"], "output");
+        assert_eq!(output["fields"]["direction"], "output");
+        assert_eq!(
+            output["fields"]["type"],
+            json!({"class": "Billing/Invoice"})
+        );
+        // Le genre le plus simple va sans dire.
+        let plain =
+            crate::plan::tests::after(&before, json!([{"op": "create_system", "name": "Plain"}]));
+        let id = plain.systems().find(|s| s.name == "Plain").unwrap().clone();
+        let json = changes_json(&[&plain], &ChangeSet(vec![Change::created(id.clone())]));
+        assert!(json["added"][0].get("fields").is_none(), "{json}");
+        let key = conflict_key(EntityId::IoValue(IoValueId::new()));
+        assert!(
+            matches!(parse_conflict_key(&key), Some(EntityId::IoValue(_))),
+            "{key}"
+        );
     }
 }

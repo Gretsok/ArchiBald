@@ -35,7 +35,7 @@ pub fn delete(project: &Project, name: &str) -> ChangeSet {
 /// Change le projet principal, comme un autre poste.
 pub fn edit_main(app: &App, edit: impl FnOnce(&Project) -> ChangeSet) {
     let mut store = store(app);
-    let project = store.load().unwrap().project;
+    let project = store.read_project().unwrap().project;
     let by = Signature {
         author: "Noé".into(),
         ..Signature::default()
@@ -59,6 +59,7 @@ fn returns(project: &Project) -> Vec<Command> {
             ..TypeSpec::default()
         },
         order: 0,
+        comment: String::new(),
     };
     let link = Dependency {
         id: DependencyId::new(),
@@ -87,13 +88,15 @@ pub fn submit_returns(app: &App) -> TransactionId {
         by_ai: true,
         message: "Ajouter les retours de produits".into(),
     };
-    let snapshot = store.begin(&by).unwrap();
+    let snapshot = store.begin_transaction(&by).unwrap();
     let id = snapshot.transaction.id;
     let mut workspace = Workspace::new(snapshot.project);
     for (count, command) in (0..).zip(returns(&snapshot.base)) {
         let changes = workspace.execute(command).unwrap();
-        store.commit_to(id, count, &changes, &by).unwrap();
+        store
+            .commit_to_transaction(id, count, &changes, &by)
+            .unwrap();
     }
-    store.submit(id).unwrap();
+    store.submit_transaction(id).unwrap();
     id
 }

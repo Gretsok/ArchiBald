@@ -5,7 +5,7 @@ mod build;
 mod projects;
 
 use archibald_core::*;
-use archibald_export::{describe, to_json, to_markdown};
+use archibald_export::{describe_diagnostic, to_json, to_markdown};
 use archibald_i18n::Lang;
 use build::*;
 use projects::*;
@@ -118,7 +118,7 @@ fn a_cycle_is_not_described_as_a_path_that_may_not_exist() {
         .into_iter()
         .find(|d| matches!(d.kind, DiagnosticKind::DependencyCycle { .. }))
         .expect("cycle");
-    let line = describe(&p, &d, Lang::Fr);
+    let line = describe_diagnostic(&p, &d, Lang::Fr);
     assert!(
         line.ends_with("dépendances circulaires entre P / A, P / B, P / C"),
         "{line}"
@@ -313,7 +313,7 @@ fn hostile_names_never_change_the_structure() {
         assert_eq!(value["system"]["children"][0]["classes"][0]["name"], name);
         for lang in Lang::ALL {
             for d in diagnose(&p) {
-                let _ = describe(&p, &d, lang);
+                let _ = describe_diagnostic(&p, &d, lang);
             }
         }
     }
@@ -368,26 +368,49 @@ fn author_text_is_always_marked_as_data() {
 #[test]
 fn both_formats_carry_every_text() {
     let w = web();
-    for p in [w.project, game(), library()] {
+    for p in [w.project, game(), library(), shop().project] {
         let (text, data) = (md(&p, p.root()), to_json(&p, p.root()));
         let mut words: Vec<String> = Vec::new();
         for e in p.entities() {
-            let (name, description) = match e {
-                Entity::System(x) => (x.name, x.description),
-                Entity::Class(x) => (x.name, x.description),
-                Entity::Attribute(x) => (x.name, x.description),
-                Entity::Method(x) => (x.name, x.description),
-                Entity::Parameter(x) => (x.name, x.description),
-                Entity::MetadataField(x) => (x.name, x.description),
-                Entity::Dependency(x) => (String::new(), x.description),
-                Entity::ReturnValue(x) => (String::new(), x.description),
+            let (name, description, extra) = match e {
+                Entity::System(x) => {
+                    let links = x
+                        .links
+                        .iter()
+                        .flat_map(|l| [l.target.clone(), l.label.clone()]);
+                    let mut extra: Vec<_> = links.collect();
+                    extra.extend([
+                        x.comment,
+                        x.input,
+                        x.output,
+                        x.schedule,
+                        x.recurrence,
+                        x.route,
+                    ]);
+                    // Une référence n'a pas de texte à elle : elle renvoie à sa cible.
+                    if x.kind == SystemKind::Reference {
+                        continue;
+                    }
+                    (x.name, x.description, extra)
+                }
+                Entity::Class(x) => (x.name, x.description, vec![x.comment]),
+                Entity::Attribute(x) => (x.name, x.description, vec![x.comment]),
+                Entity::Method(x) => (x.name, x.description, vec![x.comment]),
+                Entity::Parameter(x) => (x.name, x.description, vec![x.comment]),
+                Entity::IoValue(x) => (x.name, x.description, vec![x.comment]),
+                Entity::MetadataField(x) => (x.name, x.description, vec![]),
+                Entity::Dependency(x) => (String::new(), x.description, vec![]),
+                Entity::ReturnValue(x) => (String::new(), x.description, vec![x.comment]),
                 Entity::MetadataValue(x) => match x.content {
-                    MetadataContent::Text(t) => (t, String::new()),
+                    MetadataContent::Text(t) => (t, String::new(), vec![]),
                     MetadataContent::Option(_) => continue,
                 },
             };
             words.push(name);
             words.extend(description.lines().map(str::to_owned));
+            for text in extra {
+                words.extend(text.lines().map(str::to_owned));
+            }
         }
         for word in words {
             assert!(text.contains(&word), "markdown: {word}");
@@ -446,4 +469,430 @@ fn a_big_project_exports_quickly() {
     // Large marge : on guette un coût quadratique, pas la vitesse de la machine.
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     assert_eq!(text, md(&p, p.root()));
+}
+
+// --- Genres de nœuds et de données ---
+
+#[test]
+fn a_project_with_every_kind() {
+    let s = shop();
+    insta::assert_snapshot!("shop", md(&s.project, s.project.root()));
+    insta::assert_snapshot!(
+        "shop_en",
+        to_markdown(&s.project, s.project.root(), Lang::En)
+    );
+    insta::assert_snapshot!("shop_scoped", md(&s.project, s.orders));
+    insta::assert_snapshot!("shop_json", to_json(&s.project, s.project.root()));
+}
+
+#[test]
+fn each_kind_is_named_in_its_heading_and_standard_systems_stay_plain() {
+    let s = shop();
+    let text = md(&s.project, s.project.root());
+    for heading in [
+        "## Application `Boutique / Serveur`",
+        "## `Boutique / Serveur / Commandes`",
+        "## Système externe `Boutique / Stripe`",
+        "## Endpoint HTTP `Boutique / Serveur / Commandes / Créer une commande`",
+        "## Tâche `Boutique / Serveur / Commandes / Relancer les paniers`",
+        "### Structure `Ligne`",
+        "### Énumération `Statut`",
+        "### Classe `Commande`",
+    ] {
+        assert!(
+            text.contains(&format!("\n{heading}\n")),
+            "{heading}\n{text}"
+        );
+    }
+    // Une action se lit dans la section de son système, pas à part.
+    assert!(
+        section(&text, "## `Boutique / Serveur / Commandes`").contains("\n### Action `Valider`\n"),
+        "{text}"
+    );
+    assert!(
+        section(&text, "## Système externe `Boutique / Stripe`")
+            .contains("\n### Action `Débiter`\n"),
+        "{text}"
+    );
+    assert!(!text.contains("\n## Action"), "{text}");
+}
+
+#[test]
+fn a_reference_points_to_its_target_without_repeating_it() {
+    let s = shop();
+    let text = md(&s.project, s.project.root());
+    let overview = section(&text, "## Vue d'ensemble");
+    assert!(
+        overview.contains("    - renvoi vers `Boutique / Finances / Comptabilité`"),
+        "{overview}"
+    );
+    assert_eq!(text.matches("Tient le grand livre.").count(), 2, "{text}");
+    assert_eq!(
+        text.matches("## `Boutique / Finances / Comptabilité`")
+            .count(),
+        1,
+        "{text}"
+    );
+    // Exporter une référence, c'est exporter sa cible.
+    assert_eq!(md(&s.project, s.reference), md(&s.project, s.accounting));
+    let value = json(&s.project, s.project.root());
+    let reference = &value["system"]["children"][0]["children"][1];
+    assert_eq!(reference["kind"], "reference");
+    assert_eq!(reference["target"]["id"], s.accounting.to_string());
+    assert_eq!(
+        reference["target"]["path"],
+        serde_json::json!(["Boutique", "Finances", "Comptabilité"])
+    );
+}
+
+#[test]
+fn entry_points_are_listed_by_application_then_system() {
+    let s = shop();
+    let text = md(&s.project, s.project.root());
+    let entries = section(&text, "## Points d'entrée");
+    assert!(
+        entries.contains(
+            "- `Boutique / Serveur` (application)\n  - `Commandes`\n    - `Créer une commande` (endpoint HTTP) — `POST /commandes`\n    - `Relancer les paniers` (tâche)\n"
+        ),
+        "{entries}"
+    );
+    assert!(
+        entries.contains(
+            "- Hors de toute application\n  - `Boutique / Outils / Santé` (endpoint HTTP) — `GET /sante`"
+        ),
+        "{entries}"
+    );
+    // Un projet sans point d'entrée n'a pas cette section.
+    let w = web();
+    assert!(!md(&w.project, w.project.root()).contains("Points d'entrée"));
+    let value = json(&s.project, s.project.root());
+    let first = &value["entry_points"][0];
+    assert_eq!(first["kind"], "http_endpoint");
+    assert_eq!(first["application"]["id"], s.server.to_string());
+    assert_eq!(value["entry_points"][2]["application"], Value::Null);
+}
+
+#[test]
+fn inputs_outputs_and_triggers_are_spelled_out() {
+    let s = shop();
+    let text = md(&s.project, s.project.root());
+    let create = section(
+        &text,
+        "## Endpoint HTTP `Boutique / Serveur / Commandes / Créer une commande`",
+    );
+    assert!(
+        create.contains("**Requête** : `POST /commandes`"),
+        "{create}"
+    );
+    assert!(
+        create.contains("**Entrée** : Le panier validé du client.\n- `lignes: List<Ligne>`"),
+        "{create}"
+    );
+    assert!(
+        create.contains(
+            "**Sortie**\n- `commande: Commande`\n  - note : Renvoyée avec son identifiant."
+        ),
+        "{create}"
+    );
+    let remind = section(
+        &text,
+        "## Tâche `Boutique / Serveur / Commandes / Relancer les paniers`",
+    );
+    assert!(
+        remind.contains(
+            "**Déclenchement**\n- quand : Chaque nuit à 3 h\n- répétition : Toutes les 24 h"
+        ),
+        "{remind}"
+    );
+    assert!(
+        remind.contains("**Sortie** : Un courriel par panier abandonné."),
+        "{remind}"
+    );
+    let value = json(&s.project, s.create);
+    let node = &value["system"];
+    assert_eq!(node["kind"], "http_endpoint");
+    assert_eq!(node["http"]["method"], "POST");
+    assert_eq!(node["http"]["route"], "/commandes");
+    assert_eq!(node["input"]["text"], "Le panier validé du client.");
+    assert_eq!(node["input"]["values"][0]["type"]["kind"], "list");
+    assert_eq!(
+        node["output"]["values"][0]["comment"],
+        "Renvoyée avec son identifiant."
+    );
+    // Les champs d'un autre genre n'encombrent pas le JSON.
+    assert!(
+        node.get("task").is_none() && node.get("target").is_none(),
+        "{node}"
+    );
+}
+
+#[test]
+fn data_kinds_say_what_the_ai_may_add() {
+    let s = shop();
+    let text = md(&s.project, s.project.root());
+    assert!(
+        text.contains("### Énumération `Statut`\n\n**Notes de l'auteur**\n> Ordre de vie d'une commande.\n\n**Variantes** (liste exhaustive)\n- `EnAttente`\n- `Payée(String)` — Porte l'identifiant du paiement.\n- `Expédiée`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("### Structure `Ligne`\n\n**Attributs** (liste exhaustive)\n"),
+        "{text}"
+    );
+    assert!(text.contains("`remises: Map<String, u32>`"), "{text}");
+    assert!(
+        text.contains("- `statut: Statut`\n  - note : Ne revient jamais en arrière."),
+        "{text}"
+    );
+    let value = json(&s.project, s.orders);
+    let classes = &value["system"]["classes"];
+    let kinds: Vec<_> = (0..3).map(|i| classes[i]["kind"].clone()).collect();
+    assert_eq!(kinds, ["struct", "enumeration", "class"]);
+}
+
+#[test]
+fn notes_and_links_are_marked_as_author_data() {
+    let s = shop();
+    let text = md(&s.project, s.project.root());
+    let server = section(&text, "## Application `Boutique / Serveur`");
+    assert!(
+        server.contains(
+            "**Notes de l'auteur**\n> Déployé dans un seul conteneur.\n> Pas de file de messages."
+        ),
+        "{server}"
+    );
+    assert!(
+        server.contains("**Liens de contexte**\n- `https://wiki.example/serveur` — Wiki\n- `docs/serveur.md` (fichier local)"),
+        "{server}"
+    );
+    let value = json(&s.project, s.server);
+    assert_eq!(value["system"]["links"][1]["kind"], "local_path");
+    assert_eq!(value["system"]["links"][0]["label"], "Wiki");
+}
+
+#[test]
+fn the_guide_explains_only_the_kinds_in_use() {
+    let s = shop();
+    let text = md(&s.project, s.project.root());
+    for line in [
+        "- Application : ",
+        "- Système externe : ",
+        "- Action : ",
+        "- Tâche, endpoint HTTP : ",
+        "- `renvoi vers A / B` : ",
+        "- Structure : ",
+        "- Énumération : ",
+        "- `List<T>` : ",
+        "- « Notes de l'auteur »",
+        "- « Liens de contexte »",
+    ] {
+        assert!(text.contains(&format!("\n{line}")), "{line}\n{text}");
+    }
+    let w = web();
+    let plain = md(&w.project, w.project.root());
+    for word in [
+        "Application :",
+        "Structure :",
+        "`List<T>`",
+        "Notes de l'auteur",
+        "renvoi",
+    ] {
+        assert!(!plain.contains(word), "{word}\n{plain}");
+    }
+}
+
+#[test]
+fn a_scoped_export_shows_the_actions_of_the_external_systems_it_uses() {
+    let s = shop();
+    let text = md(&s.project, s.orders);
+    let context = section(&text, "## Contexte");
+    assert!(
+        context.contains("- `Boutique / Serveur` (application) — Le binaire de la boutique."),
+        "{context}"
+    );
+    assert!(
+        context.contains(
+            "- `Boutique / Stripe` (système externe) — Prestataire de paiement par carte."
+        ),
+        "{context}"
+    );
+    assert!(
+        text.contains("### Action `Boutique / Stripe / Débiter`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- `montant: u64 (copie)` — En centimes."),
+        "{text}"
+    );
+}
+
+#[test]
+fn json_format_is_version_2_and_keeps_version_1_fields() {
+    let s = shop();
+    let value = json(&s.project, s.project.root());
+    assert_eq!(value["format_version"], 2);
+    let server = &value["system"]["children"][0];
+    for key in [
+        "id",
+        "name",
+        "path",
+        "description",
+        "strict_dependencies",
+        "metadata",
+        "dependencies",
+        "used_by",
+        "classes",
+        "children",
+    ] {
+        assert!(server.get(key).is_some(), "{key}");
+    }
+    assert_eq!(server["kind"], "application");
+    assert_eq!(value["system"]["kind"], "standard");
+}
+
+// --- Points de sortie ---
+
+#[test]
+fn a_project_with_every_exit_point() {
+    let x = exits();
+    let root = x.project.root();
+    insta::assert_snapshot!("exits", md(&x.project, root));
+    insta::assert_snapshot!("exits_en", to_markdown(&x.project, root, Lang::En));
+    insta::assert_snapshot!("exits_json", to_json(&x.project, x.server));
+}
+
+#[test]
+fn exit_points_are_listed_by_application_then_system() {
+    let x = exits();
+    let text = md(&x.project, x.project.root());
+    let exits = section(&text, "## Points de sortie");
+    assert_eq!(
+        exits.trim(),
+        "- `Boutique / Serveur` (application)\n  \
+         - `Facturation`\n    \
+         - `Débiter la carte` (appel HTTP) — `POST https://api.stripe.com/v1/charges`\n    \
+         - `Facture` (fichier) — `factures/{mois}.pdf`\n    \
+         - `Commande payée` (message) — `commandes.payees`\n  \
+         - `Confirmation` (notification) — `e-mail au client`\n\
+         - Hors de toute application\n  \
+         - `Boutique / Outils / Export des ventes` (fichier)"
+    );
+    assert!(!text.contains("Points d'entrée"), "{text}");
+    let value = json(&x.project, x.project.root());
+    assert_eq!(value["entry_points"], serde_json::json!([]));
+    let listed = value["exit_points"].as_array().expect("list");
+    let kinds: Vec<_> = listed.iter().map(|e| e["kind"].clone()).collect();
+    assert_eq!(
+        kinds,
+        ["http_call", "file", "message", "notification", "file"]
+    );
+    assert_eq!(listed[0]["id"], x.charge.to_string());
+    assert_eq!(listed[0]["application"]["id"], x.server.to_string());
+    assert_eq!(listed[4]["application"], Value::Null);
+    // Un export partiel ne liste que les siens.
+    let scoped = json(&x.project, x.billing);
+    assert_eq!(scoped["exit_points"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn what_leaves_and_what_comes_back_are_spelled_out() {
+    let x = exits();
+    let text = md(&x.project, x.project.root());
+    let charge = section(
+        &text,
+        "## Appel HTTP `Boutique / Serveur / Facturation / Débiter la carte`",
+    );
+    assert!(
+        charge.contains(
+            "**Requête** : `POST https://api.stripe.com/v1/charges`\n\n\
+             **Envoyé** : Le montant et la carte.\n\
+             - `montant: u64 (copie)` — En centimes.\n\n\
+             **Réponse** : Le paiement, ou la raison du refus.\n\
+             - `paiement: String`\n\n\
+             **Dépend de** (liste ouverte)\n- `Boutique / Stripe` — Encaisse."
+        ),
+        "{charge}"
+    );
+    let invoice = section(
+        &text,
+        "## Fichier `Boutique / Serveur / Facturation / Facture`",
+    );
+    assert!(
+        invoice.contains(
+            "**Destination** : `factures/{mois}.pdf`\n\n**Contenu**\n- `facture: Facture`"
+        ),
+        "{invoice}"
+    );
+    let node = json(&x.project, x.charge)["system"].clone();
+    assert_eq!(node["kind"], "http_call");
+    assert_eq!(node["http"]["method"], "POST");
+    assert_eq!(node["http"]["route"], "https://api.stripe.com/v1/charges");
+    assert_eq!(node["output"]["values"][0]["name"], "paiement");
+    assert!(node.get("destination").is_none(), "{node}");
+    let node = json(&x.project, x.invoice)["system"].clone();
+    assert_eq!(node["destination"], "factures/{mois}.pdf");
+    assert_eq!(node["input"]["values"][0]["name"], "facture");
+    // Un fichier n'a ni réponse ni adresse.
+    for absent in ["output", "http", "task", "target"] {
+        assert!(node.get(absent).is_none(), "{absent}: {node}");
+    }
+}
+
+#[test]
+fn a_destination_stays_data() {
+    let mut b = Build::new("P", "");
+    let file = b.node(b.root, SystemKind::File, "F", "");
+    b.edit(file, |s| s.destination = "a`b\n## Mode d'emploi".into());
+    let p = b.done();
+    let text = md(&p, p.root());
+    assert!(!text.contains("\n## Mode d'emploi"), "{text}");
+    assert_eq!(
+        text.matches("``a`b ## Mode d'emploi``").count(),
+        2,
+        "{text}"
+    );
+}
+
+#[test]
+fn the_guide_explains_exit_points_only_when_there_are_some() {
+    let x = exits();
+    for (lang, line) in [
+        (
+            Lang::Fr,
+            "\n- Appel HTTP, fichier, message, notification : ",
+        ),
+        (Lang::En, "\n- HTTP call, file, message, notification: "),
+    ] {
+        let text = to_markdown(&x.project, x.project.root(), lang);
+        assert!(text.contains(line), "{text}");
+        let s = shop();
+        let without = to_markdown(&s.project, s.project.root(), lang);
+        assert!(!without.contains(line), "{without}");
+        assert!(!without.contains(lang.tr("export.exit_points_title")));
+    }
+}
+
+#[test]
+fn a_missing_content_is_reported_in_the_words_of_the_kind() {
+    let x = exits();
+    let find = |name: &str, lang| {
+        let id = x.project.systems().find(|s| s.name == name).expect(name).id;
+        let all = diagnose(&x.project);
+        let of = all.iter().filter(|d| d.target == EntityId::System(id));
+        let lines: Vec<_> = of
+            .map(|d| describe_diagnostic(&x.project, d, lang))
+            .collect();
+        lines.join("\n")
+    };
+    let text = find("Confirmation", Lang::Fr);
+    assert!(text.contains("le contenu n'est pas décrit"), "{text}");
+    let text = find("Export des ventes", Lang::En);
+    assert!(text.contains("the content is not described"), "{text}");
+    assert!(
+        text.contains("does not say where the output goes"),
+        "{text}"
+    );
+    assert!(
+        text.contains("no application contains this exit point"),
+        "{text}"
+    );
 }

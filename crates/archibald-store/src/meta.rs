@@ -6,7 +6,7 @@
 //! sait plus ouvrir, pour dire quelle version l'ouvrira. On ajoute des clés ; on n'en retire, n'en
 //! renomme, ni n'en change le format d'aucune. Voir `docs/lanceur-et-versions.md`.
 
-use crate::sql::{Conn, Dialect, Result, TxMode, Value};
+use crate::sql::{Connection, Dialect, Result, TransactionMode, corrupt};
 use crate::{Location, Store, StoreError, schema};
 use std::fmt;
 use std::str::FromStr;
@@ -30,7 +30,7 @@ pub struct ProjectInfo {
     /// Format des données (voir [`crate::FORMAT`]).
     pub format: i64,
     /// Version de l'application sur laquelle le projet est figé.
-    pub pin: Option<Pin>,
+    pub pin: Option<PinnedVersion>,
     /// La proposition de figer le projet a déjà été faite.
     pub pin_offered: bool,
 }
@@ -38,29 +38,29 @@ pub struct ProjectInfo {
 /// Version figée : majeure et mineure seulement, car les correctifs restent toujours libres (ils ne
 /// changent jamais le format). S'écrit `0.3`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Pin {
+pub struct PinnedVersion {
     pub major: u64,
     pub minor: u64,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid version: expected MAJOR.MINOR, such as 0.3")]
-pub struct InvalidPin;
+pub struct InvalidPinnedVersion;
 
-impl FromStr for Pin {
-    type Err = InvalidPin;
+impl FromStr for PinnedVersion {
+    type Err = InvalidPinnedVersion;
 
-    fn from_str(s: &str) -> std::result::Result<Self, InvalidPin> {
+    fn from_str(s: &str) -> std::result::Result<Self, InvalidPinnedVersion> {
         // Strict, comme le contrat : un zéro de tête ou une espace rendraient deux écritures
         // différentes de la même version.
         let number = |part: &str| {
             let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
             if !digits || (part.len() > 1 && part.starts_with('0')) {
-                return Err(InvalidPin);
+                return Err(InvalidPinnedVersion);
             }
-            part.parse().map_err(|_| InvalidPin)
+            part.parse().map_err(|_| InvalidPinnedVersion)
         };
-        let (major, minor) = s.split_once('.').ok_or(InvalidPin)?;
+        let (major, minor) = s.split_once('.').ok_or(InvalidPinnedVersion)?;
         Ok(Self {
             major: number(major)?,
             minor: number(minor)?,
@@ -68,7 +68,7 @@ impl FromStr for Pin {
     }
 }
 
-impl fmt::Display for Pin {
+impl fmt::Display for PinnedVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}", self.major, self.minor)
     }
@@ -88,6 +88,8 @@ const DATA_TABLES: &[&str] = &[
     "parameters",
     "return_values",
     "type_references",
+    "io_values",
+    "context_links",
     "transactions",
     "transaction_snapshots",
     "commits",
@@ -110,7 +112,7 @@ pub fn member_grants(role: &str) -> String {
 }
 
 /// Lit le format et les paramètres, sans rien supposer du reste du schéma.
-pub(crate) fn read_info(c: &mut Conn) -> Result<ProjectInfo> {
+pub(crate) fn read_project_info(c: &mut Connection) -> Result<ProjectInfo> {
     if !schema::project_exists(c)? {
         return Err(StoreError::NotAProject);
     }
@@ -120,7 +122,7 @@ pub(crate) fn read_info(c: &mut Conn) -> Result<ProjectInfo> {
         pin: None,
         pin_offered: false,
     };
-    if !table_present(c)? {
+    if !has_settings_table(c)? {
         // Projet d'avant les paramètres : ni figé, ni proposé.
         return Ok(info);
     }
@@ -130,7 +132,7 @@ pub(crate) fn read_info(c: &mut Conn) -> Result<ProjectInfo> {
             KEY_PIN => {
                 let pin = value
                     .parse()
-                    .map_err(|_| StoreError::Corrupt("invalid pinned version".into()))?;
+                    .map_err(|_| corrupt("invalid pinned version"))?;
                 info.pin = Some(pin);
             }
             KEY_PIN_OFFERED => info.pin_offered = value == "1",
@@ -143,8 +145,8 @@ pub(crate) fn read_info(c: &mut Conn) -> Result<ProjectInfo> {
 
 /// La table existe-t-elle, exactement telle que le contrat la définit ? Une table déguisée
 /// (colonnes en plus, autre nature) est refusée plutôt que lue.
-fn table_present(c: &mut Conn) -> Result<bool> {
-    let disguised = || StoreError::Corrupt("unexpected archibald_meta table".into());
+fn has_settings_table(c: &mut Connection) -> Result<bool> {
+    let disguised = || corrupt("unexpected archibald_meta table");
     match c.dialect() {
         Dialect::Sqlite => {
             let rows = c.query(
@@ -175,15 +177,9 @@ fn table_present(c: &mut Conn) -> Result<bool> {
             }
             let columns = rows
                 .iter()
-                .map(|r| Ok((r.text(0)?, r.text(1)?)))
+                .map(|r| Ok(format!("{} {}", r.text(0)?, r.text(1)?)))
                 .collect::<Result<Vec<_>>>()?;
-            let expected = [("key", "text"), ("value", "text")];
-            if columns.len() != expected.len()
-                || columns
-                    .iter()
-                    .zip(expected)
-                    .any(|((n, t), (en, et))| n != en || t != et)
-            {
+            if columns != ["key text", "value text"] {
                 return Err(disguised());
             }
             Ok(true)
@@ -191,7 +187,7 @@ fn table_present(c: &mut Conn) -> Result<bool> {
     }
 }
 
-fn set(c: &mut Conn, key: &str, value: Option<&str>) -> Result<()> {
+fn write_setting(c: &mut Connection, key: &str, value: Option<&str>) -> Result<()> {
     c.execute("DELETE FROM archibald_meta WHERE key = ?", &[key.into()])?;
     if let Some(value) = value {
         c.execute(
@@ -205,21 +201,10 @@ fn set(c: &mut Conn, key: &str, value: Option<&str>) -> Result<()> {
 impl Store {
     /// Format et paramètres d'un projet, sans l'ouvrir ni le modifier, quelle que soit la version
     /// qui l'a écrit (plus ancienne ou plus récente).
-    pub fn inspect(location: &Location) -> std::result::Result<ProjectInfo, StoreError> {
-        let mut conn = match location {
-            Location::Sqlite(path) => {
-                if !path.is_file() {
-                    return Err(StoreError::NotAProject);
-                }
-                Conn::open_sqlite(path, crate::sql::FileAccess::Read)?
-            }
-            Location::Postgres(cfg) => Conn::connect_postgres(cfg, true)?,
-        };
-        conn.transaction(TxMode::Read, read_info)
-            .map_err(|e| match e {
-                e if e.is_not_a_database() => StoreError::NotAProject,
-                e => e,
-            })
+    pub fn read_info_without_opening(location: &Location) -> Result<ProjectInfo> {
+        Connection::open_existing(location, true)?
+            .transaction(TransactionMode::Read, read_project_info)
+            .map_err(StoreError::or_not_a_project)
     }
 
     /// Une base d'équipe (PostgreSQL), plutôt qu'un fichier à soi.
@@ -228,26 +213,26 @@ impl Store {
     }
 
     /// Format et paramètres du projet ouvert.
-    pub fn info(&mut self) -> std::result::Result<ProjectInfo, StoreError> {
-        self.read(|conn| conn.transaction(TxMode::Read, read_info))
+    pub fn read_info(&mut self) -> Result<ProjectInfo> {
+        self.read(|conn| conn.transaction(TransactionMode::Read, read_project_info))
     }
 
     /// Fige le projet sur une version (majeure et mineure) de l'application, ou le défige.
     /// PostgreSQL : réservé au responsable ; un membre reçoit le refus du serveur.
-    pub fn set_pin(&mut self, pin: Option<Pin>) -> std::result::Result<(), StoreError> {
+    pub fn set_pinned_version(&mut self, pin: Option<PinnedVersion>) -> Result<()> {
         let value = pin.map(|p| p.to_string());
-        self.in_write(|c, _| set(c, KEY_PIN, value.as_deref()))
+        self.in_write_transaction(|c, _| write_setting(c, KEY_PIN, value.as_deref()))
     }
 
     /// Note que la proposition de figer le projet a été faite, pour ne pas la refaire.
-    pub fn mark_pin_offered(&mut self) -> std::result::Result<(), StoreError> {
-        self.in_write(|c, _| set(c, KEY_PIN_OFFERED, Some("1")))
+    pub fn mark_pin_offered(&mut self) -> Result<()> {
+        self.in_write_transaction(|c, _| write_setting(c, KEY_PIN_OFFERED, Some("1")))
     }
 
     /// Peut-on mettre ce projet à jour et changer ses paramètres ? SQLite : oui dès qu'on l'a
     /// ouvert en écriture. PostgreSQL : seulement le propriétaire des tables (ou un rôle qui en
     /// hérite), car lui seul peut les modifier.
-    pub fn is_maintainer(&mut self) -> std::result::Result<bool, StoreError> {
+    pub fn is_maintainer(&mut self) -> Result<bool> {
         if self.read_only {
             return Ok(false);
         }
@@ -259,26 +244,26 @@ impl Store {
 
     /// Ce projet, quel que soit son format, peut-il être mis à jour par qui l'ouvre ? À demander
     /// avant de proposer la mise à jour. SQLite : si le fichier n'est pas en lecture seule.
-    pub fn may_upgrade(location: &Location) -> std::result::Result<bool, StoreError> {
+    pub fn can_upgrade_format(location: &Location) -> Result<bool> {
         match location {
             Location::Sqlite(path) => {
                 let metadata = std::fs::metadata(path).map_err(|_| StoreError::NotAProject)?;
                 Ok(!metadata.permissions().readonly())
             }
             Location::Postgres(cfg) => {
-                let mut store = Self::over(Conn::connect_postgres(cfg, true)?);
+                let mut store = Self::from_connection(Connection::connect_postgres(cfg, true)?);
                 store.owns_tables()
             }
         }
     }
 
-    fn owns_tables(&mut self) -> std::result::Result<bool, StoreError> {
+    fn owns_tables(&mut self) -> Result<bool> {
         self.read(|c| {
             // `pg_has_role` rend un booléen : converti en entier, seul type numérique lu ici.
             let rows = c.query(
                 "SELECT CASE WHEN pg_has_role(current_user, c.relowner, 'USAGE') THEN 1 ELSE 0 END \
                  FROM pg_class c WHERE c.oid = to_regclass(?)",
-                &[Value::from("schema_version")],
+                &["schema_version".into()],
             )?;
             Ok(rows.first().map(|r| r.int(0)).transpose()?.unwrap_or(0) == 1)
         })
@@ -292,10 +277,8 @@ mod tests {
     /// La liste des droits doit couvrir chaque table d'un projet, sans en oublier ni en inventer.
     #[test]
     fn grants_cover_every_table() {
-        let mut conn = Conn::sqlite_in_memory().unwrap();
-        for script in schema::MIGRATIONS {
-            conn.batch(script).unwrap();
-        }
+        let mut conn = Connection::sqlite_in_memory().unwrap();
+        schema::migrate_to(&mut conn, crate::FORMAT).unwrap();
         let rows = conn
             .query(
                 "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",

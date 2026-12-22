@@ -35,9 +35,9 @@ fn trap() -> Trap {
     ]));
     let (mut store, _) = Store::create(&location, &project).unwrap();
     let by = Signature::default();
-    let id = store.begin(&by).unwrap().transaction.id;
+    let id = store.begin_transaction(&by).unwrap().transaction.id;
     let rename = ChangeSet(vec![Change::updated(b, renamed)]);
-    store.commit_to(id, 0, &rename, &by).unwrap();
+    store.commit_to_transaction(id, 0, &rename, &by).unwrap();
     Trap {
         _dir: dir,
         path,
@@ -115,7 +115,8 @@ fn unsound_contents_are_refused() {
         ("type inconnu", |_| {
             let (id, ghost) = (AttributeId::new(), ClassId::new());
             format!(
-                "INSERT INTO attributes SELECT '{id}', id, 'x', '', NULL, 'copy', 0 FROM classes;
+                "INSERT INTO attributes (id, class_id, name, description, type_external, passing, sort_order)
+                 SELECT '{id}', id, 'x', '', NULL, 'copy', 0 FROM classes;
                  INSERT INTO type_references (attribute_id, target_class_id)
                  VALUES ('{id}', '{ghost}');"
             )
@@ -152,7 +153,8 @@ fn unsound_contents_are_refused() {
             for _ in 0..5_000 {
                 let id = SystemId::new();
                 sql += &format!(
-                    "INSERT INTO systems VALUES ('{id}', '{parent}', 0, 's', '', 0, 0, 0);"
+                    "INSERT INTO systems (id, parent_id, is_root, name, description, \
+                     strict_dependencies, pos_x, pos_y) VALUES ('{id}', '{parent}', 0, 's', '', 0, 0, 0);"
                 );
                 parent = id;
             }
@@ -190,10 +192,10 @@ fn an_unsound_transaction_is_refused_alone() {
             .unwrap();
         let (mut store, snapshot) = Store::open(&t.location).unwrap();
         assert_eq!(snapshot.project, t.project);
-        let read = store.transaction(t.transaction);
+        let read = store.read_transaction(t.transaction);
         assert!(matches!(read, Err(StoreError::Corrupt(_))), "{read:?}");
         // On peut encore s'en débarrasser.
-        assert_eq!(store.transactions(true).unwrap().len(), 1);
+        assert_eq!(store.list_transactions(true).unwrap().len(), 1);
     }
     let mut entities = t.project.entities();
     entities.retain(|e| e.id() != EntityId::System(t.a) && e.id() != EntityId::System(t.b));
@@ -203,9 +205,9 @@ fn an_unsound_transaction_is_refused_alone() {
         .execute("UPDATE transaction_snapshots SET entities = ?1", [json])
         .unwrap();
     let (mut store, _) = Store::open(&t.location).unwrap();
-    let read = store.transaction(t.transaction);
+    let read = store.read_transaction(t.transaction);
     assert!(matches!(read, Err(StoreError::Corrupt(_))), "{read:?}");
-    store.discard(t.transaction).unwrap();
+    store.discard_transaction(t.transaction).unwrap();
 }
 
 #[test]
@@ -216,14 +218,24 @@ fn wild_positions_are_tamed() {
     let position = snapshot.project.system(t.a).unwrap().position;
     assert_eq!(position, Position::new(0.0, 0.0));
     t.sql("UPDATE systems SET pos_x = 5e7, pos_y = -5e7 WHERE is_root = 0");
-    let position = store.load().unwrap().project.system(t.a).unwrap().position;
+    let position = store
+        .read_project()
+        .unwrap()
+        .project
+        .system(t.a)
+        .unwrap()
+        .position;
     assert_eq!(position, Position::new(1.0e6, -1.0e6));
     // Ce que l'ancienne version a pu écrire dans une transaction se relit.
-    let id = store.begin(&Signature::default()).unwrap().transaction.id;
+    let id = store
+        .begin_transaction(&Signature::default())
+        .unwrap()
+        .transaction
+        .id;
     let raw = t.raw();
     let json = "UPDATE transaction_snapshots SET entities = replace(entities, 'x\":1000000.0', 'x\":null')";
     raw.execute(json, []).unwrap();
-    let read = store.transaction(id).unwrap().base;
+    let read = store.read_transaction(id).unwrap().base;
     assert_eq!(read.system(t.a).unwrap().position.x, 0.0);
 }
 
@@ -299,14 +311,16 @@ fn late_triggers_never_run_but_cascades_do() {
     let mut after = before.clone();
     after.name = "B3".into();
     store
-        .commit(&ChangeSet(vec![Change::updated(before, after)]))
+        .commit_to_main(&ChangeSet(vec![Change::updated(before, after)]))
         .unwrap();
-    let project = store.load().unwrap().project;
+    let project = store.read_project().unwrap().project;
     assert!(project.systems().all(|s| s.description.is_empty()));
     // Les cascades des clés étrangères restent, elles, indispensables.
     let a = t.project.system(t.a).unwrap().clone();
-    store.commit(&ChangeSet(vec![Change::deleted(a)])).unwrap();
-    assert_eq!(store.load().unwrap().project.classes().count(), 0);
+    store
+        .commit_to_main(&ChangeSet(vec![Change::deleted(a)]))
+        .unwrap();
+    assert_eq!(store.read_project().unwrap().project.classes().count(), 0);
 }
 
 #[test]
@@ -328,17 +342,17 @@ fn exhausted_counters_are_corrupt() {
     let mut after = before.clone();
     after.name = "B3".into();
     let changes = ChangeSet(vec![Change::updated(before, after)]);
-    let r = store.commit(&changes);
+    let r = store.commit_to_main(&changes);
     assert!(matches!(r, Err(StoreError::Corrupt(_))), "{r:?}");
     t.sql(&format!(
         "UPDATE sync_state SET revision = 1, transactions = {max}"
     ));
-    let r = store.begin(&Signature::default());
+    let r = store.begin_transaction(&Signature::default());
     assert!(matches!(r, Err(StoreError::Corrupt(_))), "{r:?}");
     t.sql(&format!(
         "UPDATE sync_state SET transactions = 1; UPDATE transactions SET commit_count = {max}"
     ));
-    let r = store.commit_to(t.transaction, max, &changes, &Signature::default());
+    let r = store.commit_to_transaction(t.transaction, max, &changes, &Signature::default());
     assert!(matches!(r, Err(StoreError::Corrupt(_))), "{r:?}");
 }
 
@@ -352,24 +366,24 @@ fn read_only_never_writes() {
     let none = ChangeSet::default();
     let (id, revision) = (t.transaction, snapshot.revision);
     let refused = [
-        store.commit(&none).err(),
-        store.commit_expecting(revision, &none).err(),
-        store.begin(&by).err(),
-        store.commit_to(id, 1, &none, &by).err(),
-        store.submit(id).err(),
-        store.discard(id).err(),
-        store.apply(id, 1, revision, &none, &by).err(),
+        store.commit_to_main(&none).err(),
+        store.commit_at_revision(revision, &none).err(),
+        store.begin_transaction(&by).err(),
+        store.commit_to_transaction(id, 1, &none, &by).err(),
+        store.submit_transaction(id).err(),
+        store.discard_transaction(id).err(),
+        store.apply_transaction(id, 1, revision, &none, &by).err(),
     ];
     for error in refused {
         assert!(matches!(error, Some(StoreError::ReadOnly)), "{error:?}");
     }
     assert!(store.history(None, 5).unwrap().is_empty());
-    assert_eq!(store.transactions(false).unwrap().len(), 1);
-    assert_eq!(store.transaction(id).unwrap().transaction.commits, 1);
+    assert_eq!(store.list_transactions(false).unwrap().len(), 1);
+    assert_eq!(store.read_transaction(id).unwrap().transaction.commits, 1);
     // Un autre écrit : le lecteur le voit.
     let (mut writer, _) = Store::open(&t.location).unwrap();
-    writer.discard(id).unwrap();
-    assert!(store.transactions(false).unwrap().is_empty());
+    writer.discard_transaction(id).unwrap();
+    assert!(store.list_transactions(false).unwrap().is_empty());
     drop(store);
     drop(writer);
 
@@ -378,4 +392,78 @@ fn read_only_never_writes() {
     assert_eq!(before.len(), bytes.len());
     drop(Store::open_read_only(&t.location).unwrap());
     assert!(std::fs::read(&t.path).unwrap() == before);
+}
+
+/// Champs du format 5 : un genre inconnu, un type trop profond ou illisible, une cible absente
+/// donnent `Corrupt`, jamais une panique ni un débordement de pile.
+#[test]
+fn hostile_kinds_and_types_are_corrupt() {
+    fn nested(depth: usize) -> String {
+        "{\"List\":".repeat(depth - 1) + "\"Unspecified\"" + &"}".repeat(depth - 1)
+    }
+    let attribute = |shape: &str| {
+        format!(
+            "INSERT INTO attributes (id, class_id, name, description, type_external, passing, \
+             sort_order, comment, type_shape) \
+             SELECT '{}', id, 'x', '', NULL, 'copy', 0, '', '{shape}' FROM classes;",
+            AttributeId::new()
+        )
+    };
+    let traps: Vec<(&str, String)> = vec![
+        (
+            "genre de système inconnu",
+            "UPDATE systems SET kind = 'sorcier';".into(),
+        ),
+        (
+            "genre de classe inconnu",
+            "UPDATE classes SET kind = 'trait';".into(),
+        ),
+        (
+            "méthode HTTP inconnue",
+            "UPDATE systems SET http_method = 'BREW';".into(),
+        ),
+        ("type trop profond", attribute(&nested(MAX_TYPE_DEPTH + 1))),
+        ("type démesuré", attribute(&nested(5_000))),
+        ("type illisible", attribute("pas du JSON")),
+        ("type d'un autre genre", attribute("{\"Tuple\":[]}")),
+    ];
+    let t = trap();
+    let a = t.a;
+    let mut traps = traps;
+    traps.push((
+        "cible absente",
+        format!(
+            "UPDATE systems SET kind = 'reference', target_id = '{}' WHERE id = '{a}';",
+            SystemId::new()
+        ),
+    ));
+    traps.push((
+        "cible qui est elle-même une référence",
+        format!("UPDATE systems SET kind = 'reference', target_id = '{a}' WHERE id = '{a}';"),
+    ));
+    traps.push((
+        "lien d'un genre inconnu",
+        format!(
+            "INSERT INTO context_links (id, system_id, class_id, kind, target, label, sort_order) \
+             VALUES ('{}', '{a}', NULL, 'ftp', 'x', '', 0);",
+            ContextLinkId::new()
+        ),
+    ));
+    traps.push((
+        "sens d'entrée inconnu",
+        format!(
+            "INSERT INTO io_values (id, owner_id, direction, name, description, comment, \
+             type_external, type_shape, passing, sort_order) \
+             VALUES ('{}', '{a}', 'travers', 'v', '', '', NULL, NULL, 'copy', 0);",
+            IoValueId::new()
+        ),
+    ));
+    drop(t);
+    for (what, sql) in traps {
+        let t = trap();
+        // Les identifiants de A changent d'un piège à l'autre : on les remplace.
+        let sql = sql.replace(&a.to_string(), &t.a.to_string());
+        t.sql(&sql);
+        t.is_corrupt(what);
+    }
 }

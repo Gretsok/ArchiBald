@@ -1,29 +1,38 @@
 //! Panneau de droite : tout ce qu'on peut lire et modifier de la sélection.
 
+#[cfg(test)]
+mod bench;
 mod class;
+mod context_links;
+mod dependencies;
 mod dependency;
 mod fields;
-mod links;
+mod io;
+mod kind;
 mod members;
 mod metadata;
-mod multi;
 mod removed;
+mod several_nodes;
 mod system;
+
+// Appelé par l'écran d'édition dès qu'un projet est ouvert : sans cela, l'inspecteur ne
+// propose pas de chemin local.
+pub use context_links::set_project_location;
+// Le choix de la cible d'un nouveau renvoi suit les mêmes règles que l'inspecteur.
+pub(crate) use kind::{TargetRefusal, refusal_key, target_refusal};
 
 use crate::{
     action::{Action, PickerPurpose},
-    draft::{FieldKey, Slot},
+    draft::{EditedProperty, FieldKey},
     icons::Icon,
     motion,
-    text_field::{Field, FieldState, Label},
+    text_field::{Field, FieldEditing, Label},
     types::ClassLabels,
     widgets,
 };
 use archibald_canvas::theme::motion::ease_out;
 use archibald_canvas::{Selection, theme::Palette};
-use archibald_core::{
-    ClassId, Command, DependencyId, Entity, EntityId, NodeId, Passing, Project, SystemId,
-};
+use archibald_core::{ClassId, Command, DependencyId, Entity, EntityId, NodeId, Project, SystemId};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
 use egui::{Margin, ScrollArea, Ui, collapsing_header::CollapsingState, emath::TSTransform, vec2};
@@ -32,14 +41,14 @@ use std::collections::{BTreeSet, HashSet};
 /// Fondu d'un élément à l'autre.
 const SWITCH: f32 = 0.18;
 
-pub struct View<'a> {
+pub struct InspectorView<'a> {
     pub project: &'a Project,
     /// Le même, avec ce que la transaction ouverte a supprimé.
     pub shown: &'a Project,
     pub labels: &'a ClassLabels,
     pub lang: Lang,
     pub palette: &'a Palette,
-    pub fields: FieldState<'a>,
+    pub fields: FieldEditing<'a>,
     /// Membres et champs dépliés.
     pub expanded: &'a mut HashSet<EntityId>,
     pub out: &'a mut Vec<Action>,
@@ -47,7 +56,7 @@ pub struct View<'a> {
 
 /// Ce que montre l'inspecteur pour cette sélection.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Subject {
+pub enum InspectedSubject {
     /// Rien n'est sélectionné : le système dont le graphe est ouvert.
     Open(SystemId),
     System(SystemId),
@@ -58,8 +67,8 @@ pub enum Subject {
     Removed(Selection),
 }
 
-impl Subject {
-    pub fn of(selection: &Selection, open: SystemId) -> Self {
+impl InspectedSubject {
+    pub fn from_selection(selection: &Selection, open: SystemId) -> Self {
         if let Some(dependency) = selection.dependency {
             return Self::Dependency(dependency);
         }
@@ -72,11 +81,12 @@ impl Subject {
     }
 }
 
-impl<'a> View<'a> {
-    pub fn show(&mut self, ui: &mut Ui, subject: &Subject) {
+impl<'a> InspectorView<'a> {
+    pub fn show(&mut self, ui: &mut Ui, subject: &InspectedSubject) {
         let key = format!("{subject:?}");
         // Passer d'un élément à l'autre : le nouveau monte un peu en fondu. Rien n'attend la fin.
-        let arrival = motion::appear(ui.ctx(), ui.scope_id().with(("subject", &key)), SWITCH);
+        let arrival =
+            motion::appearance_progress(ui.ctx(), ui.scope_id().with(("subject", &key)), SWITCH);
         let eased = ease_out(arrival);
         ScrollArea::vertical()
             // Chaque élément garde sa propre position de défilement.
@@ -85,7 +95,7 @@ impl<'a> View<'a> {
             .show(ui, |ui| {
                 ui.multiply_opacity(eased);
                 let rise = TSTransform::from_translation(vec2(0.0, 6.0 * (1.0 - eased)));
-                motion::painted(ui, rise, |ui| {
+                motion::paint_transformed(ui, rise, |ui| {
                     egui::Frame::new()
                         .inner_margin(Margin {
                             left: 20,
@@ -94,12 +104,14 @@ impl<'a> View<'a> {
                             bottom: 28,
                         })
                         .show(ui, |ui| match subject {
-                            Subject::Open(id) => self.system(ui, *id, true),
-                            Subject::System(id) => self.system(ui, *id, false),
-                            Subject::Class(id) => self.class(ui, *id),
-                            Subject::Dependency(id) => self.dependency(ui, *id),
-                            Subject::Several(nodes) => self.several(ui, nodes),
-                            Subject::Removed(selection) => self.removed(ui, selection),
+                            InspectedSubject::Open(id) => self.show_system(ui, *id, true),
+                            InspectedSubject::System(id) => self.show_system(ui, *id, false),
+                            InspectedSubject::Class(id) => self.show_class(ui, *id),
+                            InspectedSubject::Dependency(id) => self.show_dependency(ui, *id),
+                            InspectedSubject::Several(nodes) => self.show_several_nodes(ui, nodes),
+                            InspectedSubject::Removed(selection) => {
+                                self.show_removed(ui, selection)
+                            }
                         });
                 });
             });
@@ -109,24 +121,34 @@ impl<'a> View<'a> {
         self.lang.tr(key)
     }
 
-    fn name(&self, name: &str) -> String {
+    /// Texte traduit qui parle de l'élément `name`.
+    fn tr_about(&self, key: &'static str, name: &str) -> String {
+        self.lang.tr_with(key, &[("name", name)])
+    }
+
+    fn shown_name(&self, name: &str) -> String {
         display_name(self.lang, name)
     }
 
     fn system_name(&self, id: SystemId) -> String {
-        self.name(self.project.system(id).map_or("", |s| &s.name))
+        self.shown_name(self.project.system(id).map_or("", |s| &s.name))
     }
 
-    fn execute(&mut self, command: Command) {
-        self.out.push(Action::Execute(command));
+    /// Rien n'est demandé quand la modification ne changerait rien (`None`).
+    fn execute(&mut self, command: impl Into<Option<Command>>) {
+        self.out.extend(command.into().map(Action::Execute));
     }
 
-    fn update(&mut self, entity: impl Into<Entity>) {
-        self.execute(Command::Update(entity.into()));
+    /// Demande la mise à jour de `entity`, modifié par `edit` : le projet affiché, lui, ne change
+    /// qu'en passant par une commande.
+    fn update<E: Clone + Into<Entity>>(&mut self, entity: &E, edit: impl FnOnce(&mut E)) {
+        let mut edited = entity.clone();
+        edit(&mut edited);
+        self.execute(Command::Update(edited.into()));
     }
 
     /// Genre de l'élément, sous son icône, et menu de ses actions secondaires.
-    fn header(
+    fn show_header(
         &mut self,
         ui: &mut Ui,
         kind: &str,
@@ -135,10 +157,10 @@ impl<'a> View<'a> {
     ) {
         let more = self.tr("inspector.more");
         let palette = self.palette;
-        widgets::row(
+        widgets::row_with_trailing_control(
             ui,
             self,
-            widgets::CONTROL,
+            widgets::CONTROL_HEIGHT,
             |_, ui| {
                 widgets::eyebrow(ui, icon, kind, palette);
             },
@@ -149,17 +171,13 @@ impl<'a> View<'a> {
         ui.add_space(6.0);
     }
 
-    /// Le nom de l'élément affiché, en grand.
-    fn name_field(&mut self, ui: &mut Ui, target: EntityId, name: &str) {
-        let label = widgets::field_label(ui, self.tr("common.name"));
-        Field::new(
-            FieldKey::new(target, Slot::Name),
-            name,
-            Label::Visible(label),
-        )
-        .hint(self.tr("common.unnamed"))
-        .strong()
-        .show(ui, &mut self.fields);
+    /// Le nom de l'élément affiché, en grand. `hint` : ce qu'il vaut quand il est vide.
+    fn name_field(&mut self, ui: &mut Ui, target: EntityId, name: &str, hint: &str) {
+        let label = Label::Visible(widgets::field_label(ui, self.tr("common.name")));
+        Field::new(FieldKey::new(target, EditedProperty::Name), name, label)
+            .hint(hint)
+            .strong()
+            .show(ui, &mut self.fields);
     }
 
     fn description_field(
@@ -171,77 +189,114 @@ impl<'a> View<'a> {
         hint: &'static str,
     ) {
         ui.add_space(8.0);
-        let label = widgets::field_label(ui, self.tr(label));
-        Field::new(
-            FieldKey::new(target, Slot::Description),
+        let label = Label::Visible(widgets::field_label(ui, self.tr(label)));
+        self.paragraph_field(
+            ui,
+            FieldKey::new(target, EditedProperty::Description),
             text,
-            Label::Visible(label),
-        )
-        .hint(self.tr(hint))
-        .multiline()
-        .show(ui, &mut self.fields);
+            label,
+            hint,
+        );
     }
 
-    /// Description d'une ligne d'une liste : plusieurs peuvent être dépliées à la fois, son nom
-    /// accessible dit donc de quel élément elle parle.
-    fn member_description(&mut self, ui: &mut Ui, target: EntityId, text: &str, owner: &str) {
+    /// Commentaire d'un nœud : notes libres pour l'IA, plus longues que la description.
+    fn comment_section(&mut self, ui: &mut Ui, target: EntityId, text: &str, owner: &str) {
+        widgets::section(ui, self.tr("inspecting.comment"));
+        widgets::hint(ui, self.tr("inspecting.comment_help"));
+        ui.add_space(4.0);
+        let name = self.tr_about("inspecting.comment_of", owner);
+        let (key, label) = (
+            FieldKey::new(target, EditedProperty::Comment),
+            Label::Named(&name),
+        );
+        self.paragraph_field(ui, key, text, label, "inspecting.comment_hint");
+    }
+
+    /// Description et commentaire d'une ligne dépliée. Plusieurs peuvent l'être à la fois : le nom
+    /// accessible de chaque champ dit donc de quel élément, `owner`, il parle.
+    fn member_texts(
+        &mut self,
+        ui: &mut Ui,
+        target: EntityId,
+        (description, comment): (&str, &str),
+        owner: &str,
+    ) {
         ui.add_space(4.0);
         widgets::field_label(ui, self.tr("common.description"));
-        let name = self
-            .lang
-            .tr_with("inspector.description_of", &[("name", owner)]);
-        Field::new(
-            FieldKey::new(target, Slot::Description),
-            text,
+        let name = self.tr_about("inspector.description_of", owner);
+        let (key, label) = (
+            FieldKey::new(target, EditedProperty::Description),
             Label::Named(&name),
-        )
-        .hint(self.tr("inspector.member_hint"))
-        .multiline()
-        .show(ui, &mut self.fields);
+        );
+        self.paragraph_field(ui, key, description, label, "inspector.member_hint");
+        self.member_comment(ui, target, comment, owner);
+    }
+
+    fn member_comment(&mut self, ui: &mut Ui, target: EntityId, text: &str, owner: &str) {
+        ui.add_space(4.0);
+        widgets::field_label(ui, self.tr("inspecting.comment"));
+        let name = self.tr_about("inspecting.comment_of", owner);
+        let (key, label) = (
+            FieldKey::new(target, EditedProperty::Comment),
+            Label::Named(&name),
+        );
+        self.paragraph_field(ui, key, text, label, "inspecting.comment_help");
+    }
+
+    fn paragraph_field(
+        &mut self,
+        ui: &mut Ui,
+        key: FieldKey,
+        text: &str,
+        label: Label<'_>,
+        hint: &'static str,
+    ) {
+        Field::new(key, text, label)
+            .hint(self.tr(hint))
+            .multiline()
+            .show(ui, &mut self.fields);
+    }
+
+    /// Champ d'une ligne sans étiquette propre : `name` est son nom accessible.
+    fn line_field(
+        &mut self,
+        ui: &mut Ui,
+        target: EntityId,
+        slot: EditedProperty,
+        text: &str,
+        (name, hint): (&str, &'static str),
+    ) {
+        Field::new(FieldKey::new(target, slot), text, Label::Named(name))
+            .hint(self.tr(hint))
+            .show(ui, &mut self.fields);
     }
 
     /// Champ d'ajout rapide : Entrée crée l'élément et reste prête pour le suivant.
-    fn quick_add(&mut self, ui: &mut Ui, target: EntityId, slot: Slot, name: &'static str) {
-        let name = self.tr(name);
-        Field::new(FieldKey::new(target, slot), "", Label::Named(name))
-            .hint(name)
+    fn quick_add(
+        &mut self,
+        ui: &mut Ui,
+        target: EntityId,
+        slot: EditedProperty,
+        name: &'static str,
+        hint: &'static str,
+    ) {
+        Field::new(FieldKey::new(target, slot), "", Label::Named(self.tr(name)))
+            .hint(self.tr(hint))
             .repeat()
             .show(ui, &mut self.fields);
     }
 
-    fn check(&self, ui: &mut Ui, value: bool, text: &str, explanation: &str) -> Option<bool> {
-        let mut value = value;
-        let response = widgets::checkbox(ui, &mut value, text).on_hover_text(explanation);
-        response.changed().then_some(value)
-    }
-
-    fn passing_choice(
-        &mut self,
+    /// Case à cocher ; renvoie sa nouvelle valeur si elle vient de changer.
+    fn changed_checkbox(
+        &self,
         ui: &mut Ui,
-        id: EntityId,
-        passing: Passing,
-        name: &str,
-        width: f32,
-    ) -> Option<Passing> {
-        let text = |p| match p {
-            Passing::Unspecified => self.tr("inspector.passing_none"),
-            Passing::Copy => self.tr("common.copy"),
-            Passing::Reference => self.tr("common.reference"),
-        };
-        let mut chosen = passing;
-        let combo = widgets::combo(("passing", id))
-            .selected_text(text(passing))
-            .width(width)
-            .truncate()
-            .show_ui(ui, |ui| {
-                for p in [Passing::Unspecified, Passing::Copy, Passing::Reference] {
-                    if widgets::menu_choice(ui, text(p), chosen == p) {
-                        chosen = p;
-                    }
-                }
-            });
-        combo.response.accessible_name(name);
-        (chosen != passing).then_some(chosen)
+        mut value: bool,
+        text: &'static str,
+        explanation: &'static str,
+    ) -> Option<bool> {
+        let response = widgets::checkbox(ui, &mut value, self.tr(text));
+        let response = response.on_hover_text(self.tr(explanation));
+        response.changed().then_some(value)
     }
 
     /// Entrées de menu communes : déplacer, supprimer.
@@ -256,43 +311,75 @@ impl<'a> View<'a> {
         }
     }
 
-    /// Monter, descendre, supprimer un élément d'une liste ordonnée.
-    fn list_menu(&mut self, ui: &mut Ui, ids: &[EntityId], index: usize) {
-        let last = ids.len().saturating_sub(1);
+    /// Entrées de menu d'un élément d'une liste ordonnée ; renvoie ce qu'on a choisi d'en faire.
+    fn list_edit_menu(&self, ui: &mut Ui, index: usize, count: usize) -> Option<ListEdit> {
+        let mut edit = None;
         if widgets::menu_item(ui, self.tr("inspector.move_up"), None, index > 0) {
-            let command = reorder(self.project, ids, index, index - 1);
-            self.execute(command);
+            edit = Some(ListEdit::MoveTo(index - 1));
         }
-        if widgets::menu_item(ui, self.tr("inspector.move_down"), None, index < last) {
-            let command = reorder(self.project, ids, index, index + 1);
-            self.execute(command);
+        let is_last = index + 1 >= count;
+        if widgets::menu_item(ui, self.tr("inspector.move_down"), None, !is_last) {
+            edit = Some(ListEdit::MoveTo(index + 1));
         }
         ui.separator();
         if widgets::menu_item(ui, self.tr("inspector.delete"), None, true) {
-            self.execute(Command::Delete(vec![ids[index]]));
+            edit = Some(ListEdit::Delete);
         }
+        edit
     }
 
-    /// Chevron qui déplie un élément de liste. Renvoie vrai si l'élément est déplié.
-    fn disclosure(&mut self, ui: &mut Ui, id: EntityId, name: &str) -> bool {
+    /// Ligne d'une liste ordonnée d'éléments nommés `name` : chevron qui la déplie, `content`, et
+    /// menu « ⋯ ». Renvoie vrai si l'élément est déplié.
+    fn unfoldable_row(
+        &mut self,
+        ui: &mut Ui,
+        (ids, index): (&[EntityId], usize),
+        name: &str,
+        content: impl FnOnce(&mut Self, &mut Ui),
+    ) -> bool {
+        let id = ids[index];
         let open = self.expanded.contains(&id);
+        let more = self.tr_about("inspector.more_about", name);
+        widgets::row_with_trailing_control(
+            ui,
+            self,
+            widgets::CONTROL_HEIGHT,
+            |view, ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if view.unfold_button(ui, open, name) && !view.expanded.remove(&id) {
+                    view.expanded.insert(id);
+                }
+                content(view, ui);
+            },
+            |view, ui| {
+                widgets::more_menu(ui, &more, |ui| {
+                    let command = match view.list_edit_menu(ui, index, ids.len()) {
+                        Some(ListEdit::MoveTo(to)) => reorder(view.project, ids, index, to),
+                        Some(ListEdit::Delete) => Command::Delete(vec![id]),
+                        None => return,
+                    };
+                    view.execute(command);
+                });
+            },
+        );
+        open
+    }
+
+    /// Chevron qui déplie l'élément `name` ; vrai si on vient de le presser.
+    fn unfold_button(&self, ui: &mut Ui, open: bool, name: &str) -> bool {
         let key = if open {
             "inspector.collapse"
         } else {
             "inspector.expand"
         };
-        let name = self.lang.tr_with(key, &[("name", name)]);
-        let response = widgets::disclosure(ui, open, &name);
+        let response = widgets::disclosure(ui, open, &self.tr_about(key, name));
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_expanded(open));
-        if response.clicked() && !self.expanded.remove(&id) {
-            self.expanded.insert(id);
-        }
-        open
+        response.clicked()
     }
 
     /// Contenu déplié, en retrait le long d'un filet ; il s'ouvre et se referme en glissant.
-    fn unfold(
+    fn unfolding_content(
         &mut self,
         ui: &mut Ui,
         id: EntityId,
@@ -315,10 +402,16 @@ impl<'a> View<'a> {
         });
         let shown = frame.show(ui, |ui| content(self, ui));
         let range = shown.response.rect.y_range();
-        let stroke = egui::Stroke::new(1.5, self.palette.rule);
+        let stroke = egui::Stroke::new(1.5, self.palette.separator);
         ui.painter()
             .vline(left, range.min + 2.0..=range.max - 8.0, stroke);
     }
+}
+
+/// Ce qu'on peut faire d'un élément depuis le menu de sa ligne.
+enum ListEdit {
+    MoveTo(usize),
+    Delete,
 }
 
 /// Place l'élément `from` au rang `to` et renumérote la liste en une étape d'annulation.
@@ -327,12 +420,13 @@ fn reorder(project: &Project, ids: &[EntityId], from: usize, to: usize) -> Comma
     let moved = ids.remove(from);
     ids.insert(to.min(ids.len()), moved);
     let updates = ids.iter().zip(0..).filter_map(|(id, rank)| {
-        let mut entity = project.get(*id)?;
+        let mut entity = project.entity(*id)?;
         let order = match &mut entity {
             Entity::MetadataField(e) => &mut e.order,
             Entity::Attribute(e) => &mut e.order,
             Entity::Method(e) => &mut e.order,
             Entity::Parameter(e) => &mut e.order,
+            Entity::IoValue(e) => &mut e.order,
             _ => return None,
         };
         *order = rank;
@@ -363,6 +457,7 @@ mod tests {
                 description: String::new(),
                 spec: TypeSpec::default(),
                 order: 0,
+                comment: String::new(),
             })]));
         }
         let mut workspace = Workspace::new(project);
@@ -388,14 +483,20 @@ mod tests {
     fn the_subject_follows_the_selection() {
         let open = SystemId::new();
         let mut selection = Selection::default();
-        assert_eq!(Subject::of(&selection, open), Subject::Open(open));
+        assert_eq!(
+            InspectedSubject::from_selection(&selection, open),
+            InspectedSubject::Open(open)
+        );
         let class = ClassId::new();
         selection.nodes.insert(NodeId::Class(class));
-        assert_eq!(Subject::of(&selection, open), Subject::Class(class));
+        assert_eq!(
+            InspectedSubject::from_selection(&selection, open),
+            InspectedSubject::Class(class)
+        );
         selection.nodes.insert(NodeId::System(SystemId::new()));
         assert!(matches!(
-            Subject::of(&selection, open),
-            Subject::Several(nodes) if nodes.len() == 2
+            InspectedSubject::from_selection(&selection, open),
+            InspectedSubject::Several(nodes) if nodes.len() == 2
         ));
     }
 }

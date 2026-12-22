@@ -6,12 +6,12 @@ use egui::{Key, Modifiers, Vec2, vec2};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     /// Élément voisin dans cette direction ; `extend` l'ajoute à la sélection.
-    Go {
+    SelectNeighbor {
         dir: Vec2,
         extend: bool,
     },
     /// Déplacer la sélection d'un cran.
-    Nudge(Vec2),
+    MoveTargets(Vec2),
     Open,
     Parent,
     Rename,
@@ -20,6 +20,10 @@ pub enum Action {
     Cancel,
     NewSystem,
     NewClass,
+    /// Nouvelle action (genre de système), touche A.
+    NewActionSystem,
+    /// Menu de tous les nœuds qu'on peut créer ici.
+    NewMenu,
     Link,
     /// Dépendance suivante ou précédente de l'élément courant.
     NextEdge {
@@ -34,7 +38,7 @@ pub enum Action {
 
 pub const ZOOM_STEP: f32 = 1.2;
 
-pub fn action(key: Key, m: Modifiers) -> Option<Action> {
+pub fn action_for_key(key: Key, m: Modifiers) -> Option<Action> {
     let plain = !m.ctrl && !m.command && !m.alt && !m.shift;
     let no_command = !m.ctrl && !m.command && !m.alt;
     let command = m.command && !m.alt;
@@ -47,9 +51,9 @@ pub fn action(key: Key, m: Modifiers) -> Option<Action> {
     };
     if let Some(dir) = direction {
         return if command {
-            Some(Action::Nudge(dir))
+            Some(Action::MoveTargets(dir))
         } else if no_command {
-            Some(Action::Go {
+            Some(Action::SelectNeighbor {
                 dir,
                 extend: m.shift,
             })
@@ -80,6 +84,8 @@ pub fn action(key: Key, m: Modifiers) -> Option<Action> {
         Key::Escape => Action::Cancel,
         Key::S => Action::NewSystem,
         Key::C => Action::NewClass,
+        Key::A => Action::NewActionSystem,
+        Key::N => Action::NewMenu,
         Key::D => Action::Link,
         Key::F => Action::Fit,
         Key::Menu => Action::Menu,
@@ -94,36 +100,50 @@ mod tests {
     #[test]
     fn arrows_depend_on_modifiers() {
         let up = vec2(0.0, -1.0);
-        let key = |m| action(Key::ArrowUp, m);
-        let go = |extend| Some(Action::Go { dir: up, extend });
+        let key = |m| action_for_key(Key::ArrowUp, m);
+        let go = |extend| Some(Action::SelectNeighbor { dir: up, extend });
         assert_eq!(key(Modifiers::NONE), go(false));
         assert_eq!(key(Modifiers::SHIFT), go(true));
-        assert_eq!(key(Modifiers::COMMAND), Some(Action::Nudge(up)));
+        assert_eq!(key(Modifiers::COMMAND), Some(Action::MoveTargets(up)));
         assert_eq!(key(Modifiers::ALT), Some(Action::Parent));
-        assert_eq!(action(Key::ArrowDown, Modifiers::ALT), None);
+        assert_eq!(action_for_key(Key::ArrowDown, Modifiers::ALT), None);
     }
 
     #[test]
     fn letters_never_shadow_application_shortcuts() {
-        for key in [Key::S, Key::C, Key::D, Key::F, Key::L] {
-            assert!(action(key, Modifiers::NONE).is_some());
-            assert_eq!(action(key, Modifiers::COMMAND), None);
-            assert_eq!(action(key, Modifiers::ALT), None);
+        for key in [Key::S, Key::C, Key::N, Key::D, Key::F, Key::L] {
+            assert!(action_for_key(key, Modifiers::NONE).is_some());
+            assert_eq!(action_for_key(key, Modifiers::COMMAND), None);
+            assert_eq!(action_for_key(key, Modifiers::ALT), None);
         }
-        assert_eq!(action(Key::Z, Modifiers::COMMAND), None);
+        assert_eq!(action_for_key(Key::Z, Modifiers::COMMAND), None);
+        assert_eq!(
+            action_for_key(Key::A, Modifiers::NONE),
+            Some(Action::NewActionSystem)
+        );
+        assert_eq!(action_for_key(Key::A, Modifiers::ALT), None);
+        // Ctrl+A garde « tout choisir », Ctrl+E l'export de l'application.
+        assert_eq!(
+            action_for_key(Key::A, Modifiers::COMMAND),
+            Some(Action::SelectAll)
+        );
+        assert_eq!(action_for_key(Key::E, Modifiers::COMMAND), None);
     }
 
     #[test]
     fn zoom_keys_accept_shift() {
         assert_eq!(
-            action(Key::Num0, Modifiers::SHIFT),
+            action_for_key(Key::Num0, Modifiers::SHIFT),
             Some(Action::ActualSize)
         );
         assert_eq!(
-            action(Key::Plus, Modifiers::SHIFT),
+            action_for_key(Key::Plus, Modifiers::SHIFT),
             Some(Action::Zoom(ZOOM_STEP))
         );
-        assert_eq!(action(Key::F10, Modifiers::SHIFT), Some(Action::Menu));
-        assert_eq!(action(Key::F10, Modifiers::NONE), None);
+        assert_eq!(
+            action_for_key(Key::F10, Modifiers::SHIFT),
+            Some(Action::Menu)
+        );
+        assert_eq!(action_for_key(Key::F10, Modifiers::NONE), None);
     }
 }

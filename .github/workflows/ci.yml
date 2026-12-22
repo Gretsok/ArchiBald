@@ -32,7 +32,7 @@ jobs:
       - name: Paquets système pour eframe
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev \
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev pkg-config
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -64,7 +64,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev \
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev \
             libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev pkg-config mesa-vulkan-drivers
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -83,6 +83,8 @@ jobs:
             crates/*/tests/snapshots/*.diff.png
           if-no-files-found: ignore
 
+  # Les tests sous macOS, à part de la matrice : le nom « Compilation (macOS) » est celui
+  # qu'exigent les règles de develop, d'avant que le travail ne lance les tests.
   macos:
     name: Compilation (macOS)
     runs-on: macos-latest
@@ -94,10 +96,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      # Les runners macOS n'ont pas de carte graphique pour les captures : on compile tout, tests
-      # compris, sans les lancer.
-      - name: Compiler
-        run: cargo test --workspace --locked --no-run
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Captures en échec
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: captures-macos-latest
+          path: |
+            crates/*/tests/snapshots/*.new.png
+            crates/*/tests/snapshots/*.diff.png
+          if-no-files-found: ignore
 
   postgres:
     name: Tests PostgreSQL

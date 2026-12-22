@@ -17,7 +17,7 @@ Rust stable, choisi par `rust-toolchain.toml`. Sous Linux (Debian, Ubuntu), efra
 connexion PostgreSQL demandent :
 
 ```sh
-sudo apt-get install libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
+sudo apt-get install libasound2-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
   libxcb-xfixes0-dev libssl-dev pkg-config
 ```
 
@@ -203,6 +203,29 @@ marqué « Latest » sur GitHub (c'est lui que le README fait télécharger) ; l
 jamais. Si une version de l'application demande un lanceur plus récent, monter `min_launcher`
 dans `[workspace.metadata.archibald]` du `Cargo.toml` racine, et publier ce lanceur avant ou avec
 elle.
+
+### Signature des versions
+
+Les sommes SHA-256 sont publiées au même endroit que les archives : elles ne protègent pas contre
+quelqu'un qui remplacerait les fichiers d'une version sur GitHub. `SHA256SUMS` est donc signé
+(Ed25519), et l'application comme le lanceur contrôlent cette signature avant d'installer. La
+signature n'est **exigée qu'une fois la clé publique présente** dans
+`crates/archibald-versions/release-key.pem`. Mise en place, une seule fois, sur votre machine :
+
+1. `gh auth login` si ce n'est pas déjà fait, avec un compte administrateur du dépôt.
+2. `cargo xtask signing-key ../archibald-release-key` : crée la paire, limite l'environnement GitHub
+   `publication` à la branche `main`, y met la clé privée (secret `RELEASE_SIGNING_KEY`) et ajoute la
+   clé publique à `release-key.pem`.
+3. Ranger le fichier `../archibald-release-key` dans un gestionnaire de mots de passe, puis l'effacer.
+4. Commiter `release-key.pem`, par une pull request.
+
+Pour plus de sûreté, exiger une approbation manuelle : *Settings › Environments › publication ›
+Required reviewers*.
+
+Une version publiée **sans** signature avant l'étape 4 serait refusée ensuite : mettre la clé en
+place avant la prochaine publication, ou ajouter la somme de son `SHA256SUMS` à la liste `UNSIGNED`
+de `signature.rs`. Le lanceur 0.1.0 ne connaît pas la signature : la protection commence au lanceur
+suivant. Changer de clé oblige les utilisateurs à retélécharger le lanceur : ne pas la perdre.
 
 ### Un correctif ne change jamais le format des données
 

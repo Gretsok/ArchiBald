@@ -1,10 +1,11 @@
 use super::{
-    backend::{Backend, FailureKind, Opened, Reviewed, Stores},
+    backend::{Backend, FailureKind, Opened, ReviewedTransaction, StoreConnector},
     *,
 };
 use archibald_core::{Change, Position, Resolutions, System, merge};
 use archibald_store::{
-    Commit, LoggedCommit, Pulse, Signature, Snapshot, Store, TransactionSnapshot,
+    ChangeCounters, LoggedCommit, ProjectAtRevision, RevisionChange, Signature, Store,
+    TransactionSnapshot,
 };
 use std::sync::Mutex;
 
@@ -20,6 +21,8 @@ struct Shared {
     opened: usize,
     /// Panne de chaque relevé (`pulse`) tant qu'elle est présente.
     pulse_down: Option<Failure>,
+    /// Panne de chaque lecture complète tant qu'elle est présente.
+    load_down: Option<Failure>,
     /// Ouvertures en lecture seule, et mises à jour demandées (avec la copie éventuelle).
     read_only_opened: usize,
     upgraded: Vec<Option<std::path::PathBuf>>,
@@ -42,6 +45,7 @@ impl FakeDb {
             commits: 0,
             opened: 0,
             pulse_down: None,
+            load_down: None,
             read_only_opened: 0,
             upgraded: Vec::new(),
             shared: false,
@@ -79,11 +83,11 @@ impl FakeDb {
     }
 
     fn session(&self) -> Session {
-        self.session_from(Start::Open(Location::Sqlite("x".into())))
+        self.session_from(OpenRequest::Open(Location::Sqlite("x".into())))
     }
 
-    fn session_from(&self, start: Start) -> Session {
-        let timing = Timing {
+    fn session_from(&self, start: OpenRequest) -> Session {
+        let timing = StoreTiming {
             poll: Duration::from_millis(15),
             busy_retry: Duration::from_millis(5),
             busy_patience: Duration::from_millis(200),
@@ -110,7 +114,7 @@ impl FakeDb {
 impl Connector for FakeDb {
     fn open(&self, _: &Location) -> Result<Opened, Failure> {
         self.with(|s| s.opened += 1);
-        let snapshot = self.clone().load()?;
+        let snapshot = self.clone().read_project()?;
         Ok((Box::new(self.clone()), snapshot))
     }
     fn create(&self, location: &Location, _: &Project) -> Result<Opened, Failure> {
@@ -134,73 +138,76 @@ impl Backend for FakeDb {
     fn is_shared(&self) -> bool {
         self.with(|s| s.shared)
     }
-    fn info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
+    fn read_info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
         Ok(self.with(|s| s.info.clone()))
     }
     fn is_maintainer(&mut self) -> Result<bool, Failure> {
         Ok(self.with(|s| s.maintainer))
     }
-    fn answer_pin(&mut self, pin: Option<archibald_store::Pin>) -> Result<(), Failure> {
+    fn answer_pin(&mut self, pin: Option<archibald_store::PinnedVersion>) -> Result<(), Failure> {
         self.with(|s| {
             s.info.pin = pin;
             s.info.pin_offered = true;
         });
         Ok(())
     }
-    fn load(&mut self) -> Result<Snapshot, Failure> {
-        Ok(self.with(|s| Snapshot {
+    fn read_project(&mut self) -> Result<ProjectAtRevision, Failure> {
+        if let Some(failure) = self.with(|s| s.load_down.clone()) {
+            return Err(failure);
+        }
+        Ok(self.with(|s| ProjectAtRevision {
             project: s.project.clone(),
             revision: FakeDb::revision(s),
         }))
     }
-    fn pulse(&mut self) -> Result<Pulse, Failure> {
+    fn read_change_counters(&mut self) -> Result<ChangeCounters, Failure> {
         self.with(|s| match &s.pulse_down {
             Some(failure) => Err(failure.clone()),
-            None => Ok(Pulse {
+            None => Ok(ChangeCounters {
                 revision: FakeDb::revision(s),
                 transactions: 0,
             }),
         })
     }
-    fn transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
+    fn list_transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
         Ok(Vec::new())
     }
     fn history(&mut self, _: Option<i64>, _: usize) -> Result<Vec<LoggedCommit>, Failure> {
         Ok(Vec::new())
     }
     // Les transactions sont testées sur une vraie base, plus bas.
-    fn begin(&mut self, _: &Signature) -> Result<TransactionSnapshot, Failure> {
+    fn begin_transaction(&mut self, _: &Signature) -> Result<TransactionSnapshot, Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn transaction(&mut self, _: TransactionId) -> Result<TransactionSnapshot, Failure> {
+    fn read_transaction(&mut self, _: TransactionId) -> Result<TransactionSnapshot, Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn commit_to(
+    fn commit_to_transaction(
         &mut self,
-        _: Reviewed,
+        _: ReviewedTransaction,
         _: &ChangeSet,
         _: &Signature,
     ) -> Result<Transaction, Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn discard(&mut self, _: TransactionId) -> Result<(), Failure> {
+    fn discard_transaction(&mut self, _: TransactionId) -> Result<(), Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn apply(
+    fn apply_transaction(
         &mut self,
-        _: Reviewed,
+        _: ReviewedTransaction,
         _: Revision,
         _: &ChangeSet,
         _: &Signature,
-    ) -> Result<Commit, Failure> {
+    ) -> Result<RevisionChange, Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn commit(
+    fn commit_to_main(
         &mut self,
         _: Option<Revision>,
         changes: &ChangeSet,
         _: &Signature,
-    ) -> Result<Commit, Failure> {
+    ) -> Result<RevisionChange, Failure> {
         self.with(|s| {
             if let Some(failure) = &s.down {
                 return Err(failure.clone());
@@ -213,7 +220,7 @@ impl Backend for FakeDb {
             s.number += 1;
             s.commits += 1;
             let after = FakeDb::revision(s);
-            Ok(Commit { before, after })
+            Ok(RevisionChange { before, after })
         })
     }
 }
@@ -262,7 +269,7 @@ fn a_project_updated_by_a_newer_version_becomes_read_only() {
     let db = FakeDb::new();
     let mut session = db.session();
     add(&mut session, "Paiement");
-    until(&mut session, true, |s| s.pending() == 0);
+    until(&mut session, true, |s| s.unwritten_count() == 0);
     assert_eq!(session.read_only(), None);
     db.with(|s| s.pulse_down = Some(failure(FailureKind::NewerSchema)));
     until(&mut session, true, |s| s.read_only().is_some());
@@ -271,7 +278,7 @@ fn a_project_updated_by_a_newer_version_becomes_read_only() {
     // Plus rien n'est envoyé à la base.
     add(&mut session, "Refusé");
     session.undo();
-    assert_eq!(session.pending(), 0);
+    assert_eq!(session.unwritten_count(), 0);
     assert_eq!(db.names(), ["Paiement"]);
     assert_eq!(names(session.project()), ["Paiement"]);
 }
@@ -286,17 +293,17 @@ fn unwritten_changes_are_counted_as_lost_when_a_newer_version_took_over() {
     add(&mut session, "Perdu");
     until(&mut session, true, |s| s.read_only().is_some());
     assert_eq!(session.read_only(), Some(ReadOnly::Newer { lost: 1 }));
-    assert_eq!(session.pending(), 0);
+    assert_eq!(session.unwritten_count(), 0);
     assert_eq!(session.status(), SyncStatus::Saved);
 }
 
 #[test]
 fn a_project_opened_read_only_is_never_written() {
     let db = FakeDb::new();
-    let mut session = db.session_from(Start::ReadOnly(Location::Sqlite("x".into())));
+    let mut session = db.session_from(OpenRequest::ReadOnly(Location::Sqlite("x".into())));
     assert_eq!(session.read_only(), Some(ReadOnly::Outdated));
     add(&mut session, "Refusé");
-    assert_eq!(session.pending(), 0);
+    assert_eq!(session.unwritten_count(), 0);
     assert!(names(session.project()).is_empty());
     db.with(|s| {
         assert_eq!(s.read_only_opened, 1);
@@ -308,14 +315,14 @@ fn a_project_opened_read_only_is_never_written() {
 fn an_upgrade_keeps_the_copy_asked_for_then_opens_for_writing() {
     let db = FakeDb::new();
     let copy = std::path::PathBuf::from("avant.archibald");
-    let mut session = db.session_from(Start::Upgrade(
+    let mut session = db.session_from(OpenRequest::Upgrade(
         Location::Sqlite("x".into()),
         Some(copy.clone()),
     ));
     assert_eq!(session.read_only(), None);
     db.with(|s| assert_eq!(s.upgraded, [Some(copy)]));
     add(&mut session, "Paiement");
-    until(&mut session, true, |s| s.pending() == 0);
+    until(&mut session, true, |s| s.unwritten_count() == 0);
     assert_eq!(db.names(), ["Paiement"]);
 }
 
@@ -326,7 +333,7 @@ fn offered(session: &mut Session) -> bool {
         if session
             .take_events()
             .iter()
-            .any(|e| matches!(e, Event::OfferPin(_)))
+            .any(|e| matches!(e, SessionEvent::PinOffered(_)))
         {
             return true;
         }
@@ -343,7 +350,7 @@ fn a_shared_project_is_offered_a_pin_once_by_its_maintainer() {
     db.with(|s| s.shared = true);
     let mut session = db.session();
     assert!(offered(&mut session));
-    let pin: archibald_store::Pin = "0.1".parse().unwrap();
+    let pin: archibald_store::PinnedVersion = "0.1".parse().unwrap();
     session.answer_pin(Some(pin));
     until(&mut session, true, |_| db.with(|s| s.info.pin_offered));
     db.with(|s| assert_eq!(s.info.pin, Some(pin)));
@@ -374,7 +381,7 @@ fn no_pin_is_offered_to_a_member_a_local_file_or_a_pinned_project() {
 
     let reading = FakeDb::new();
     reading.with(|s| s.shared = true);
-    let mut session = reading.session_from(Start::ReadOnly(Location::Sqlite("x".into())));
+    let mut session = reading.session_from(OpenRequest::ReadOnly(Location::Sqlite("x".into())));
     assert!(!offered(&mut session));
 }
 
@@ -396,7 +403,7 @@ fn every_change_is_written_in_order() {
     add(&mut session, "A");
     add(&mut session, "B");
     session.undo();
-    assert!(session.settle(Duration::from_secs(2)));
+    assert!(session.wait_until_written(Duration::from_secs(2)));
     assert_eq!(db.names(), ["A"]);
     assert_eq!(db.with(|s| s.commits), 3);
     assert_eq!(session.status(), SyncStatus::Saved);
@@ -412,11 +419,11 @@ fn a_change_made_elsewhere_is_loaded_and_the_old_project_returned() {
     assert!(replaced);
     assert_eq!(names(session.project()), ["Ailleurs"]);
     let diff = event(&mut session, |e| match e {
-        Event::Changed(diff) => Some(diff),
+        SessionEvent::ChangedElsewhere(batch) => Some(batch.diff),
         _ => None,
     });
     assert_eq!((diff.added.len(), diff.removed.len()), (1, 0));
-    until(&mut session, true, Session::is_examined);
+    until(&mut session, true, Session::has_current_findings);
 }
 
 #[test]
@@ -424,7 +431,7 @@ fn nothing_is_reloaded_while_the_user_is_typing() {
     let db = FakeDb::new();
     let mut session = db.session();
     db.write_elsewhere("Ailleurs");
-    until(&mut session, false, |s| s.stale);
+    until(&mut session, false, |s| s.has_unread_changes);
     for _ in 0..30 {
         assert!(session.poll(false).is_none());
         std::thread::sleep(Duration::from_millis(1));
@@ -450,7 +457,7 @@ fn a_busy_database_is_retried_silently() {
     db.with(|s| s.failures = vec![failure(FailureKind::Busy); 4]);
     let mut session = db.session();
     add(&mut session, "A");
-    while session.pending() > 0 {
+    while session.unwritten_count() > 0 {
         session.poll(true);
         assert_ne!(session.status(), SyncStatus::Failed);
     }
@@ -479,11 +486,11 @@ fn failed_changes_stay_queued_in_order_until_retry() {
         assert!(session.poll(true).is_none(), "local changes are not lost");
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert_eq!(session.pending(), 2);
-    assert!(!session.settle(Duration::from_millis(20)));
+    assert_eq!(session.unwritten_count(), 2);
+    assert!(!session.wait_until_written(Duration::from_millis(20)));
 
     db.with(|s| s.down = None);
-    session.retry();
+    session.retry_writes();
     until(&mut session, true, |s| names(s.project()).len() == 3);
     assert_eq!(session.status(), SyncStatus::Saved);
     assert_eq!(db.names(), ["A", "Ailleurs", "B"]);
@@ -499,7 +506,7 @@ fn unwritten_changes_can_be_given_up() {
     until(&mut session, true, |s| s.status() == SyncStatus::Failed);
     session.discard_unwritten();
     until(&mut session, true, |s| names(s.project()).is_empty());
-    assert_eq!(session.pending(), 0);
+    assert_eq!(session.unwritten_count(), 0);
 }
 
 #[test]
@@ -541,14 +548,15 @@ impl Disk {
     }
 
     fn session(&self) -> Session {
-        let timing = Timing {
+        let timing = StoreTiming {
             poll: Duration::from_millis(15),
             busy_retry: Duration::from_millis(5),
-            ..Timing::default()
+            ..StoreTiming::default()
         };
-        let start = Start::Open(self.location());
-        let wake: Waker = Arc::new(|| {});
-        let mut opening = Opening::start(start, Arc::new(Stores), timing, wake, "Léa".into());
+        let start = OpenRequest::Open(self.location());
+        let wake: InterfaceWaker = Arc::new(|| {});
+        let mut opening =
+            Opening::start(start, Arc::new(StoreConnector), timing, wake, "Léa".into());
         loop {
             match opening.poll() {
                 OpeningState::Ready(session) => return *session,
@@ -561,12 +569,12 @@ impl Disk {
 }
 
 fn begin(session: &mut Session, title: &str) -> TransactionId {
-    session.begin(title.into());
+    session.begin_transaction(title.into());
     until(session, true, |s| s.transaction().is_some());
     session.transaction().unwrap().id
 }
 
-fn event<T>(session: &mut Session, pick: impl Fn(Event) -> Option<T>) -> T {
+fn event<T>(session: &mut Session, pick: impl Fn(SessionEvent) -> Option<T>) -> T {
     for _ in 0..2000 {
         session.poll(true);
         for event in session.take_events() {
@@ -592,19 +600,19 @@ fn a_transaction_is_written_apart_then_applied() {
     add(&mut session, "A");
     add(&mut session, "B");
     session.undo();
-    assert!(session.settle(Duration::from_secs(2)));
-    assert!(names(&disk.store().load().unwrap().project).is_empty());
+    assert!(session.wait_until_written(Duration::from_secs(2)));
+    assert!(names(&disk.store().read_project().unwrap().project).is_empty());
 
     session.ask_review(Some(id));
     let data = event(&mut session, |e| match e {
-        Event::Review(data) => Some(data),
+        SessionEvent::ReviewReady(data) => Some(data),
         _ => None,
     });
     let review = data.transaction.unwrap();
     assert_eq!(names(&review.project), ["A"]);
     let merged = merge(&data.main.project, &review.changes, &Resolutions::new()).unwrap();
-    session.apply(Application {
-        transaction: Some(Reviewed {
+    session.apply_merge(MergeToApply {
+        transaction: Some(ReviewedTransaction {
             id,
             commits: review.transaction.commits,
         }),
@@ -614,11 +622,11 @@ fn a_transaction_is_written_apart_then_applied() {
     });
     until(&mut session, true, |s| s.transaction().is_none());
     assert_eq!(names(session.project()), ["A"]);
-    assert_eq!(names(&disk.store().load().unwrap().project), ["A"]);
+    assert_eq!(names(&disk.store().read_project().unwrap().project), ["A"]);
 
     session.ask_history(None);
     let page = event(&mut session, |e| match e {
-        Event::History(page) => Some(page),
+        SessionEvent::HistoryRead(page) => Some(page),
         _ => None,
     });
     assert_eq!(page.commits[0].signature.author, "Léa");
@@ -631,15 +639,15 @@ fn writing_to_a_transaction_changed_elsewhere_keeps_both_sides() {
     let mut session = disk.session();
     let id = begin(&mut session, "Stock");
     let mut other = disk.store();
-    let snapshot = other.transaction(id).unwrap();
+    let snapshot = other.read_transaction(id).unwrap();
     let theirs = created(&snapshot.project, "Ailleurs");
     other
-        .commit_to(id, 0, &theirs, &Signature::default())
+        .commit_to_transaction(id, 0, &theirs, &Signature::default())
         .unwrap();
     add(&mut session, "Ici");
     until(&mut session, true, |s| names(s.project()).len() == 2);
-    assert!(session.failure().is_none());
-    assert_eq!(names(&other.transaction(id).unwrap().project).len(), 2);
+    assert!(session.write_failure().is_none());
+    assert_eq!(names(&other.read_transaction(id).unwrap().project).len(), 2);
 }
 
 #[test]
@@ -648,11 +656,11 @@ fn work_continues_in_a_new_transaction_when_the_first_is_closed_elsewhere() {
     let mut session = disk.session();
     let id = begin(&mut session, "Stock");
     add(&mut session, "A");
-    assert!(session.settle(Duration::from_secs(2)));
-    disk.store().discard(id).unwrap();
+    assert!(session.wait_until_written(Duration::from_secs(2)));
+    disk.store().discard_transaction(id).unwrap();
     add(&mut session, "B");
     event(&mut session, |e| {
-        matches!(e, Event::Continued).then_some(())
+        matches!(e, SessionEvent::ContinuedInNewTransaction).then_some(())
     });
     until(&mut session, true, |s| {
         s.transaction().is_some_and(|t| t.id != id)
@@ -660,7 +668,7 @@ fn work_continues_in_a_new_transaction_when_the_first_is_closed_elsewhere() {
     assert_eq!(names(session.project()), ["A", "B"]);
     let open = session.transaction().unwrap();
     assert_eq!(open.signature.message, "Stock");
-    assert!(names(&disk.store().load().unwrap().project).is_empty());
+    assert!(names(&disk.store().read_project().unwrap().project).is_empty());
 }
 
 #[test]
@@ -668,9 +676,9 @@ fn a_transaction_closed_elsewhere_leads_back_to_the_main_version() {
     let disk = Disk::new();
     let mut session = disk.session();
     let id = begin(&mut session, "Stock");
-    disk.store().discard(id).unwrap();
+    disk.store().discard_transaction(id).unwrap();
     let status = event(&mut session, |e| match e {
-        Event::Closed(status) => Some(status),
+        SessionEvent::TransactionClosed(status) => Some(status),
         _ => None,
     });
     assert_eq!(status, TransactionStatus::Discarded);
@@ -687,10 +695,10 @@ fn a_transaction_submitted_elsewhere_is_announced_once() {
         by_ai: true,
         message: "Panier".into(),
     };
-    let id = other.begin(&by).unwrap().transaction.id;
-    other.submit(id).unwrap();
+    let id = other.begin_transaction(&by).unwrap().transaction.id;
+    other.submit_transaction(id).unwrap();
     let new = event(&mut session, |e| match e {
-        Event::Submitted(new) => Some(new),
+        SessionEvent::TransactionsSubmitted(new) => Some(new),
         _ => None,
     });
     assert_eq!(new[0].id, id);
@@ -711,11 +719,11 @@ fn a_transaction_already_waiting_is_announced_on_opening() {
         by_ai: true,
         message: "Panier".into(),
     };
-    let id = other.begin(&by).unwrap().transaction.id;
-    other.submit(id).unwrap();
+    let id = other.begin_transaction(&by).unwrap().transaction.id;
+    other.submit_transaction(id).unwrap();
     let mut session = disk.session();
     let new = event(&mut session, |e| match e {
-        Event::Submitted(new) => Some(new),
+        SessionEvent::TransactionsSubmitted(new) => Some(new),
         _ => None,
     });
     assert_eq!(new[0].id, id);
@@ -730,8 +738,8 @@ fn a_write_refused_too_often_can_still_be_retried() {
     let mut session = db.session();
     add(&mut session, "A");
     until(&mut session, true, |s| s.status() == SyncStatus::Failed);
-    session.retry();
-    until(&mut session, true, |s| s.pending() == 0);
+    session.retry_writes();
+    until(&mut session, true, |s| s.unwritten_count() == 0);
     assert_eq!(db.names(), ["A"]);
 }
 
@@ -740,23 +748,25 @@ fn a_change_that_cannot_be_kept_is_said_and_blocks_nothing() {
     let disk = Disk::new();
     let mut session = disk.session();
     add(&mut session, "A");
-    assert!(session.settle(Duration::from_secs(2)));
+    assert!(session.wait_until_written(Duration::from_secs(2)));
     // Supprimé ailleurs, puis rempli ici avant que la session ne l'apprenne.
     let mut other = disk.store();
-    let project = other.load().unwrap().project;
+    let project = other.read_project().unwrap().project;
     let gone = project.systems().find(|s| s.name == "A").unwrap().clone();
     let delete = ChangeSet(vec![Change::deleted(gone)]);
-    other.commit(&delete).unwrap();
+    other.commit_to_main(&delete).unwrap();
     let mut systems = session.project().systems();
     let parent = systems.find(|s| s.name == "A").map(|s| s.id);
     drop(systems);
     let child = System::new(parent, "Enfant", Position::default());
     session.execute(Command::Create(child.into())).unwrap();
     add(&mut session, "B");
-    event(&mut session, |e| matches!(e, Event::Dropped).then_some(()));
+    event(&mut session, |e| {
+        matches!(e, SessionEvent::ChangeDropped).then_some(())
+    });
     until(&mut session, true, |s| names(s.project()) == ["B"]);
     assert_eq!(session.status(), SyncStatus::Saved);
-    assert_eq!(names(&disk.store().load().unwrap().project), ["B"]);
+    assert_eq!(names(&disk.store().read_project().unwrap().project), ["B"]);
 }
 
 #[test]
@@ -764,12 +774,12 @@ fn an_ordinary_reading_does_not_end_a_move() {
     let disk = Disk::new();
     let mut session = disk.session();
     let mut other = disk.store();
-    let changes = created(&other.load().unwrap().project, "Ailleurs");
-    other.commit(&changes).unwrap();
-    until(&mut session, false, |s| s.stale);
+    let changes = created(&other.read_project().unwrap().project, "Ailleurs");
+    other.commit_to_main(&changes).unwrap();
+    until(&mut session, false, |s| s.has_unread_changes);
     session.poll(true);
-    assert!(session.loading);
-    session.begin("Stock".into());
+    assert!(session.reading);
+    session.begin_transaction("Stock".into());
     until(&mut session, true, |s| !s.is_moving());
     assert!(session.transaction().is_some());
 }
@@ -778,7 +788,7 @@ fn an_ordinary_reading_does_not_end_a_move() {
 fn a_move_finished_during_a_gesture_waits_for_its_end() {
     let disk = Disk::new();
     let mut session = disk.session();
-    session.begin("Stock".into());
+    session.begin_transaction("Stock".into());
     for _ in 0..200 {
         session.poll(false);
         assert!(session.is_moving(), "the old version is still shown");
@@ -793,12 +803,12 @@ fn a_refused_reading_does_not_end_a_move() {
     let db = FakeDb::new();
     let mut session = db.session();
     session.ask_review(Some(TransactionId(Default::default())));
-    session.switch(None);
+    session.move_to(None);
     let asked = event(&mut session, |e| match e {
-        Event::Refused(asked, _) => Some(asked),
+        SessionEvent::RequestRefused(asked, _) => Some(asked),
         _ => None,
     });
-    assert_eq!(asked, Asked::Review);
+    assert_eq!(asked, RequestKind::Review);
 }
 
 #[test]
@@ -811,7 +821,7 @@ fn giving_up_unwritten_changes_is_not_announced_as_coming_from_elsewhere() {
     session.discard_unwritten();
     for _ in 0..1000 {
         if let Some(reloaded) = session.poll(true) {
-            assert!(reloaded.moved);
+            assert!(reloaded.place_changed);
             return;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -833,25 +843,25 @@ fn a_project_file_removed_during_use_is_not_silently_written() {
     add(&mut session, "A");
     until(&mut session, true, |s| s.status() == SyncStatus::Failed);
     std::fs::rename(path.with_extension("bak"), &path).unwrap();
-    session.retry();
-    until(&mut session, true, |s| s.pending() == 0);
-    assert_eq!(names(&disk.store().load().unwrap().project), ["A"]);
+    session.retry_writes();
+    until(&mut session, true, |s| s.unwritten_count() == 0);
+    assert_eq!(names(&disk.store().read_project().unwrap().project), ["A"]);
 }
 
 #[test]
 fn an_export_written_before_a_change_is_not_shown() {
-    use analysis::Format;
+    use analysis::ExportFormat;
     let db = FakeDb::new();
     let mut session = db.session();
     let spec = ExportSpec {
         scope: session.project().root(),
-        format: Format::Markdown,
+        format: ExportFormat::Markdown,
         lang: archibald_i18n::Lang::Fr,
     };
     session.ask_export(spec);
     add(&mut session, "Nouveau");
     // Le contrôle suit l'export dans le même fil : une fois là, l'export ancien est arrivé aussi.
-    until(&mut session, false, Session::is_examined);
+    until(&mut session, false, Session::has_current_findings);
     assert_eq!(session.exported(spec), None);
 
     session.ask_export(spec);
@@ -871,12 +881,14 @@ impl Disk {
         self.dir.path().join("p.archibald")
     }
 
-    /// Ce que ferait une autre version : changer le numéro du format.
+    /// Ce que ferait une autre version : un vrai projet d'un format plus ancien, ou le numéro
+    /// d'un format plus récent.
     fn set_format(&self, format: i64) {
-        let conn = rusqlite::Connection::open(self.path()).unwrap();
         if format < archibald_store::FORMAT {
-            conn.execute_batch("DROP TABLE archibald_meta").unwrap();
+            archibald_store::rewrite_sqlite_at_format(&self.path(), format).unwrap();
+            return;
         }
+        let conn = rusqlite::Connection::open(self.path()).unwrap();
         conn.execute("UPDATE schema_version SET version = ?1", [format])
             .unwrap();
     }
@@ -887,27 +899,41 @@ fn an_old_project_is_refused_then_read_or_upgraded_with_a_copy() {
     let disk = Disk::new();
     disk.set_format(3);
     let location = disk.location();
-    let refused = Stores.open(&location).err().unwrap();
+    let refused = StoreConnector.open(&location).err().unwrap();
     assert_eq!(refused.kind, FailureKind::OutdatedSchema);
 
-    let (_, snapshot) = Stores.open_read_only(&location).unwrap();
+    let (_, snapshot) = StoreConnector.open_read_only(&location).unwrap();
     assert_eq!(snapshot.project.name(), "Boutique");
-    assert_eq!(Store::inspect(&location).unwrap().format, 3);
+    assert_eq!(
+        Store::read_info_without_opening(&location).unwrap().format,
+        3
+    );
 
     // Une copie impossible (le fichier existe) arrête tout.
     let taken = disk.dir.path().join("pris.archibald");
     std::fs::write(&taken, "").unwrap();
-    let failed = Stores.upgrade(&location, Some(&taken)).err().unwrap();
+    let failed = StoreConnector
+        .upgrade(&location, Some(&taken))
+        .err()
+        .unwrap();
     assert_eq!(failed.kind, FailureKind::BackupFailed);
-    assert_eq!(Store::inspect(&location).unwrap().format, 3);
+    assert_eq!(
+        Store::read_info_without_opening(&location).unwrap().format,
+        3
+    );
 
     let copy = disk.dir.path().join("avant.archibald");
-    Stores.upgrade(&location, Some(&copy)).unwrap();
+    StoreConnector.upgrade(&location, Some(&copy)).unwrap();
     assert_eq!(
-        Store::inspect(&location).unwrap().format,
+        Store::read_info_without_opening(&location).unwrap().format,
         archibald_store::FORMAT
     );
-    assert_eq!(Store::inspect(&Location::Sqlite(copy)).unwrap().format, 3);
+    assert_eq!(
+        Store::read_info_without_opening(&Location::Sqlite(copy))
+            .unwrap()
+            .format,
+        3
+    );
 }
 
 #[test]
@@ -917,4 +943,62 @@ fn a_real_project_upgraded_elsewhere_turns_read_only() {
     disk.set_format(archibald_store::FORMAT + 1);
     until(&mut session, true, |s| s.read_only().is_some());
     assert_eq!(session.read_only(), Some(ReadOnly::Newer { lost: 0 }));
+}
+
+// --- Rafraîchir à la main ---
+
+#[test]
+fn a_refresh_with_nothing_new_says_so() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    session.refresh();
+    assert!(session.is_refreshing());
+    event(&mut session, |e| {
+        matches!(e, SessionEvent::AlreadyUpToDate).then_some(())
+    });
+    assert!(!session.is_refreshing());
+}
+
+#[test]
+fn a_refresh_writes_what_waits_then_reads_the_database() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    add(&mut session, "Ici");
+    db.write_elsewhere("Ailleurs");
+    session.refresh();
+    until(&mut session, true, |s| !s.is_refreshing());
+    assert_eq!(names(session.project()), ["Ailleurs", "Ici"]);
+    assert_eq!(db.names(), ["Ailleurs", "Ici"]);
+    assert_eq!(session.unwritten_count(), 0);
+}
+
+#[test]
+fn a_refresh_waits_for_the_user_to_stop_typing() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    db.write_elsewhere("Ailleurs");
+    session.refresh();
+    for _ in 0..30 {
+        assert!(session.poll(false).is_none());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(session.is_refreshing(), "still shown as running");
+    until(&mut session, false, Session::has_changes_to_show);
+    assert_eq!(session.unread_change_count(), Some(1));
+    until(&mut session, true, |s| !s.is_refreshing());
+    assert_eq!(names(session.project()), ["Ailleurs"]);
+}
+
+#[test]
+fn a_failed_refresh_is_reported_and_ends() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    db.with(|s| s.load_down = Some(failure(FailureKind::Connection)));
+    session.refresh();
+    let failed = event(&mut session, |e| match e {
+        SessionEvent::RefreshFailed(f) => Some(f),
+        _ => None,
+    });
+    assert_eq!(failed.kind, FailureKind::Connection);
+    assert!(!session.is_refreshing());
 }

@@ -7,8 +7,8 @@
 //! temps eux-mêmes et voient toujours la même image. Une image suivante n'est demandée que tant
 //! qu'un mouvement est en cours.
 
-use archibald_canvas::theme::motion::{QUICK, ease_out, spring};
-use egui::{Context, Id, Pos2, Ui, emath::TSTransform, layers::ShapeIdx, vec2};
+use archibald_canvas::theme::motion::{QUICK_DURATION, ease_out, spring};
+use egui::{Context, Id, Pos2, Response, Ui, emath::TSTransform, layers::ShapeIdx, vec2};
 
 /// Ouverture d'une fenêtre ou d'un menu.
 pub const OPEN: f32 = 0.2;
@@ -17,18 +17,18 @@ const PRESS: f32 = 0.08;
 /// Profondeur de l'enfoncement.
 const PRESSED_SCALE: f32 = 0.96;
 
-fn flag() -> Id {
+fn enabled_id() -> Id {
     Id::unique("archibald-motion")
 }
 
 /// Active ou coupe les animations, celles d'egui comprises (fondus, dépliages, défilements).
-pub fn set_enabled(ctx: &Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(flag(), on));
-    ctx.all_styles_mut(|style| style.animation_time = if on { QUICK } else { 0.0 });
+pub fn set_animations_enabled(ctx: &Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(enabled_id(), on));
+    ctx.all_styles_mut(|style| style.animation_time = if on { QUICK_DURATION } else { 0.0 });
 }
 
-pub fn enabled(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp(flag())).unwrap_or(true)
+pub fn are_animations_enabled(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp(enabled_id())).unwrap_or(true)
 }
 
 fn now(ctx: &Context) -> f64 {
@@ -38,7 +38,7 @@ fn now(ctx: &Context) -> f64 {
 /// Avancement de 0 à 1, au bout de `duration` secondes depuis `start`. Demande l'image suivante
 /// tant qu'il n'est pas arrivé.
 fn progress(ctx: &Context, start: f64, duration: f32) -> f32 {
-    if !enabled(ctx) || duration <= 0.0 {
+    if !are_animations_enabled(ctx) || duration <= 0.0 {
         return 1.0;
     }
     let t = ((now(ctx) - start) as f32 / duration).clamp(0.0, 1.0);
@@ -50,7 +50,7 @@ fn progress(ctx: &Context, start: f64, duration: f32) -> f32 {
 
 /// Avancement de l'apparition de `id`, à appeler à chaque image où il est montré : repart de zéro
 /// quand il revient après une absence.
-pub fn appear(ctx: &Context, id: Id, duration: f32) -> f32 {
+pub fn appearance_progress(ctx: &Context, id: Id, duration: f32) -> f32 {
     let key = id.with("appear");
     let pass = ctx.cumulative_pass_nr();
     let time = now(ctx);
@@ -66,10 +66,10 @@ pub fn appear(ctx: &Context, id: Id, duration: f32) -> f32 {
     progress(ctx, start, duration)
 }
 
-/// Secondes écoulées depuis l'apparition de `id` (voir [`appear`]), sans dépasser `until` ;
+/// Secondes écoulées depuis l'apparition de `id` (voir [`appearance_progress`]), sans dépasser `until` ;
 /// l'image suivante n'est demandée que jusque-là. Sans animations : toujours `until`.
-pub fn age(ctx: &Context, id: Id, until: f32) -> f32 {
-    appear(ctx, id, until) * until
+pub fn seconds_since_appearance(ctx: &Context, id: Id, until: f32) -> f32 {
+    appearance_progress(ctx, id, until) * until
 }
 
 /// Battement déclenché quand `count` augmente : avancement de 0 à 1, `None` au repos.
@@ -87,13 +87,25 @@ pub fn pulse(ctx: &Context, id: Id, count: usize, duration: f32) -> Option<f32> 
 }
 
 /// Valeur qui glisse vers 1 quand `on`, vers 0 sinon (survol, focus, dépliage).
-pub fn toggle(ctx: &Context, id: Id, on: bool, duration: f32) -> f32 {
-    let duration = if enabled(ctx) { duration } else { 0.0 };
+pub fn toggle_progress(ctx: &Context, id: Id, on: bool, duration: f32) -> f32 {
+    let duration = if are_animations_enabled(ctx) {
+        duration
+    } else {
+        0.0
+    };
     ctx.animate_bool_with_time_and_easing(id, on, duration, ease_out)
 }
 
+/// Avancement du survol, de 0 à 1 ; un contrôle désactivé reste à 0.
+pub fn hover_progress(response: &Response) -> f32 {
+    let id = response.id.with("hover");
+    toggle_progress(&response.ctx, id, response.hovered(), QUICK_DURATION)
+}
+
+/// État d'un bouton pressé, gardé d'une image à l'autre : relâché en plein enfoncement, il repart de
+/// l'échelle où il en était au lieu de sauter.
 #[derive(Clone, Copy)]
-struct Press {
+struct PressMotion {
     down: bool,
     since: f64,
     /// Échelle au moment du dernier changement.
@@ -102,30 +114,34 @@ struct Press {
 
 /// Échelle d'un bouton : s'enfonce à l'appui, revient en rebondissant au relâchement.
 pub fn press_scale(ctx: &Context, id: Id, down: bool) -> f32 {
-    if !enabled(ctx) {
+    if !are_animations_enabled(ctx) {
         return 1.0;
     }
     let key = id.with("press");
     let time = now(ctx);
-    let state = ctx.data(|d| d.get_temp::<Press>(key));
-    let state = state.unwrap_or(Press {
+    let state = ctx.data(|d| d.get_temp::<PressMotion>(key));
+    let state = state.unwrap_or(PressMotion {
         down: false,
         since: f64::MIN,
         from: 1.0,
     });
-    let scale_of = |state: Press| {
+    let scale_of = |state: PressMotion| {
         if state.down {
             let t = progress(ctx, state.since, PRESS);
             state.from + (PRESSED_SCALE - state.from) * ease_out(t)
         } else {
-            let t = progress(ctx, state.since, archibald_canvas::theme::motion::SPRING);
+            let t = progress(
+                ctx,
+                state.since,
+                archibald_canvas::theme::motion::SPRING_DURATION,
+            );
             state.from + (1.0 - state.from) * spring(t)
         }
     };
     let state = if state.down == down {
         state
     } else {
-        let changed = Press {
+        let changed = PressMotion {
             down,
             since: time,
             from: scale_of(state),
@@ -151,7 +167,11 @@ pub fn opening(origin: Pos2, t: f32) -> TSTransform {
 
 /// Dessine avec `paint`, puis déplace ce qui a été dessiné. Ne change que l'image : les clics
 /// tombent toujours à la place finale, si bien que rien n'attend la fin du mouvement.
-pub fn painted<R>(ui: &mut Ui, transform: TSTransform, paint: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn paint_transformed<R>(
+    ui: &mut Ui,
+    transform: TSTransform,
+    paint: impl FnOnce(&mut Ui) -> R,
+) -> R {
     if transform == TSTransform::IDENTITY {
         return paint(ui);
     }
@@ -206,23 +226,23 @@ mod tests {
     fn an_appearance_runs_then_rests() {
         let ctx = settled();
         let id = Id::unique("fenêtre");
-        let (start, busy) = frame(&ctx, 1.0, |ctx| appear(ctx, id, OPEN));
+        let (start, busy) = frame(&ctx, 1.0, |ctx| appearance_progress(ctx, id, OPEN));
         assert!(start < 0.1 && busy);
-        let (middle, busy) = frame(&ctx, 1.1, |ctx| appear(ctx, id, OPEN));
+        let (middle, busy) = frame(&ctx, 1.1, |ctx| appearance_progress(ctx, id, OPEN));
         assert!(middle > 0.3 && middle < 0.7 && busy, "{middle}");
-        let (end, _) = frame(&ctx, 1.5, |ctx| appear(ctx, id, OPEN));
+        let (end, _) = frame(&ctx, 1.5, |ctx| appearance_progress(ctx, id, OPEN));
         assert!((end - 1.0).abs() < f32::EPSILON);
         // egui accorde toujours une image de plus après une demande ; plus rien ensuite.
-        let (_, busy) = frame(&ctx, 1.6, |ctx| appear(ctx, id, OPEN));
+        let (_, busy) = frame(&ctx, 1.6, |ctx| appearance_progress(ctx, id, OPEN));
         assert!(!busy);
     }
 
     #[test]
     fn reduced_motion_puts_everything_in_place_at_once() {
         let ctx = settled();
-        set_enabled(&ctx, false);
+        set_animations_enabled(&ctx, false);
         let id = Id::unique("bouton");
-        let (shown, busy) = frame(&ctx, 1.0, |ctx| appear(ctx, id, OPEN));
+        let (shown, busy) = frame(&ctx, 1.0, |ctx| appearance_progress(ctx, id, OPEN));
         assert!((shown - 1.0).abs() < f32::EPSILON && !busy);
         let (scale, busy) = frame(&ctx, 1.0, |ctx| press_scale(ctx, id, true));
         assert!((scale - 1.0).abs() < f32::EPSILON && !busy);

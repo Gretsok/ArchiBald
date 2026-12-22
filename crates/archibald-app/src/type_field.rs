@@ -2,11 +2,14 @@
 //!
 //! Entrée et Tab gardent le texte tel quel, sauf si une suggestion a été désignée avec les flèches :
 //! taper `String` n'est jamais remplacé d'office par une classe au nom voisin.
+//!
+//! Dans une collection (`Map<String, Comm`), les suggestions portent sur le type en cours
+//! d'écriture ; en choisir une referme les chevrons restés ouverts.
 
 use crate::{
     draft::FieldKey,
-    text_field::{FieldState, focus_and_select, settle},
-    types::ClassLabels,
+    text_field::{FieldEditing, focus_and_select, update_draft},
+    types::{ClassLabels, close_brackets, type_being_typed},
     widgets,
 };
 use archibald_canvas::theme::Palette;
@@ -19,7 +22,7 @@ use egui::{
 const MAX_SUGGESTIONS: usize = 40;
 
 #[derive(Clone, Default)]
-struct ListState {
+struct SuggestionList {
     open: bool,
     highlighted: Option<usize>,
     /// Texte pour lequel la liste est valable.
@@ -42,7 +45,7 @@ impl TypeField<'_> {
         ui: &mut Ui,
         project: &Project,
         labels: &ClassLabels,
-        state: &mut FieldState<'_>,
+        state: &mut FieldEditing<'_>,
     ) -> Response {
         let Self {
             key,
@@ -62,16 +65,19 @@ impl TypeField<'_> {
         }
 
         let list_id = id.with("list");
-        let mut list: ListState = ui.data(|d| d.get_temp(list_id)).unwrap_or_default();
+        let mut list: SuggestionList = ui.data(|d| d.get_temp(list_id)).unwrap_or_default();
         let mut chosen = None;
         if list.open {
-            let count = labels.suggestions(&list.text, MAX_SUGGESTIONS).len();
-            chosen = take_keys(ui, &mut list, count);
+            let count = labels
+                .suggestions(type_being_typed(&list.text).1, MAX_SUGGESTIONS)
+                .len();
+            chosen = take_list_keys(ui, &mut list, count);
         }
         // Tab déplace déjà le focus ; Entrée et le clic le rendent.
         let leaves_by_tab = ui.input(|i| i.key_pressed(Key::Tab));
 
-        let is_class = matches!(labels.parse(&text, from), TypeRef::Class(_));
+        // Une classe du projet, même au fond d'une collection, se lit au crayon.
+        let is_class = !labels.parse(&text, from).classes().is_empty();
         let mut edit = TextEdit::singleline(&mut text)
             .id(id)
             .hint_text(hint)
@@ -85,7 +91,7 @@ impl TypeField<'_> {
                 tab: false,
             });
         if is_class {
-            edit = edit.text_color(Palette::of(ui.ctx()).pencil);
+            edit = edit.text_color(Palette::of(ui.ctx()).project_type);
         }
         let response = keep_focus_over_list(ui, list.open, list_id, |ui| ui.add(edit));
         let response = response.accessible_name(name);
@@ -98,7 +104,8 @@ impl TypeField<'_> {
             list.text.clone_from(&text);
         }
 
-        let suggestions = labels.suggestions(&text, MAX_SUGGESTIONS);
+        let (start, part) = type_being_typed(&text);
+        let suggestions = labels.suggestions(part, MAX_SUGGESTIONS);
         list.open = response.has_focus()
             && (state.drafts.text(key).is_some() || response.changed())
             && !list.dismissed
@@ -112,19 +119,21 @@ impl TypeField<'_> {
                 state.drafts.edit(key, text.clone());
             }
         }
-        let clicked = show_list(&response, list_id, &list, &suggestions);
+        let clicked = show_suggestions(&response, list_id, &list, &suggestions);
 
         if let Some(index) = chosen.or(clicked)
             && let Some((_, label)) = suggestions.get(index)
         {
-            state.drafts.edit(key, (*label).to_owned());
+            state
+                .drafts
+                .edit(key, close_brackets(&format!("{}{label}", &text[..start])));
             state.drafts.validate();
-            list = ListState::default();
+            list = SuggestionList::default();
             if !leaves_by_tab {
                 ui.memory_mut(|m| m.surrender_focus(id));
             }
         } else {
-            settle(ui, &response, key, text, state.drafts);
+            update_draft(ui, &response, key, text, state.drafts);
         }
         ui.data_mut(|d| d.insert_temp(list_id, list));
         response
@@ -133,7 +142,7 @@ impl TypeField<'_> {
 
 /// Touches destinées à la liste, retirées avant que le champ ne les voie. Renvoie la suggestion
 /// validée.
-fn take_keys(ui: &Ui, list: &mut ListState, count: usize) -> Option<usize> {
+fn take_list_keys(ui: &Ui, list: &mut SuggestionList, count: usize) -> Option<usize> {
     ui.input_mut(|i| {
         if i.consume_key(Modifiers::NONE, Key::Escape) {
             list.open = false;
@@ -180,10 +189,10 @@ fn keep_focus_over_list<R>(
     out
 }
 
-fn show_list(
+fn show_suggestions(
     field: &Response,
     id: Id,
-    list: &ListState,
+    list: &SuggestionList,
     suggestions: &[(archibald_core::ClassId, &str)],
 ) -> Option<usize> {
     let shown = Popup::from_response(field)

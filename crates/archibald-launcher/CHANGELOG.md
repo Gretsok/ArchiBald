@@ -7,6 +7,15 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+### Security
+
+- `archibald-launcher install-file` refuses an archive that nothing allows it to check, unless you
+  add `--unverified`.
+- Versions are now signed: the launcher checks that they really come from the project before
+  installing one or updating itself. Files of versions already published can no longer be swapped unnoticed.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added
@@ -17,5 +26,6 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 - **`archibald-launcher`** lists, installs and removes versions, chooses the default one and updates
   the launcher itself.
 
-[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.1.0...HEAD
+[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.2.0...HEAD
+[0.2.0]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.1.0...launcher-v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/launcher-v0.1.0

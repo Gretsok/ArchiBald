@@ -48,6 +48,7 @@ impl Builder {
             description: text.into(),
             spec,
             order,
+            comment: String::new(),
         });
     }
 
@@ -60,6 +61,7 @@ impl Builder {
             name: name.into(),
             description: text.into(),
             order,
+            comment: String::new(),
         });
         id
     }
@@ -73,6 +75,7 @@ impl Builder {
             description: String::new(),
             spec,
             order,
+            comment: String::new(),
         });
     }
 
@@ -81,6 +84,7 @@ impl Builder {
             method,
             description: String::new(),
             spec,
+            comment: String::new(),
         });
         // Selon les versions, la valeur de retour existe dès la création de la méthode.
         let exists = self.0.project().return_value(method).is_some();

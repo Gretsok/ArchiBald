@@ -4,24 +4,34 @@ use std::path::{Path, PathBuf};
 
 pub const EXTENSION: &str = "archibald";
 
-pub trait Files {
-    fn open_project(&mut self, title: &str, frame: &eframe::Frame) -> Option<PathBuf>;
-    fn save_as(&mut self, title: &str, suggested: &Path, frame: &eframe::Frame) -> Option<PathBuf>;
+pub trait FileDialogs {
+    fn pick_project_to_open(&mut self, title: &str, frame: &eframe::Frame) -> Option<PathBuf>;
+    fn pick_save_path(
+        &mut self,
+        title: &str,
+        suggested: &Path,
+        frame: &eframe::Frame,
+    ) -> Option<PathBuf>;
 }
 
-pub struct SystemFiles;
+pub struct NativeFileDialogs;
 
-impl Files for SystemFiles {
-    fn open_project(&mut self, title: &str, frame: &eframe::Frame) -> Option<PathBuf> {
+impl FileDialogs for NativeFileDialogs {
+    fn pick_project_to_open(&mut self, title: &str, frame: &eframe::Frame) -> Option<PathBuf> {
         rfd::FileDialog::new()
             .set_title(title)
             .add_filter("ArchiBald", &[EXTENSION])
-            .set_directory(projects_dir())
+            .set_directory(default_projects_dir())
             .set_parent(frame)
             .pick_file()
     }
 
-    fn save_as(&mut self, title: &str, suggested: &Path, frame: &eframe::Frame) -> Option<PathBuf> {
+    fn pick_save_path(
+        &mut self,
+        title: &str,
+        suggested: &Path,
+        frame: &eframe::Frame,
+    ) -> Option<PathBuf> {
         let mut dialog = rfd::FileDialog::new().set_title(title).set_parent(frame);
         if let Some(name) = suggested.file_name() {
             dialog = dialog.set_file_name(name.to_string_lossy());
@@ -30,13 +40,13 @@ impl Files for SystemFiles {
             dialog = dialog.add_filter(extension.to_uppercase(), &[extension]);
         }
         let folder = suggested.parent().filter(|p| p.is_dir());
-        let folder = folder.map_or_else(projects_dir, Path::to_owned);
+        let folder = folder.map_or_else(default_projects_dir, Path::to_owned);
         dialog.set_directory(folder).save_file()
     }
 }
 
 /// Dossier proposé pour les nouveaux projets.
-pub fn projects_dir() -> PathBuf {
+pub fn default_projects_dir() -> PathBuf {
     let dirs = directories::UserDirs::new();
     dirs.and_then(|d| {
         d.document_dir()

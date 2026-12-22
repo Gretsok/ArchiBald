@@ -75,6 +75,43 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] **5** `cli` : `grants <rôle>` (droits d'un membre sur PostgreSQL), `pin` (voir, figer, défiger ; responsable seulement), `upgrade --backup <fichier> | --no-backup` (mise à jour du format, copie à l'ancien format) ; la gestion des versions installées est dans `archibald-launcher`
 - [~] **6** `xtask` et publication : `cargo xtask <commande> [launcher]` (numéro, journaux et tags du lanceur à part), `bump patch` refusé si le format a changé (`[workspace.metadata.archibald] format`), `cargo xtask manifest` (`version.toml` des archives, `min_launcher`), workflow « Publication » à deux familles (`v…` jamais « Latest », `launcher-v…` « Latest », sommes séparées), règles des branches, README, `archibald-launcher install-file`, refus d'une version qui demande un lanceur plus récent. Essai à blanc réussi (les six archives ; sous Windows, le lanceur de la CI installe l'application de la CI, CLI et serveur MCP au travers de lui). Reste : l'installation par le réseau et la mise à jour du lanceur depuis les vraies versions publiées
 
+## 6 · Retours de décembre : genres de nœuds (issues #16 à #27)
+- [x] Maquette Claude Design de tous les nœuds avant le code
+- [x] `core` : genres, renvois, entrées et sorties, collections, commentaires, liens de contexte
+- [x] `store` : format 5, SQLite et PostgreSQL
+- [x] `export`, `cli`, `mcp` : tout le nouveau modèle ; consignes à l'IA (nœud le plus spécifique, langage précis et léger)
+- [x] `canvas` : une apparence par genre, clair et sombre, de près et de loin
+- [x] `app` : inspecteur, points d'entrée (Ctrl+Maj+E), rafraîchir (F5), renvois
+- [x] Essai avec les vrais exécutables : une IA crée tous les genres par le serveur MCP, transaction appliquée, exportée, annulée (export identique à l'état de départ) ; vraie fenêtre regardée
+- [x] README : textes et images refaits dans les deux langues, avec une image des nouveaux nœuds
+- [ ] Non vérifié ici : format 5 sur un vrai serveur PostgreSQL (la CI le fait)
+
+## 7 · Points de sortie (issues #29 à #32)
+- [x] Maquette Claude Design, claire et sombre, avant le code
+- [x] `core` : appel HTTP, fichier, message, notification ; destination ; diagnostics
+- [x] `store` : format 6 (un projet au format 5 garde ses genres)
+- [x] `canvas` : silhouette à encoche, de près et de loin
+- [x] `app` : inspecteur, fenêtre « Entrées et sorties » (Ctrl+Maj+E)
+- [x] `export`, `cli`, `mcp` : section « Points de sortie », création par une IA
+- [x] Consigne aux IA : recenser toutes les entrées et sorties nécessaires, à la conception comme au codage
+- [x] Essai avec les vrais exécutables : création par le serveur MCP, application, export, annulation, vraie fenêtre ; images du README
+- [ ] Non vérifié ici : format 6 sur un vrai serveur PostgreSQL (la CI le fait)
+
+## 8 · Sensations : sons et effets (issues #34 à #37)
+- [x] Maquette à essayer et à écouter, avant le code
+- [x] `archibald-sound` : synthèse, trois timbres, sortie audio dans un fil dédié
+- [x] `canvas` : soulever, poser, créer, relier, supprimer ; ondes, éclats, trame, voisins
+- [x] `app` : un son par geste, réglages, Ctrl+Maj+M
+- [x] Fluidité mesurée sur 1000 nœuds : pas de ralentissement net
+- [ ] À juger à l'oreille par l'utilisateur ; sorties audio de macOS et Linux non essayées
+
+## 9 · L'IA en direct (issues #38 à #40)
+- [x] `core::story` : une différence racontée étape par étape, sûre à chaque étape (tests aléatoires)
+- [x] Barre de lecture : pause, vitesse, liste, Passer ; la vue suit d'un graphe à l'autre
+- [x] Suivi automatique de l'IA (demande de l'utilisateur), quand il n'a rien en cours ; débrayable
+- [x] Essayé dans la vraie fenêtre, avec une IA simulée par le serveur MCP
+- [ ] Non essayé : vrai client Claude, projet PostgreSQL partagé
+
 ## Décisions
 | Sujet | Choix | Raison |
 |---|---|---|

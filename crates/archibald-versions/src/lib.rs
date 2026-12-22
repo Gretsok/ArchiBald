@@ -9,24 +9,30 @@ mod github;
 mod install;
 mod release;
 mod settings;
+mod signature;
 
 pub use choose::{
-    Choice, Installed, Line, Need, Offer, OfferKind, Project, Request, choose, offers,
+    InstalledVersion, ProjectRequirement, ProposedUpdate, UpdateKind, VersionChoice, VersionLine,
+    VersionRequest, WantedVersion, choose_version, find_updates,
 };
-pub use github::{Client, REPOSITORY};
-pub use install::{HOME_VARIABLE, Layout, MANIFEST, Manifest, extract_archive, verify_sha256};
+pub use github::{REPOSITORY, ReleaseClient};
+pub use install::{
+    HOME_VARIABLE, InstallFolder, MANIFEST, Manifest, extract_archive, matches_sha256,
+};
 pub use release::{
-    ArchiveKind, Asset, CHECKSUMS, Family, Platform, Release, expected_sha256, parse_releases,
+    ArchiveKind, Asset, CHECKSUMS, Platform, Release, ReleaseFamily, expected_sha256,
+    parse_releases,
 };
 pub use semver::Version;
+pub use settings::LauncherSettings;
+pub use signature::{Origin, SIGNATURE, check_release, origin};
 
 /// Donné par le lanceur à la version qu'il démarre : son dossier, où elle trouve `archibald-mcp`
 /// à confier à une IA et `archibald` pour rouvrir un projet dans une autre version.
-pub const LAUNCHER_VARIABLE: &str = "ARCHIBALD_LAUNCHER";
-pub use settings::Settings;
+pub const LAUNCHER_FOLDER_VARIABLE: &str = "ARCHIBALD_LAUNCHER";
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum VersionError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("network error: {0}")]
@@ -35,6 +41,8 @@ pub enum Error {
     Answer(String),
     #[error("the download does not match its published SHA-256 checksum")]
     Checksum,
+    #[error("the version is not signed by the ArchiBald project")]
+    Signature,
     #[error("version {0} has no archive for this system")]
     NoArchive(Version),
     #[error("invalid archive: {0}")]
@@ -49,23 +57,23 @@ pub enum Error {
     NoHome,
 }
 
-impl Error {
+impl VersionError {
     /// Le message pour l'utilisateur, dans sa langue. Le détail technique (système, réseau) reste
     /// tel quel : il sert à qui aidera.
     pub fn describe(&self, lang: archibald_i18n::Lang) -> String {
+        let with_reason = |key, reason: &str| lang.tr_with(key, &[("reason", reason)]);
+        let with_version =
+            |key, version: &Version| lang.tr_with(key, &[("version", &version.to_string())]);
         match self {
-            Self::Io(e) => lang.tr_with("versions.io", &[("reason", &e.to_string())]),
-            Self::Network(reason) => lang.tr_with("versions.network", &[("reason", reason)]),
-            Self::Answer(reason) => lang.tr_with("versions.answer", &[("reason", reason)]),
+            Self::Io(e) => with_reason("versions.io", &e.to_string()),
+            Self::Network(reason) => with_reason("versions.network", reason),
+            Self::Answer(reason) => with_reason("versions.answer", reason),
             Self::Checksum => lang.tr("versions.checksum").to_owned(),
-            Self::NoArchive(v) => {
-                lang.tr_with("versions.no_archive", &[("version", &v.to_string())])
-            }
-            Self::Archive(reason) => lang.tr_with("versions.archive", &[("reason", reason)]),
-            Self::Manifest(reason) => lang.tr_with("versions.manifest", &[("reason", reason)]),
-            Self::AlreadyInstalled(v) => {
-                lang.tr_with("versions.already_installed", &[("version", &v.to_string())])
-            }
+            Self::Signature => lang.tr("versions.signature").to_owned(),
+            Self::NoArchive(version) => with_version("versions.no_archive", version),
+            Self::Archive(reason) => with_reason("versions.archive", reason),
+            Self::Manifest(reason) => with_reason("versions.manifest", reason),
+            Self::AlreadyInstalled(version) => with_version("versions.already_installed", version),
             Self::UnexpectedVersion { expected, found } => lang.tr_with(
                 "versions.unexpected_version",
                 &[
@@ -88,19 +96,20 @@ mod tests {
     fn every_error_is_described_in_every_language() {
         let v = Version::new(0, 3, 1);
         let errors = [
-            Error::Io(std::io::Error::other("disque plein")),
-            Error::Network("timeout".into()),
-            Error::Answer("x".into()),
-            Error::Checksum,
-            Error::NoArchive(v.clone()),
-            Error::Archive("x".into()),
-            Error::Manifest("x".into()),
-            Error::AlreadyInstalled(v.clone()),
-            Error::UnexpectedVersion {
+            VersionError::Io(std::io::Error::other("disque plein")),
+            VersionError::Network("timeout".into()),
+            VersionError::Answer("x".into()),
+            VersionError::Checksum,
+            VersionError::Signature,
+            VersionError::NoArchive(v.clone()),
+            VersionError::Archive("x".into()),
+            VersionError::Manifest("x".into()),
+            VersionError::AlreadyInstalled(v.clone()),
+            VersionError::UnexpectedVersion {
                 expected: v.clone(),
                 found: Version::new(0, 3, 2),
             },
-            Error::NoHome,
+            VersionError::NoHome,
         ];
         for lang in Lang::ALL {
             for error in &errors {
@@ -109,6 +118,10 @@ mod tests {
                 assert!(!text.contains('{'), "{lang:?}: {text}");
             }
         }
-        assert!(Error::Checksum.describe(Lang::Fr).contains("SHA-256"));
+        assert!(
+            VersionError::Checksum
+                .describe(Lang::Fr)
+                .contains("SHA-256")
+        );
     }
 }

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -13,7 +13,7 @@ publish = false
 # Publication de l'application (cargo xtask) : format des données de la dernière version publiée
 # (un correctif ne doit jamais le changer), et lanceur le plus ancien qui sait la démarrer.
 [workspace.metadata.archibald]
-format = 4
+format = 6
 min_launcher = "0.1.0"
 
 [workspace.dependencies]
@@ -22,16 +22,22 @@ archibald-i18n = { path = "crates/archibald-i18n" }
 archibald-store = { path = "crates/archibald-store" }
 archibald-export = { path = "crates/archibald-export" }
 archibald-canvas = { path = "crates/archibald-canvas" }
+archibald-sound = { path = "crates/archibald-sound" }
 archibald-versions = { path = "crates/archibald-versions" }
 
+base64 = "0.23"
 clap = { version = "4.6", features = ["derive"] }
+cpal = "0.17"
 directories = "6"
 flate2 = "1"
+# Pour vérifier la signature des versions ; ses options (clés aléatoires…) ne servent pas.
+ed25519-dalek = { version = "3", default-features = false }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu", "x11"] }
 egui = "0.38.1"
 # Partager un périphérique graphique entre les tests (voir tests/common/gpu.rs).
 egui-wgpu = { version = "0.38.1", default-features = false }
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot", "eframe"] }
+getrandom = "0.4"
 insta = "1.49"
 native-tls = "0.2"
 postgres = "0.19"

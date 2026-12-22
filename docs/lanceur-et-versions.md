@@ -34,7 +34,7 @@ depuis la première version et toutes la savent lire. On ajoute une migration à
 schéma **et** à chaque changement de sens sans changement de schéma ; elle ne fait alors que monter
 le numéro. Un projet d'un format plus ancien s'ouvre en lecture seule, ou en écriture après mise à
 jour acceptée ; d'un format plus récent, il ne s'ouvre pas, mais ses paramètres se lisent
-(`Store::inspect`) pour dire quelle version l'ouvrira.
+(`Store::read_info_without_opening`) pour dire quelle version l'ouvrira.
 
 ## La table des paramètres du projet
 
@@ -83,7 +83,8 @@ version installée a un manifeste `versions/<X.Y.Z>/version.toml` (`version`, `f
 `min_launcher`), écrit à la publication par `cargo xtask manifest` ; le lanceur refuse de démarrer
 une version qui demande un lanceur plus récent que lui, et dit de le mettre à jour.
 `ARCHIBALD_HOME` remplace le dossier de données ; `archibald-launcher install-file <archive>`
-installe une archive téléchargée à la main (vérifiée si son `SHA256SUMS` est à côté).
+installe une archive téléchargée à la main, vérifiée par le `SHA256SUMS` (et sa signature) posé à
+côté ; sans rien pour la vérifier, il faut ajouter `--unverified`.
 
 Si la version voulue manque : pour l'application, le lanceur propose de l'installer (boîte de
 dialogue), puis la démarre ; pour la CLI et le serveur MCP, il écrit ce qui manque et la commande
@@ -115,7 +116,8 @@ lanceur avec ce projet.
   versions publiées pas encore installées (installer, notes de version), recherche quotidienne.
   La version qui tourne ne se retire pas ; retirer celle par défaut rend la main à la plus récente.
   Plus tard : pour chacune, ce qu'elle ouvre encore parmi les projets récents.
-- Installer : télécharger l'archive de la plateforme, la vérifier par `SHA256SUMS`, l'extraire dans
+- Installer : télécharger l'archive de la plateforme, la vérifier par `SHA256SUMS`, lui-même
+  signé (`SHA256SUMS.sig`, voir `CONTRIBUTING.md`), l'extraire dans
   un dossier temporaire, puis la renommer en `versions/<X.Y.Z>/`. Une installation interrompue ne
   laisse jamais de version à moitié installée.
 - On peut aussi télécharger une archive sur GitHub et la donner au lanceur (« Installer depuis un

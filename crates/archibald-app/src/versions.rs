@@ -2,10 +2,10 @@
 //! a installées, celles qui sont publiées. Tout ce qui lit le disque ou le réseau se fait dans un
 //! fil à part ; l'interface ne fait que lire l'état et envoyer des demandes.
 
-use crate::session::worker::Waker;
+use crate::session::worker::InterfaceWaker;
 use archibald_versions::{
-    Client, Error, Family, Installed, Layout, OfferKind, Platform, Release, Settings, Version,
-    offers,
+    InstallFolder, InstalledVersion, LauncherSettings, Platform, Release, ReleaseClient,
+    ReleaseFamily, UpdateKind, Version, VersionError, find_updates,
 };
 use std::{
     io,
@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Cette version de l'application.
-pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Une recherche des versions publiées par jour, au plus.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -27,7 +27,9 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Dossier du lanceur qui a démarré cette version, s'il y en a un et s'il est encore là. Une
 /// version démarrée à la main (en développement, ou une archive décompressée) n'en a pas.
 pub fn launcher_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os(archibald_versions::LAUNCHER_VARIABLE)?);
+    let dir = PathBuf::from(std::env::var_os(
+        archibald_versions::LAUNCHER_FOLDER_VARIABLE,
+    )?);
     dir.is_dir().then_some(dir)
 }
 
@@ -38,14 +40,14 @@ fn launcher_app(dir: &Path) -> PathBuf {
 
 /// Rouvre `project` par le lanceur, qui choisit la version qui sait l'ouvrir. Rend la main dès que
 /// le lanceur est démarré.
-pub fn reopen(dir: &Path, project: &Path) -> io::Result<()> {
+pub fn reopen_with_launcher(dir: &Path, project: &Path) -> io::Result<()> {
     Command::new(launcher_app(dir)).arg(project).spawn()?;
     Ok(())
 }
 
 /// La ligne de cette version (majeure et mineure), sur laquelle un projet peut être figé.
-pub fn current_pin() -> archibald_store::Pin {
-    archibald_store::Pin {
+pub fn current_pin() -> archibald_store::PinnedVersion {
+    archibald_store::PinnedVersion {
         major: parse_part(env!("CARGO_PKG_VERSION_MAJOR")),
         minor: parse_part(env!("CARGO_PKG_VERSION_MINOR")),
     }
@@ -58,21 +60,21 @@ fn parse_part(text: &str) -> u64 {
 
 /// Ce que l'application fait des versions : celles du lanceur, ou une imitation dans les tests.
 /// Chaque méthode peut être lente (disque, réseau) : jamais appelée depuis l'interface.
-pub trait Versions: Send + Sync {
-    fn installed(&self) -> Result<Vec<Installed>, Error>;
-    fn settings(&self) -> Settings;
-    fn save_settings(&self, settings: &Settings) -> Result<(), Error>;
+pub trait VersionSource: Send + Sync {
+    fn installed(&self) -> Result<Vec<InstalledVersion>, VersionError>;
+    fn settings(&self) -> LauncherSettings;
+    fn save_settings(&self, settings: &LauncherSettings) -> Result<(), VersionError>;
     /// Les versions de l'application publiées pour ce système, de la plus récente à la plus
     /// ancienne.
-    fn published(&self) -> Result<Vec<Release>, Error>;
+    fn published(&self) -> Result<Vec<Release>, VersionError>;
     /// Télécharge, vérifie et installe ; rend la version installée.
-    fn install(&self, release: &Release) -> Result<Version, Error>;
-    fn uninstall(&self, version: &Version) -> Result<(), Error>;
+    fn install(&self, release: &Release) -> Result<Version, VersionError>;
+    fn uninstall(&self, version: &Version) -> Result<(), VersionError>;
 }
 
 /// Les versions installées par le lanceur, et celles publiées sur GitHub.
 pub struct LauncherVersions {
-    layout: Layout,
+    layout: InstallFolder,
 }
 
 impl LauncherVersions {
@@ -81,38 +83,38 @@ impl LauncherVersions {
     pub fn from_env() -> Option<Self> {
         launcher_dir()?;
         Some(Self {
-            layout: Layout::from_env().ok()?,
+            layout: InstallFolder::from_env().ok()?,
         })
     }
 }
 
-impl Versions for LauncherVersions {
-    fn installed(&self) -> Result<Vec<Installed>, Error> {
-        self.layout.installed()
+impl VersionSource for LauncherVersions {
+    fn installed(&self) -> Result<Vec<InstalledVersion>, VersionError> {
+        self.layout.installed_versions()
     }
-    fn settings(&self) -> Settings {
+    fn settings(&self) -> LauncherSettings {
         self.layout.settings()
     }
-    fn save_settings(&self, settings: &Settings) -> Result<(), Error> {
+    fn save_settings(&self, settings: &LauncherSettings) -> Result<(), VersionError> {
         self.layout.save_settings(settings)
     }
-    fn published(&self) -> Result<Vec<Release>, Error> {
+    fn published(&self) -> Result<Vec<Release>, VersionError> {
         let platform = Platform::current();
-        let releases = Client::new().releases()?;
+        let releases = ReleaseClient::new().fetch_releases()?;
         Ok(releases
             .into_iter()
-            .filter(|r| r.family == Family::App)
+            .filter(|r| r.family == ReleaseFamily::App)
             .filter(|r| platform.is_some_and(|p| r.archive(p).is_some()))
             .collect())
     }
-    fn install(&self, release: &Release) -> Result<Version, Error> {
+    fn install(&self, release: &Release) -> Result<Version, VersionError> {
         let platform =
-            Platform::current().ok_or_else(|| Error::NoArchive(release.version.clone()))?;
-        Ok(Client::new()
+            Platform::current().ok_or_else(|| VersionError::NoArchive(release.version.clone()))?;
+        Ok(ReleaseClient::new()
             .install(&self.layout, release, platform)?
             .version)
     }
-    fn uninstall(&self, version: &Version) -> Result<(), Error> {
+    fn uninstall(&self, version: &Version) -> Result<(), VersionError> {
         self.layout.uninstall(version)
     }
 }
@@ -120,33 +122,33 @@ impl Versions for LauncherVersions {
 /// Ce qu'un fil de fond rapporte.
 enum Reply {
     Loaded {
-        installed: Vec<Installed>,
-        settings: Settings,
+        installed: Vec<InstalledVersion>,
+        settings: LauncherSettings,
     },
     /// Recherche du jour : la version à proposer, s'il y en a une.
     Checked(Option<Release>),
-    Published(Result<Vec<Release>, Error>),
-    Installed(Result<Version, Error>),
-    Uninstalled(Result<Version, Error>),
-    Saved(Result<(), Error>),
+    Published(Result<Vec<Release>, VersionError>),
+    Installed(Result<Version, VersionError>),
+    Uninstalled(Result<Version, VersionError>),
+    Saved(Result<(), VersionError>),
 }
 
 /// Le résultat de la dernière action demandée, à montrer.
 #[derive(Debug)]
-pub enum Outcome {
+pub enum VersionOutcome {
     Installed(Version),
     Uninstalled(Version),
-    Failed(Error),
+    Failed(VersionError),
 }
 
 /// L'état des versions, tenu à jour par des fils de fond.
-pub struct Updates {
-    source: Option<Arc<dyn Versions>>,
+pub struct VersionManager {
+    source: Option<Arc<dyn VersionSource>>,
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
-    wake: Waker,
-    pub installed: Vec<Installed>,
-    pub settings: Settings,
+    wake: InterfaceWaker,
+    pub installed: Vec<InstalledVersion>,
+    pub settings: LauncherSettings,
     pub loaded: bool,
     /// Versions publiées, une fois demandées.
     pub published: Option<Vec<Release>>,
@@ -155,11 +157,11 @@ pub struct Updates {
     pub offer: Option<Release>,
     /// Installation ou retrait en cours.
     pub busy: Option<Version>,
-    pub outcome: Option<Outcome>,
+    pub outcome: Option<VersionOutcome>,
 }
 
-impl Updates {
-    pub fn new(source: Option<Arc<dyn Versions>>, wake: Waker) -> Self {
+impl VersionManager {
+    pub fn new(source: Option<Arc<dyn VersionSource>>, wake: InterfaceWaker) -> Self {
         let (tx, rx) = channel();
         Self {
             source,
@@ -167,7 +169,7 @@ impl Updates {
             rx,
             wake,
             installed: Vec::new(),
-            settings: Settings::default(),
+            settings: LauncherSettings::default(),
             loaded: false,
             published: None,
             fetching: false,
@@ -182,7 +184,7 @@ impl Updates {
         self.source.is_some()
     }
 
-    fn spawn(&self, work: impl FnOnce(&dyn Versions) -> Vec<Reply> + Send + 'static) -> bool {
+    fn spawn(&self, work: impl FnOnce(&dyn VersionSource) -> Vec<Reply> + Send + 'static) -> bool {
         let Some(source) = self.source.clone() else {
             return false;
         };
@@ -203,7 +205,7 @@ impl Updates {
 
     /// Au démarrage : lit les versions installées et, si c'est le moment, cherche une nouvelle
     /// version à proposer. Une recherche qui échoue ne dérange personne : elle sera refaite.
-    pub fn start(&mut self, now_ms: i64) {
+    pub fn load_and_check_for_update(&mut self, now_ms: i64) {
         self.spawn(move |source| {
             let installed = source.installed().unwrap_or_default();
             let mut settings = source.settings();
@@ -232,7 +234,7 @@ impl Updates {
     }
 
     /// Les versions publiées, pour la fenêtre des versions.
-    pub fn fetch(&mut self) {
+    pub fn fetch_published(&mut self) {
         if self.fetching {
             return;
         }
@@ -246,7 +248,7 @@ impl Updates {
         let version = release.version.clone();
         let started = self.spawn(move |source| {
             let result = source.install(&release);
-            vec![Reply::Installed(result), reload(source)]
+            vec![Reply::Installed(result), read_installed(source)]
         });
         if started {
             self.busy = Some(version);
@@ -255,7 +257,7 @@ impl Updates {
     }
 
     pub fn uninstall(&mut self, version: Version) {
-        if self.busy.is_some() || version.to_string() == CURRENT {
+        if self.busy.is_some() || version.to_string() == CURRENT_VERSION {
             return;
         }
         let removed = version.clone();
@@ -267,7 +269,7 @@ impl Updates {
                 settings.default = None;
                 let _ = source.save_settings(&settings);
             }
-            vec![Reply::Uninstalled(result), reload(source)]
+            vec![Reply::Uninstalled(result), read_installed(source)]
         });
         if started {
             self.busy = Some(version);
@@ -276,7 +278,7 @@ impl Updates {
     }
 
     /// Change les réglages partagés avec le lanceur (version par défaut, recherche quotidienne).
-    pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+    pub fn change_settings(&mut self, change: impl FnOnce(&mut LauncherSettings)) {
         change(&mut self.settings);
         let settings = self.settings.clone();
         self.spawn(move |source| vec![Reply::Saved(source.save_settings(&settings))]);
@@ -286,8 +288,8 @@ impl Updates {
         self.offer = None;
     }
 
-    /// Traite ce que les fils ont rapporté.
-    pub fn poll(&mut self) {
+    /// Met à jour l'état avec ce que les fils ont rapporté.
+    pub fn apply_replies(&mut self) {
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
                 Reply::Loaded {
@@ -303,30 +305,26 @@ impl Updates {
                     self.fetching = false;
                     match result {
                         Ok(published) => self.published = Some(published),
-                        Err(error) => self.outcome = Some(Outcome::Failed(error)),
+                        Err(error) => self.outcome = Some(VersionOutcome::Failed(error)),
                     }
                 }
                 Reply::Installed(result) => {
-                    self.busy = None;
-                    self.outcome = Some(match result {
-                        Ok(version) => {
-                            self.offer.take_if(|o| o.version == version);
-                            Outcome::Installed(version)
-                        }
-                        Err(error) => Outcome::Failed(error),
-                    });
+                    if let Ok(version) = &result {
+                        self.offer.take_if(|o| o.version == *version);
+                    }
+                    self.finish(result.map(VersionOutcome::Installed));
                 }
-                Reply::Uninstalled(result) => {
-                    self.busy = None;
-                    self.outcome = Some(match result {
-                        Ok(version) => Outcome::Uninstalled(version),
-                        Err(error) => Outcome::Failed(error),
-                    });
-                }
-                Reply::Saved(Err(error)) => self.outcome = Some(Outcome::Failed(error)),
+                Reply::Uninstalled(result) => self.finish(result.map(VersionOutcome::Uninstalled)),
+                Reply::Saved(Err(error)) => self.outcome = Some(VersionOutcome::Failed(error)),
                 Reply::Saved(Ok(())) => {}
             }
         }
+    }
+
+    /// L'installation ou le retrait en cours est terminé.
+    fn finish(&mut self, result: Result<VersionOutcome, VersionError>) {
+        self.busy = None;
+        self.outcome = Some(result.unwrap_or_else(VersionOutcome::Failed));
     }
 
     /// Versions publiées pas encore installées, de la plus récente à la plus ancienne.
@@ -341,7 +339,7 @@ impl Updates {
     }
 }
 
-fn reload(source: &dyn Versions) -> Reply {
+fn read_installed(source: &dyn VersionSource) -> Reply {
     Reply::Loaded {
         installed: source.installed().unwrap_or_default(),
         settings: source.settings(),
@@ -350,15 +348,15 @@ fn reload(source: &dyn Versions) -> Reply {
 
 /// La version à proposer d'elle-même : la plus récente des propositions (correctif d'une lignée
 /// installée, ou nouvelle mineure). Jamais de majeure ni de préversion.
-fn best_offer(installed: &[Installed], published: &[Release]) -> Option<Release> {
+fn best_offer(installed: &[InstalledVersion], published: &[Release]) -> Option<Release> {
     let mut versions: Vec<Version> = installed.iter().map(|i| i.version.clone()).collect();
     // Celle-ci compte comme installée, même lancée hors du dossier des versions.
-    if let Ok(current) = Version::parse(CURRENT) {
+    if let Ok(current) = Version::parse(CURRENT_VERSION) {
         versions.push(current);
     }
-    offers(&versions, published, false)
+    find_updates(&versions, published, false)
         .into_iter()
-        .filter(|o| matches!(o.kind, OfferKind::Patch | OfferKind::Minor))
+        .filter(|o| matches!(o.kind, UpdateKind::Patch | UpdateKind::Minor))
         .map(|o| o.release)
         .max_by(|a, b| a.version.cmp(&b.version))
 }
@@ -375,7 +373,7 @@ mod tests {
 
     fn release(text: &str) -> Release {
         Release {
-            family: Family::App,
+            family: ReleaseFamily::App,
             version: v(text),
             prerelease: false,
             notes: String::new(),
@@ -386,35 +384,35 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
-        installed: Mutex<Vec<Installed>>,
-        settings: Mutex<Settings>,
+        installed: Mutex<Vec<InstalledVersion>>,
+        settings: Mutex<LauncherSettings>,
         published: Vec<Release>,
         checks: Mutex<usize>,
     }
 
-    impl Versions for Fake {
-        fn installed(&self) -> Result<Vec<Installed>, Error> {
+    impl VersionSource for Fake {
+        fn installed(&self) -> Result<Vec<InstalledVersion>, VersionError> {
             Ok(self.installed.lock().unwrap().clone())
         }
-        fn settings(&self) -> Settings {
+        fn settings(&self) -> LauncherSettings {
             self.settings.lock().unwrap().clone()
         }
-        fn save_settings(&self, settings: &Settings) -> Result<(), Error> {
+        fn save_settings(&self, settings: &LauncherSettings) -> Result<(), VersionError> {
             *self.settings.lock().unwrap() = settings.clone();
             Ok(())
         }
-        fn published(&self) -> Result<Vec<Release>, Error> {
+        fn published(&self) -> Result<Vec<Release>, VersionError> {
             *self.checks.lock().unwrap() += 1;
             Ok(self.published.clone())
         }
-        fn install(&self, release: &Release) -> Result<Version, Error> {
-            self.installed.lock().unwrap().push(Installed {
+        fn install(&self, release: &Release) -> Result<Version, VersionError> {
+            self.installed.lock().unwrap().push(InstalledVersion {
                 version: release.version.clone(),
                 format: 4,
             });
             Ok(release.version.clone())
         }
-        fn uninstall(&self, version: &Version) -> Result<(), Error> {
+        fn uninstall(&self, version: &Version) -> Result<(), VersionError> {
             self.installed
                 .lock()
                 .unwrap()
@@ -423,15 +421,15 @@ mod tests {
         }
     }
 
-    fn updates(fake: &Arc<Fake>) -> Updates {
-        let source: Arc<dyn Versions> = fake.clone();
-        Updates::new(Some(source), Arc::new(|| {}))
+    fn updates(fake: &Arc<Fake>) -> VersionManager {
+        let source: Arc<dyn VersionSource> = fake.clone();
+        VersionManager::new(Some(source), Arc::new(|| {}))
     }
 
-    fn until(updates: &mut Updates, done: impl Fn(&Updates) -> bool) {
+    fn until(updates: &mut VersionManager, done: impl Fn(&VersionManager) -> bool) {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5) {
-            updates.poll();
+            updates.apply_replies();
             if done(updates) {
                 return;
             }
@@ -441,7 +439,7 @@ mod tests {
     }
 
     fn current_minor_plus(n: u64) -> String {
-        let current = v(CURRENT);
+        let current = v(CURRENT_VERSION);
         format!("{}.{}.0", current.major, current.minor + n)
     }
 
@@ -449,18 +447,18 @@ mod tests {
     fn a_newer_minor_is_offered_once_a_day() {
         let next = current_minor_plus(1);
         let fake = Arc::new(Fake {
-            published: vec![release(&next), release(CURRENT)],
+            published: vec![release(&next), release(CURRENT_VERSION)],
             ..Fake::default()
         });
         let mut first = updates(&fake);
-        first.start(10 * DAY_MS);
+        first.load_and_check_for_update(10 * DAY_MS);
         until(&mut first, |u| u.loaded && u.offer.is_some());
         assert_eq!(first.offer.as_ref().unwrap().version, v(&next));
         assert_eq!(fake.settings().last_check_ms, Some(10 * DAY_MS));
 
         // Le même jour : pas de nouvelle recherche, donc rien à proposer.
         let mut again = updates(&fake);
-        again.start(10 * DAY_MS + 1000);
+        again.load_and_check_for_update(10 * DAY_MS + 1000);
         until(&mut again, |u| u.loaded);
         assert!(again.offer.is_none());
         assert_eq!(*fake.checks.lock().unwrap(), 1);
@@ -474,14 +472,14 @@ mod tests {
         });
         fake.settings.lock().unwrap().check_updates = false;
         let mut off = updates(&fake);
-        off.start(10 * DAY_MS);
+        off.load_and_check_for_update(10 * DAY_MS);
         until(&mut off, |u| u.loaded);
         assert!(off.offer.is_none());
         assert_eq!(*fake.checks.lock().unwrap(), 0);
 
-        let mut alone = Updates::new(None, Arc::new(|| {}));
-        alone.start(10 * DAY_MS);
-        alone.fetch();
+        let mut alone = VersionManager::new(None, Arc::new(|| {}));
+        alone.load_and_check_for_update(10 * DAY_MS);
+        alone.fetch_published();
         assert!(!alone.is_available());
         assert!(!alone.fetching);
     }
@@ -494,14 +492,16 @@ mod tests {
             ..Fake::default()
         });
         let mut updates = updates(&fake);
-        updates.start(10 * DAY_MS);
+        updates.load_and_check_for_update(10 * DAY_MS);
         until(&mut updates, |u| u.offer.is_some());
         let offer = updates.offer.clone().unwrap();
         updates.install(offer);
         assert_eq!(updates.busy, Some(v(&next)));
         until(&mut updates, |u| u.busy.is_none() && u.installed.len() == 1);
         assert!(updates.offer.is_none());
-        assert!(matches!(updates.outcome, Some(Outcome::Installed(ref w)) if *w == v(&next)));
+        assert!(
+            matches!(updates.outcome, Some(VersionOutcome::Installed(ref w)) if *w == v(&next))
+        );
         assert!(updates.installable().is_empty());
     }
 
@@ -509,13 +509,13 @@ mod tests {
     fn removing_the_default_version_falls_back_to_the_newest() {
         let old = v("0.0.1");
         let fake = Arc::new(Fake::default());
-        fake.installed.lock().unwrap().push(Installed {
+        fake.installed.lock().unwrap().push(InstalledVersion {
             version: old.clone(),
             format: 3,
         });
         fake.settings.lock().unwrap().default = Some(old.clone());
         let mut updates = updates(&fake);
-        updates.start(0);
+        updates.load_and_check_for_update(0);
         until(&mut updates, |u| u.loaded);
         updates.uninstall(old.clone());
         until(&mut updates, |u| u.busy.is_none() && u.installed.is_empty());
@@ -523,13 +523,13 @@ mod tests {
         assert_eq!(updates.settings.default, None);
 
         // La version qui tourne ne se retire pas.
-        updates.uninstall(v(CURRENT));
+        updates.uninstall(v(CURRENT_VERSION));
         assert!(updates.busy.is_none());
     }
 
     #[test]
     fn prereleases_and_majors_are_never_offered() {
-        let current = v(CURRENT);
+        let current = v(CURRENT_VERSION);
         let mut pre = release(&current_minor_plus(1));
         pre.prerelease = true;
         let major = release(&format!("{}.0.0", current.major + 1));

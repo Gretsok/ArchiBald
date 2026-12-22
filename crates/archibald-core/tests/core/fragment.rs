@@ -70,7 +70,7 @@ impl World {
     }
 
     /// Colle et exécute ; rend les nœuds collés.
-    fn paste(&mut self, fragment: &Fragment, graph: SystemId, at: Position) -> Pasted {
+    fn paste(&mut self, fragment: &Fragment, graph: SystemId, at: Position) -> PasteOutcome {
         let pasted = fragment
             .paste(self.project(), graph, at)
             .expect("quelque chose à coller");
@@ -148,7 +148,7 @@ fn a_copied_system_brings_everything_it_holds() {
 
     // Les champs définis dans la copie sont copiés, options comprises.
     let p = w.project();
-    let fields = p.fields_defined_by(copy.id);
+    let fields = p.fields_transmitted_by(copy.id);
     let [field] = &fields[..] else {
         panic!("{fields:?}")
     };
@@ -157,7 +157,7 @@ fn a_copied_system_brings_everything_it_holds() {
     };
     let value = p.metadata_value(a1, field.id).expect("valeur");
     assert_eq!(value.content, MetadataContent::Option(options[1].id));
-    let originals = before.fields_defined_by(w.a);
+    let originals = before.fields_transmitted_by(w.a);
     let MetadataKind::Enumeration(old) = &originals[0].kind else {
         panic!("énumération")
     };
@@ -216,7 +216,7 @@ fn a_class_copied_alone_keeps_its_types_and_their_dependency() {
     assert_eq!(p.class(k).map(|c| c.system), Some(b));
     assert_eq!(p.attributes_of(k)[0].spec.ty, TypeRef::Class(w.l));
     // Comme pour toute classe typée par un autre système, la dépendance est créée.
-    assert!(p.dependency_satisfied(b, w.a2));
+    assert!(p.can_use_types_of(b, w.a2));
 
     // Dans un autre projet, L n'existe pas : le type garde son nom.
     let mut other = Workspace::new(Project::new("Ailleurs"));
@@ -365,7 +365,7 @@ fn cut_nodes_are_copied_into_another_project() {
 fn relocating_moves_nodes_in_one_step() {
     let mut w = world();
     let before = w.project().clone();
-    let command = relocate(
+    let command = move_nodes_command(
         w.project(),
         &[node(w.a2), NodeId::Class(w.k)],
         w.b,
@@ -475,7 +475,7 @@ proptest! {
                 check_integrity(ws.project());
                 prop_assert!(ws.project().is_valid());
                 for node in &pasted.nodes {
-                    prop_assert!(ws.project().get((*node).into()).is_some());
+                    prop_assert!(ws.project().entity((*node).into()).is_some());
                 }
             }
             Err(error) => {
@@ -484,4 +484,105 @@ proptest! {
             }
         }
     }
+}
+
+// --- Genres de nœuds et références ---
+
+#[test]
+fn a_copied_reference_keeps_its_target() {
+    let mut f = Fixture::new();
+    let target = f.system(f.root, "Cible");
+    let a = f.system(f.root, "A");
+    let r = f.reference(a, target);
+    let action = f.kind(a, "Action", SystemKind::Action);
+    let model = f.system(f.root, "Modèle");
+    let class = f.class(model, "Commande");
+    f.io(action, IoDirection::Input, "c", TypeRef::Class(class));
+    let link = ContextLink {
+        id: ContextLinkId::new(),
+        kind: LinkKind::Url,
+        target: "https://exemple".into(),
+        label: "Doc".into(),
+    };
+    let mut system = f.project().system(a).expect("A").clone();
+    system.comment = "Note".into();
+    system.links = vec![link.clone()];
+    f.update(system);
+    let fragment = Fragment::copy(f.project(), &[node(a)]);
+    let other = f.system(f.root, "Autre");
+    let pasted = fragment
+        .paste(f.project(), other, Position::default())
+        .expect("collage");
+    f.run(pasted.command);
+
+    let copy = f
+        .project()
+        .child_systems(other)
+        .next()
+        .expect("copie")
+        .clone();
+    assert_eq!(copy.comment, "Note");
+    assert_eq!(copy.links.len(), 1);
+    assert_ne!(
+        copy.links[0].id, link.id,
+        "un lien copié a son propre identifiant"
+    );
+    assert_eq!(copy.links[0].target, link.target);
+    let refs = f.project().references_to(target);
+    assert_eq!(refs.len(), 2);
+    assert!(refs.contains(&r));
+    let copied_action = f
+        .project()
+        .child_systems(copy.id)
+        .find(|s| s.kind == SystemKind::Action)
+        .expect("action copiée")
+        .id;
+    let inputs = f.project().io_values(copied_action, IoDirection::Input);
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].spec.ty, TypeRef::Class(class));
+    assert!(f.project().can_use_types_of(copied_action, model));
+}
+
+#[test]
+fn a_paste_that_breaks_the_rules_is_refused() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let target = f.system(a, "Cible");
+    let place = f.system(f.root, "Ailleurs");
+    let r = f.reference(place, target);
+    let plain = f.system(f.root, "Simple");
+    let external = f.kind(f.root, "Externe", SystemKind::External);
+
+    let fragment = Fragment::copy(f.project(), &[node(plain)]);
+    let pasted = fragment.paste(f.project(), external, Position::default());
+    let command = pasted.expect("collage").command;
+    f.fails(command, CommandError::KindNotAllowedHere);
+
+    let fragment = Fragment::copy(f.project(), &[node(r)]);
+    let pasted = fragment.paste(f.project(), a, Position::default());
+    let command = pasted.expect("collage").command;
+    f.fails(command, CommandError::ReferenceAboveTarget);
+
+    // Une référence coupée qui irait au-dessus de sa cible ne bouge pas.
+    let fragment = Fragment::cut(f.project(), &[node(r)]);
+    let pasted = fragment.paste(f.project(), a, Position::default());
+    let command = pasted.expect("collage").command;
+    f.fails(command, CommandError::ReferenceAboveTarget);
+}
+
+#[test]
+fn a_reference_without_its_target_is_left_out() {
+    let mut f = Fixture::new();
+    let target = f.system(f.root, "Cible");
+    let a = f.system(f.root, "A");
+    f.reference(a, target);
+    let fragment = Fragment::copy(f.project(), &[node(a)]);
+
+    let mut elsewhere = Fixture::new();
+    let pasted = fragment
+        .paste(elsewhere.project(), elsewhere.root, Position::default())
+        .expect("collage");
+    elsewhere.run(pasted.command);
+    let systems = elsewhere.project().systems().count();
+    assert_eq!(systems, 2, "le projet et A, sans la référence");
 }

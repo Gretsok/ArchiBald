@@ -2,40 +2,45 @@
 
 use crate::{
     CanvasEvent, CanvasInput, CanvasState,
-    create::{add_attribute, add_method, corner_under, link_problem, reversed},
+    create::{
+        NewNode, add_attribute, add_method, corner_under, creatable_nodes, link_problem, reversed,
+    },
     scene::Scene,
     theme,
 };
-use archibald_core::{ClassId, Command, DependencyId, EntityId, NodeId, SystemId};
+use archibald_core::{
+    ClassId, ClassKind, Command, DependencyId, EntityId, NodeId, SystemId, SystemKind,
+};
 use egui::{
     Align, Button, Layout, Popup, PopupKind, Pos2, Rect, RichText, ScrollArea, SetOpenCommand,
-    UiBuilder, containers::menu::menu_style, vec2,
+    UiBuilder, containers::menu::menu_style, os::OperatingSystem, vec2,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Target {
+pub(crate) enum MenuTarget {
     /// Le fond, à ce point du graphe.
     Background(Pos2),
+    /// Tous les nœuds qu'on peut créer ici (touche N), posés à ce point du graphe.
+    Create(Pos2),
     Node(NodeId),
     Dependency(DependencyId),
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OpenMenu {
-    target: Target,
+    target: MenuTarget,
     at: Pos2,
     /// Vrai jusqu'à la première image affichée.
     opening: bool,
-    by_key: bool,
+    by_keyboard: bool,
 }
 
 /// Choix fait dans un menu, appliqué une fois le menu dessiné.
-enum Choice {
+enum MenuChoice {
     Events(Vec<CanvasEvent>),
     Link(SystemId),
     LinkTo(SystemId, SystemId),
-    NewSystem(Pos2),
-    NewClass(Pos2),
+    New(NewNode, Pos2),
     Fit,
     Delete,
     Copy,
@@ -44,22 +49,26 @@ enum Choice {
 }
 
 /// Raccourci affiché : la touche Commande remplace Ctrl sur Mac.
-pub(crate) fn with_command_key(text: impl Into<String>) -> String {
+///
+/// Le système vient du contexte egui (`ctx.os()`), pas de la cible de compilation : l'application
+/// réelle y trouve celui de la machine, et les tests un système fixe, pour que les noms AccessKit
+/// et les captures soient les mêmes partout.
+pub fn shortcut_text_for_os(os: OperatingSystem, text: impl Into<String>) -> String {
     let text = text.into();
-    match cfg!(target_os = "macos") {
+    match os == OperatingSystem::Mac {
         true => text.replace("Ctrl", "Cmd"),
         false => text,
     }
 }
 
 impl CanvasState {
-    pub(crate) fn open_menu(&mut self, target: Target, at: Option<Pos2>) {
+    pub(crate) fn open_menu(&mut self, target: MenuTarget, at: Option<Pos2>) {
         let center = self.view.map_or(Pos2::ZERO, |v| v.center());
         self.menu = Some(OpenMenu {
             target,
             at: at.unwrap_or(center),
             opening: true,
-            by_key: self.by_key,
+            by_keyboard: self.uses_keyboard,
         });
         self.tip = None;
     }
@@ -73,11 +82,11 @@ impl CanvasState {
     ) {
         let Some(mut menu) = self.menu else { return };
         let exists = match menu.target {
-            Target::Background(_) => true,
-            Target::Node(id) => scene.rank(id).is_some(),
-            Target::Dependency(id) => scene.direct_edge(id).is_some(),
+            MenuTarget::Background(_) | MenuTarget::Create(_) => true,
+            MenuTarget::Node(id) => scene.rank(id).is_some(),
+            MenuTarget::Dependency(id) => scene.direct_edge(id).is_some(),
         };
-        let Some(graph) = self.focus.filter(|_| exists) else {
+        let Some(graph) = self.surface_id.filter(|_| exists) else {
             self.menu = None;
             return;
         };
@@ -95,8 +104,8 @@ impl CanvasState {
                 ui.set_min_width(200.0);
                 choice = self.menu_entries(ui, input, scene, menu.target);
                 // Au clavier, la première entrée prend le focus dès que le menu a sa taille.
-                if menu.by_key && !menu.opening && !ui.is_sizing_pass() {
-                    menu.by_key = false;
+                if menu.by_keyboard && !menu.opening && !ui.is_sizing_pass() {
+                    menu.by_keyboard = false;
                     let first = ui.ctx().viewport(|v| {
                         let mut all = v.this_pass.widgets.get_layer(ui.layer_id());
                         all.find(|w| w.enabled && w.sense.is_focusable())
@@ -107,7 +116,7 @@ impl CanvasState {
                     }
                 }
             });
-        if menu.opening || menu.by_key {
+        if menu.opening || menu.by_keyboard {
             ui.ctx().request_repaint();
         }
         menu.opening = false;
@@ -121,41 +130,40 @@ impl CanvasState {
         self.wants_focus = true;
         ui.ctx().request_repaint();
         if let Some(choice) = choice {
-            self.apply(ui.ctx(), choice, input, scene, events);
+            self.apply_menu_choice(ui.ctx(), choice, input, scene, events);
         }
     }
 
-    fn apply(
+    fn apply_menu_choice(
         &mut self,
         ctx: &egui::Context,
-        choice: Choice,
+        choice: MenuChoice,
         input: &CanvasInput<'_>,
         scene: &Scene,
         events: &mut Vec<CanvasEvent>,
     ) {
         let found = match choice {
-            Choice::Events(found) => found,
-            Choice::Link(from) => {
+            MenuChoice::Events(found) => found,
+            MenuChoice::Link(from) => {
                 self.start_link(input, scene, from);
                 Vec::new()
             }
-            Choice::LinkTo(from, to) => self.create_dependency(input, from, to),
-            Choice::NewSystem(at) => self.create_system_at(input, corner_under(at, true)),
-            Choice::NewClass(at) => self.create_class_at(input, corner_under(at, false)),
-            Choice::Fit => {
-                self.fit(input.graph);
+            MenuChoice::LinkTo(from, to) => self.create_dependency(input, from, to),
+            MenuChoice::New(new, at) => self.create_node_at(input, new, corner_under(at, new)),
+            MenuChoice::Fit => {
+                self.fit_graph_to_view(input.graph);
                 Vec::new()
             }
-            Choice::Delete => {
+            MenuChoice::Delete => {
                 let mut found = Vec::new();
-                self.delete(&mut found);
+                self.delete_targets(&mut found);
                 found
             }
-            Choice::Copy | Choice::Cut => {
-                self.copy_nodes(ctx, input.project, matches!(choice, Choice::Cut));
+            MenuChoice::Copy | MenuChoice::Cut => {
+                self.copy_nodes(ctx, input.project, matches!(choice, MenuChoice::Cut));
                 Vec::new()
             }
-            Choice::Paste(at) => self.paste_from_menu(input, at),
+            MenuChoice::Paste(at) => self.paste_from_menu(input, at),
         };
         if found.iter().any(|e| matches!(e, CanvasEvent::Rename(_))) {
             self.wants_focus = false;
@@ -168,34 +176,67 @@ impl CanvasState {
         ui: &mut egui::Ui,
         input: &CanvasInput<'_>,
         scene: &Scene,
-        target: Target,
-    ) -> Option<Choice> {
-        let mut menu = Entries {
+        target: MenuTarget,
+    ) -> Option<MenuChoice> {
+        let os = ui.ctx().os();
+        let mut menu = MenuEntries {
             ui,
             input,
             choice: None,
         };
         match target {
-            Target::Background(at) => {
-                menu.entry("canvas.menu_new_system", "S", || Choice::NewSystem(at));
-                menu.entry("canvas.menu_new_class", "C", || Choice::NewClass(at));
-                let paste = with_command_key(input.lang.tr("canvas.key_paste"));
+            MenuTarget::Create(at) => {
+                let all = creatable_nodes(input.project, input.graph);
+                let new = new_node_buttons(menu.ui, input, &all);
+                menu.choice = new.map(|new| MenuChoice::New(new, at));
+            }
+            MenuTarget::Background(at) => {
+                // Le plus courant d'abord ; le reste dans un sous-menu.
+                let all = creatable_nodes(input.project, input.graph);
+                let first = |new: &NewNode| {
+                    matches!(new, NewNode::System(SystemKind::Standard))
+                        || *new == NewNode::Class(ClassKind::Class)
+                };
+                let (main, other): (Vec<NewNode>, Vec<NewNode>) = match all.iter().any(first) {
+                    true => all.iter().partition(|n| first(n)),
+                    // Dans un système externe, l'action est le seul choix : en tête.
+                    false => (all.clone(), Vec::new()),
+                };
+                for new in main {
+                    let key = match new {
+                        NewNode::System(SystemKind::Standard) => "canvas.menu_new_system",
+                        NewNode::Class(ClassKind::Class) => "canvas.menu_new_class",
+                        other => other.name_key(),
+                    };
+                    menu.entry(key, new.shortcut(), || MenuChoice::New(new, at));
+                }
+                if !other.is_empty() {
+                    let mut chosen = None;
+                    menu.ui.menu_button(input.lang.tr("node.menu_other"), |ui| {
+                        ui.set_min_width(200.0);
+                        chosen = new_node_buttons(ui, input, &other);
+                    });
+                    if let Some(new) = chosen {
+                        menu.choice = Some(MenuChoice::New(new, at));
+                    }
+                }
+                let paste = shortcut_text_for_os(os, input.lang.tr("canvas.key_paste"));
                 menu.ui.add_enabled_ui(self.can_paste(), |ui| {
                     let text = input.lang.tr("canvas.menu_paste");
                     if ui.add(Button::new(text).shortcut_text(paste)).clicked() {
-                        menu.choice = Some(Choice::Paste(at));
+                        menu.choice = Some(MenuChoice::Paste(at));
                     }
                 });
                 menu.ui.separator();
                 if !scene.rects.is_empty() {
-                    menu.entry("canvas.menu_fit", "F", || Choice::Fit);
+                    menu.entry("canvas.menu_fit", "F", || MenuChoice::Fit);
                 }
                 if input.graph != input.project.root() {
-                    let parent = || Choice::Events(vec![CanvasEvent::OpenParent]);
+                    let parent = || MenuChoice::Events(vec![CanvasEvent::OpenParent]);
                     menu.entry("canvas.menu_parent", "⌫", parent);
                 }
             }
-            Target::Node(id) => {
+            MenuTarget::Node(id) => {
                 let several = self.selection.nodes.len() > 1 && self.selection.nodes.contains(&id);
                 if !several {
                     match id {
@@ -204,10 +245,10 @@ impl CanvasState {
                     }
                     menu.ui.separator();
                 }
-                let copy = with_command_key(input.lang.tr("canvas.key_copy"));
-                menu.entry("canvas.menu_copy", &copy, || Choice::Copy);
-                let cut = with_command_key(input.lang.tr("canvas.key_cut"));
-                menu.entry("canvas.menu_cut", &cut, || Choice::Cut);
+                let shortcut = |key| shortcut_text_for_os(os, input.lang.tr(key));
+                let (copy, cut) = (shortcut("canvas.key_copy"), shortcut("canvas.key_cut"));
+                menu.entry("canvas.menu_copy", &copy, || MenuChoice::Copy);
+                menu.entry("canvas.menu_cut", &cut, || MenuChoice::Cut);
                 menu.ui.separator();
                 let text = if several {
                     let n = self.selection.nodes.len().to_string();
@@ -215,20 +256,22 @@ impl CanvasState {
                 } else {
                     input.lang.tr("canvas.menu_delete").to_owned()
                 };
-                menu.button(text, input.lang.tr("canvas.key_delete"), || Choice::Delete);
+                menu.button(text, input.lang.tr("canvas.key_delete"), || {
+                    MenuChoice::Delete
+                });
             }
-            Target::Dependency(id) => {
+            MenuTarget::Dependency(id) => {
                 let reversed = reversed(input.project, id);
                 menu.ui.add_enabled_ui(reversed.is_some(), |ui| {
                     if ui.button(input.lang.tr("canvas.menu_reverse")).clicked() {
                         let event = reversed.map(CanvasEvent::Execute);
-                        menu.choice = Some(Choice::Events(event.into_iter().collect()));
+                        menu.choice = Some(MenuChoice::Events(event.into_iter().collect()));
                     }
                 });
                 menu.ui.separator();
                 let text = input.lang.tr("canvas.menu_delete").to_owned();
                 menu.button(text, input.lang.tr("canvas.key_delete"), || {
-                    Choice::Events(vec![CanvasEvent::Execute(Command::Delete(vec![
+                    MenuChoice::Events(vec![CanvasEvent::Execute(Command::Delete(vec![
                         EntityId::Dependency(id),
                     ]))])
                 });
@@ -245,7 +288,7 @@ impl CanvasState {
         scene: &Scene,
         events: &mut Vec<CanvasEvent>,
     ) {
-        if !scene.rects.is_empty() || self.pending.is_some() {
+        if !scene.rects.is_empty() || self.pending_selection.is_some() {
             return;
         }
         let Some(view) = self.view else { return };
@@ -259,8 +302,8 @@ impl CanvasState {
         let p = input.palette;
         // Une carte posée sur la table, comme celles qui viendront la remplir.
         let card = egui::Frame::new()
-            .fill(p.sheet)
-            .stroke(egui::Stroke::new(1.0, p.rule))
+            .fill(p.card_background)
+            .stroke(egui::Stroke::new(1.0, p.separator))
             .corner_radius(theme::RADIUS_WINDOW)
             .shadow(p.soft_shadow(1.0))
             .inner_margin(egui::Margin::symmetric(28, 22));
@@ -276,63 +319,140 @@ impl CanvasState {
         name: &str,
         events: &mut Vec<CanvasEvent>,
     ) {
-        let lang = input.lang;
+        let (lang, p) = (input.lang, input.palette);
+        let allowed = creatable_nodes(input.project, input.graph);
+        let action = NewNode::System(SystemKind::Action);
+        // Un système externe ne contient que des actions.
+        let (hint, choices): (_, &[_]) = if allowed.contains(&NewNode::System(SystemKind::Standard))
+        {
+            let system = ("canvas.empty_system", NewNode::System(SystemKind::Standard));
+            let class = ("canvas.empty_class", NewNode::Class(ClassKind::Class));
+            ("canvas.empty_hint", &[system, class])
+        } else if allowed.contains(&action) {
+            ("node.empty_hint_external", &[("node.empty_action", action)])
+        } else {
+            ("node.empty_hint_external", &[])
+        };
         ui.vertical_centered(|ui| {
             let title = lang.tr_with("canvas.empty_title", &[("name", name)]);
-            let font = egui::FontId::new(18.0, theme::display());
-            ui.label(RichText::new(title).font(font).color(input.palette.ink));
-            let hint = RichText::new(lang.tr("canvas.empty_hint")).color(input.palette.ink_soft);
-            ui.label(hint);
+            let font = egui::FontId::new(18.0, theme::title_font());
+            ui.label(RichText::new(title).font(font).color(p.text));
+            ui.label(RichText::new(lang.tr(hint)).color(p.secondary_text));
             ui.add_space(10.0);
-            let primary = Button::new(
-                RichText::new(lang.tr("canvas.empty_system")).color(input.palette.on_accent),
-            )
-            .fill(input.palette.accent)
-            .shortcut_text(RichText::new("S").color(input.palette.on_accent));
-            let secondary = Button::new(lang.tr("canvas.empty_class")).shortcut_text("C");
-            let width = 190.0;
-            if ui.add(primary.min_size(vec2(width, 32.0))).clicked() {
-                events.extend(self.create_system(input));
-            }
-            if ui.add(secondary.min_size(vec2(width, 32.0))).clicked() {
-                events.extend(self.create_class(input));
+            for (i, (key, new)) in choices.iter().enumerate() {
+                let (text, shortcut) = (lang.tr(key), new.shortcut());
+                // Le premier choix est le plus probable : lui seul est en couleur.
+                let button = if i == 0 {
+                    let on_accent = |text| RichText::new(text).color(p.on_accent);
+                    Button::new(on_accent(text))
+                        .fill(p.accent)
+                        .shortcut_text(on_accent(shortcut))
+                } else {
+                    Button::new(text).shortcut_text(shortcut)
+                };
+                if ui.add(button.min_size(vec2(190.0, 32.0))).clicked() {
+                    events.extend(self.create_node(input, *new));
+                }
             }
         });
     }
 }
 
-struct Entries<'a, 'b> {
-    ui: &'a mut egui::Ui,
-    input: &'a CanvasInput<'b>,
-    choice: Option<Choice>,
+/// Un bouton par nœud à créer, rangés par familles. Défile si la fenêtre est trop basse pour
+/// tous les montrer.
+fn new_node_buttons(
+    ui: &mut egui::Ui,
+    input: &CanvasInput<'_>,
+    nodes: &[NewNode],
+) -> Option<NewNode> {
+    let mut chosen = None;
+    let height = (ui.ctx().content_rect().height() - 48.0).max(120.0);
+    // Barre fine toujours visible : sans elle, rien ne dirait qu'il reste des entrées plus bas.
+    ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
+    // Sans hauteur minimale, le menu s'arrêterait à la taille par défaut d'une fenêtre egui.
+    let area = ScrollArea::vertical()
+        .max_height(height)
+        .min_scrolled_height(height);
+    area.show(ui, |ui| {
+        // Quatorze entrées : plus serrées que dans un petit menu.
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let mut group = None;
+        for new in nodes {
+            if group != Some(new.group()) {
+                if group.is_some() {
+                    ui.separator();
+                }
+                group = Some(new.group());
+                if let Some(title) = new.group().title_key() {
+                    let title = RichText::new(input.lang.tr(title)).small();
+                    ui.label(title.color(input.palette.secondary_text));
+                }
+            }
+            let response = ui.add(button(input.lang.tr(new.name_key()), new.shortcut()));
+            // Au clavier, l'entrée atteinte vient sous les yeux.
+            if response.gained_focus() {
+                response.scroll_to_me(None);
+            }
+            if response.clicked() {
+                chosen = Some(*new);
+            }
+        }
+    });
+    chosen
 }
 
-impl Entries<'_, '_> {
-    fn entry(&mut self, key: &'static str, shortcut: &str, choice: impl FnOnce() -> Choice) {
+/// Bouton d'un menu, avec sa touche s'il en a une.
+fn button<'a>(text: &'a str, shortcut: &'a str) -> Button<'a> {
+    let button = Button::new(text);
+    if shortcut.is_empty() {
+        button
+    } else {
+        button.shortcut_text(shortcut)
+    }
+}
+
+/// Menu en cours d'affichage, et le choix qu'on y a fait.
+struct MenuEntries<'a, 'b> {
+    ui: &'a mut egui::Ui,
+    input: &'a CanvasInput<'b>,
+    choice: Option<MenuChoice>,
+}
+
+impl MenuEntries<'_, '_> {
+    fn entry(&mut self, key: &'static str, shortcut: &str, choice: impl FnOnce() -> MenuChoice) {
         self.button(self.input.lang.tr(key).to_owned(), shortcut, choice);
     }
 
-    fn button(&mut self, text: String, shortcut: &str, choice: impl FnOnce() -> Choice) {
-        let mut button = Button::new(text);
-        if !shortcut.is_empty() {
-            button = button.shortcut_text(shortcut);
-        }
-        if self.ui.add(button).clicked() {
+    fn button(&mut self, text: String, shortcut: &str, choice: impl FnOnce() -> MenuChoice) {
+        if self.ui.add(button(&text, shortcut)).clicked() {
             self.choice = Some(choice());
         }
     }
 
     fn system(&mut self, id: SystemId, scene: &Scene) {
-        let open = || Choice::Events(vec![CanvasEvent::OpenSystem(id)]);
-        self.entry(
-            "canvas.menu_open",
-            self.input.lang.tr("canvas.key_enter"),
-            open,
-        );
-        let rename = || Choice::Events(vec![CanvasEvent::Rename(EntityId::System(id))]);
-        self.entry("canvas.menu_rename", "F2", rename);
-        self.ui.separator();
         let project = self.input.project;
+        let kind = project.system(id).map_or(SystemKind::Standard, |s| s.kind);
+        let enter = self.input.lang.tr("canvas.key_enter");
+        if kind == SystemKind::Reference {
+            let go = || MenuChoice::Events(vec![CanvasEvent::OpenReferenceTarget(id)]);
+            self.entry("node.menu_go_to_target", enter, go);
+        } else if !kind.is_leaf() {
+            let open = || MenuChoice::Events(vec![CanvasEvent::OpenSystem(id)]);
+            self.entry("canvas.menu_open", enter, open);
+        }
+        let rename = || MenuChoice::Events(vec![CanvasEvent::Rename(EntityId::System(id))]);
+        self.entry("canvas.menu_rename", "F2", rename);
+        let references = project.references_to(id).len();
+        if references > 0 {
+            let n = references.to_string();
+            let text = self
+                .input
+                .lang
+                .tr_with("node.menu_references", &[("n", &n)]);
+            let show = || MenuChoice::Events(vec![CanvasEvent::ShowReferences(id)]);
+            self.button(text, "", show);
+        }
+        self.ui.separator();
         let mut targets: Vec<(&str, SystemId)> = scene
             .content
             .nodes
@@ -349,7 +469,7 @@ impl Entries<'_, '_> {
             self.ui.add_enabled(false, Button::new(text));
             return;
         }
-        self.entry("canvas.menu_link_pick", "D", || Choice::Link(id));
+        self.entry("canvas.menu_link_pick", "D", || MenuChoice::Link(id));
         let mut chosen = None;
         self.ui
             .menu_button(self.input.lang.tr("canvas.menu_link"), |ui| {
@@ -366,18 +486,38 @@ impl Entries<'_, '_> {
                 });
             });
         if let Some(target) = chosen {
-            self.choice = Some(Choice::LinkTo(id, target));
+            self.choice = Some(MenuChoice::LinkTo(id, target));
         }
     }
 
     fn class(&mut self, id: ClassId) {
-        let rename = || Choice::Events(vec![CanvasEvent::Rename(EntityId::Class(id))]);
+        let rename = || MenuChoice::Events(vec![CanvasEvent::Rename(EntityId::Class(id))]);
         self.entry("canvas.menu_rename", "F2", rename);
         self.ui.separator();
         let input = self.input;
-        let attribute = || Choice::Events(add_attribute(input, id));
+        let attribute = || MenuChoice::Events(add_attribute(input, id));
         self.entry("canvas.menu_add_attribute", "", attribute);
-        let method = || Choice::Events(add_method(input, id));
-        self.entry("canvas.menu_add_method", "", method);
+        // Une structure ou une énumération n'a pas de méthodes.
+        let kind = input.project.class(id).map(|c| c.kind);
+        if kind == Some(ClassKind::Class) {
+            let method = || MenuChoice::Events(add_method(input, id));
+            self.entry("canvas.menu_add_method", "", method);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_key_replaces_ctrl_on_mac_only() {
+        assert_eq!(
+            shortcut_text_for_os(OperatingSystem::Mac, "Ctrl+Maj+Z"),
+            "Cmd+Maj+Z"
+        );
+        for os in [OperatingSystem::Windows, OperatingSystem::Nix] {
+            assert_eq!(shortcut_text_for_os(os, "Ctrl+Maj+Z"), "Ctrl+Maj+Z");
+        }
     }
 }

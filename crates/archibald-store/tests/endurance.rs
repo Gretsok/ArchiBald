@@ -63,7 +63,7 @@ impl Worker {
 
     /// Comme l'application : écrit à l'aveugle, ne se recharge que de temps en temps.
     fn main_version(&mut self, size: usize) {
-        let mut ws = Workspace::new(self.store.load().unwrap().project);
+        let mut ws = Workspace::new(self.store.read_project().unwrap().project);
         for _ in 0..5 {
             let changes = self.change(&mut ws, size);
             match self.store.commit_signed(None, &changes, &self.by) {
@@ -77,22 +77,24 @@ impl Worker {
 
     /// Comme l'IA puis l'utilisateur : une transaction, relue puis appliquée.
     fn transaction(&mut self) {
-        let snapshot = self.store.begin(&self.by).unwrap();
+        let snapshot = self.store.begin_transaction(&self.by).unwrap();
         let id = snapshot.transaction.id;
         let mut ws = Workspace::new(snapshot.project);
         let mut count = 0;
         for _ in 0..3 {
             let changes = self.change(&mut ws, 3);
-            let transaction = self.store.commit_to(id, count, &changes, &self.by);
+            let transaction = self
+                .store
+                .commit_to_transaction(id, count, &changes, &self.by);
             count = transaction.unwrap().commits;
         }
         if self.random.next(4) == 0 {
-            self.store.discard(id).unwrap();
+            self.store.discard_transaction(id).unwrap();
             return;
         }
         loop {
-            let main = self.store.load().unwrap();
-            let changes = self.store.transaction(id).unwrap().changes;
+            let main = self.store.read_project().unwrap();
+            let changes = self.store.read_transaction(id).unwrap().changes;
             let mut keep = Resolutions::new();
             let merged = loop {
                 match merge(&main.project, &changes, &keep) {
@@ -104,7 +106,7 @@ impl Worker {
             };
             let applied = self
                 .store
-                .apply(id, count, main.revision, &merged, &self.by);
+                .apply_transaction(id, count, main.revision, &merged, &self.by);
             match applied {
                 Ok(c) if c.before != c.after => return self.confirm(c.after.number),
                 Ok(_) => return,
@@ -207,7 +209,7 @@ fn endure(time: Duration) {
     for (commit, number) in history.iter().zip(1..) {
         assert_eq!(commit.revision, Some(number));
         for change in &commit.changes.0 {
-            assert_eq!(replayed.get(change.entity_id().unwrap()), change.before);
+            assert_eq!(replayed.entity(change.entity_id().unwrap()), change.before);
             replayed.apply(&ChangeSet(vec![change.clone()]));
         }
     }
@@ -226,8 +228,8 @@ fn endure(time: Duration) {
             confirmed += 1;
         }
     }
-    for transaction in store.transactions(true).unwrap() {
-        let content = store.transaction(transaction.id).unwrap();
+    for transaction in store.list_transactions(true).unwrap() {
+        let content = store.read_transaction(transaction.id).unwrap();
         check_integrity(&content.project);
     }
     let raw = rusqlite::Connection::open(dir.path().join("p.archibald")).unwrap();

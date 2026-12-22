@@ -1,0 +1,818 @@
+// L'architecture d'ArchiBald, lue par `outline.rs` pour créer le projet de démonstration.
+//
+// # message                        un commit de l'historique ; la suite est son contenu
+// [chemin/du/système]              le graphe où se passe la suite ; sans lui, la racine
+// project // description           la description de la racine
+// field Nom [required] [= A, B] // description
+//                                  un champ transmis ; avec des options, une énumération
+// crate Nom [strict] = Couche, Responsable // description
+// system Nom [strict] // description
+// Source -> Cible // description   une dépendance
+// Nom.Champ = valeur               une métadonnée
+// class Nom [attributes] [methods] // description
+//                                  suivi des listes exhaustives, puis des membres, décalés :
+//     nom: Type // description
+//     nom(paramètre: Type) -> Type // description
+// layout A B | C                   les colonnes du graphe, de gauche à droite
+
+# Cadrage : racine, couches et responsables
+project // Application de bureau qui dessine l'architecture d'un projet sous forme de graphes et en tire des specs pour une IA.
+field Couche required = Domaine, Persistance, Présentation, Interface IA, Outillage // Rôle du système dans l'architecture.
+field Responsable // Équipe qui répond du système.
+
+# Les huit crates et leurs dépendances
+crate archibald-core strict = Domaine, Équipe noyau // Modèle du projet, commandes annulables et diagnostics ; aucune entrée-sortie.
+crate archibald-i18n strict = Outillage, Équipe interface // Traductions françaises et anglaises embarquées dans le binaire.
+crate archibald-store strict = Persistance, Équipe plateforme // Lit et écrit le projet dans SQLite ou PostgreSQL, avec historique et transactions.
+crate archibald-export strict = Interface IA, Équipe IA // Produit les specs Markdown et JSON destinées à une IA.
+crate archibald-canvas = Présentation, Équipe interface // Thème et graphe nodal : placement, tracé, interaction et accessibilité.
+crate archibald-app = Présentation, Équipe interface // Application de bureau : écrans, inspecteur et fil de persistance.
+crate archibald-cli = Outillage, Équipe plateforme // Exporte, contrôle et fusionne un projet sans interface graphique.
+crate archibald-mcp = Interface IA, Équipe IA // Serveur MCP : une IA lit le projet et le modifie par les mêmes commandes.
+archibald-store -> archibald-core // Lit et écrit les entités et les ChangeSet du noyau.
+archibald-export -> archibald-core // Parcourt le projet pour décrire systèmes, classes et changements.
+// Volontairement sans description : archibald-export est strict, c'est un diagnostic attendu.
+archibald-export -> archibald-i18n
+archibald-canvas -> archibald-core // Dessine le modèle et émet des commandes.
+archibald-canvas -> archibald-i18n // Libellés et noms accessibles traduits.
+archibald-app -> archibald-core // Exécute les commandes sur le projet ouvert.
+archibald-app -> archibald-i18n // Tous les textes de l'interface.
+archibald-app -> archibald-store // Ouvre, écrit et surveille la base du projet.
+archibald-app -> archibald-export // Exporte les specs et décrit l'historique.
+archibald-app -> archibald-canvas // Affiche le graphe de chaque système.
+archibald-cli -> archibald-core // Fusionne les transactions et vérifie les diagnostics.
+archibald-cli -> archibald-store // Ouvre le projet et lit son historique.
+archibald-cli -> archibald-export // Écrit les specs et le compte rendu des changements.
+archibald-cli -> archibald-i18n // Messages dans la langue de l'utilisateur.
+archibald-mcp -> archibald-core // Valide les opérations de l'IA par Workspace::execute.
+archibald-mcp -> archibald-store // Écrit dans une transaction, jamais sur la version principale.
+archibald-mcp -> archibald-export // Donne à l'IA les specs du projet.
+archibald-mcp -> archibald-i18n // Réponses dans la langue demandée.
+
+# archibald-core : modules et invariants
+
+[archibald-core]
+field Invariant // Règle que le module garantit.
+system workspace // Projet ouvert et historique d'annulation ; point d'entrée unique des modifications.
+system transaction // Valide chaque commande, l'applique et en déduit le ChangeSet.
+system merge // Fusion à trois voies d'un ChangeSet sur un projet plus récent, champ par champ.
+system diagnostics // Contrôle la cohérence des specs ; informe sans jamais bloquer.
+system project // État complet du projet : entités indexées, parcours et règle de dépendance.
+system change // Changement d'une entité (avant et après), ChangeSet et son inverse.
+system command // Intentions de l'utilisateur et erreurs de validation.
+system model strict // Entités du domaine : système, classe, dépendance, membres typés.
+
+[archibald-core/merge]
+system engine // Parcourt les changements, détecte les désaccords et ordonne le résultat.
+system fields // Compare et recombine deux versions d'une entité champ par champ.
+engine -> fields // Délègue la comparaison de chaque entité.
+
+[archibald-core]
+workspace -> transaction // Délègue la validation et l'application d'une commande.
+workspace -> change // Garde les ChangeSet pour annuler et rétablir.
+workspace -> project // Possède le projet courant.
+workspace -> command // Reçoit les commandes à exécuter.
+transaction -> project // Lit l'état et le modifie, étape par étape.
+transaction -> command // Interprète chaque variante de commande.
+transaction -> change // Produit le ChangeSet de la commande.
+merge -> project // Fusionne sur la version principale du moment.
+merge -> change // Lit les changements à intégrer.
+diagnostics -> project // Parcourt les entités à contrôler.
+project -> change // Applique des changements déjà validés.
+project -> model // Stocke et indexe les entités.
+change -> model // Porte l'état avant et après de chaque entité.
+command -> model // Transporte les entités à créer ou remplacer.
+workspace.Invariant = Une commande refusée ne change ni le projet ni l'historique.
+transaction.Invariant = Un ChangeSet s'applique tel quel : parents avant enfants.
+merge.Invariant = Seuls les vrais désaccords sont renvoyés, tous à la fois.
+project.Invariant = Aucune règle n'est contrôlée ici : les changements sont déjà validés.
+
+# archibald-core : modèle, commandes, changements
+
+[archibald-core/model]
+class System attributes // Groupe sémantique avec une responsabilité ; la racine est le projet.
+    id: SystemId
+    parent: Option<SystemId> // Absent pour la racine
+    name: String
+    description: String // Responsabilité en quelques mots
+    strict_dependencies: bool // Interdit toute dépendance non déclarée
+    position: Position
+    new(parent: Option<SystemId>, name: String, position: Position) -> Self
+class Position attributes methods // Coin haut-gauche d'un nœud, en unités du graphe.
+    x: f32
+    y: f32
+    new(x: f32, y: f32) -> Self
+class Class attributes // Nœud non ouvrable : attributs et méthodes, listes closes ou non.
+    id: ClassId
+    system: SystemId
+    name: String
+    description: String
+    attributes_exhaustive: bool // Vrai : l'IA ne doit rien ajouter
+    methods_exhaustive: bool
+    position: Position
+    new(system: SystemId, name: String, position: Position) -> Self
+class MetadataField // Champ défini par un système pour tous ses descendants.
+    id: MetadataFieldId
+    owner: SystemId
+    name: String
+    kind: MetadataKind // Texte libre ou énumération
+    required: bool
+    order: i32
+class Dependency attributes // Le système `from` fait appel au système `to`.
+    id: DependencyId
+    from: SystemId
+    to: SystemId
+    description: String // Exigée si `from` est strict
+class Attribute // Encart imbriqué d'une classe, typé.
+    id: AttributeId
+    class: ClassId
+    name: String
+    spec: TypeSpec
+    order: i32
+class Method // Encart imbriqué d'une classe ; porte paramètres et retour.
+    id: MethodId
+    class: ClassId
+    name: String
+    description: String
+    order: i32
+class Parameter // Paramètre d'une méthode, typé comme un attribut.
+    id: ParameterId
+    method: MethodId
+    name: String
+    spec: TypeSpec
+    order: i32
+class TypeSpec attributes methods // Type d'un attribut, d'un paramètre ou d'un retour, et façon de le transmettre.
+    ty: TypeRef // Non précisé, extérieur ou classe du projet
+    passing: Passing // Copie, référence ou non précisé
+    class(&self) -> Option<ClassId> // Classe du projet visée, s'il y en a une
+
+[archibald-core/command]
+class Command attributes methods // Intention de l'utilisateur ; l'appelant fournit les identifiants créés.
+    Create: Entity
+    Update: Entity // Changer le parent déplace
+    Delete: Vec<EntityId> // Avec tout ce qui en dépend
+    MoveNodes: Vec<(NodeId, Position)>
+    SetMetadata: MetadataContent // Aucun contenu : efface
+    Batch: Vec<Command> // Une seule étape d'annulation
+class CommandError attributes methods // Raison pour laquelle une commande est refusée.
+    NotFound: EntityId
+    AlreadyExists: EntityId
+    RootIsFixed
+    CyclicHierarchy
+    SelfDependency
+    DependencyAcrossHierarchy
+    DuplicateDependency
+    MetadataNotApplicable
+    MetadataTypeMismatch
+    OwnerIsFixed
+
+[archibald-core/change]
+class Change attributes methods // État d'une entité avant et après ; création ou suppression si l'un manque.
+    before: Option<Entity>
+    after: Option<Entity>
+    created(entity: Entity) -> Self
+    deleted(entity: Entity) -> Self
+    updated(before: Entity, after: Entity) -> Self
+class ChangeSet attributes // Suite indivisible de changements : unité d'annulation, de persistance et de fusion.
+    changes: Vec<Change> // Applicable tel quel : parents avant enfants
+    is_empty(&self) -> bool
+    net(&self) -> Self // Un changement par entité touchée
+    inverse(&self) -> Self // Pour annuler
+
+[archibald-core/project]
+class Project // Toutes les entités d'un projet, indexées pour les parcours.
+    root: SystemId
+    systems: BTreeMap<SystemId, System>
+    dependencies: BTreeMap<DependencyId, Dependency>
+    new(name: String) -> Self // Seulement la racine
+    apply(&mut self, changes: &ChangeSet) // Sans contrôle : déjà validés
+    entities(&self) -> Vec<Entity> // Parents avant enfants
+    root_system(&self) -> System
+    dependency_satisfied(&self, from: SystemId, to: SystemId) -> bool // Même système, contenant ou dépendance déclarée
+    fields_applicable_to(&self, system: SystemId) -> Vec<MetadataField>
+
+[archibald-core/workspace]
+class Workspace // Projet ouvert et pile d'annulation (500 étapes au plus).
+    project: Project
+    undo: VecDeque<ChangeSet>
+    redo: Vec<ChangeSet>
+    execute(&mut self, command: Command) -> Result<ChangeSet, CommandError> // Valide, applique, renvoie ce qu'il faut persister
+    undo(&mut self) -> Option<ChangeSet>
+    redo(&mut self) -> Option<ChangeSet>
+    can_undo(&self) -> bool
+    replace(&mut self, project: Project) // Vide l'historique
+
+[archibald-core/diagnostics]
+class Diagnostic attributes // Un constat sur les specs, du plus grave au moins grave.
+    severity: Severity
+    target: EntityId
+    kind: DiagnosticKind // Nom vide, dépendance manquante, cycle…
+    diagnose(project: &Project) -> Vec<Self> // Informe, ne bloque jamais
+class Severity attributes methods // Gravité d'un diagnostic.
+    Info
+    Warning
+    Error
+class DiagnosticKind methods // Nature du constat.
+    MissingName
+    DuplicateName
+    MissingDescription
+    MissingMetadata: String
+    MissingDependency
+    UndescribedDependency
+    DependencyCycle
+
+[archibald-core/merge]
+class Merge attributes // Point d'entrée de la fusion (fonction libre `merge`).
+    merge(target: &Project, changes: &ChangeSet, resolutions: &Resolution) -> Result<ChangeSet, Vec<Conflict>> // Ne modifie jamais `target`
+class Conflict attributes methods // Un vrai désaccord entre le projet et les changements à intégrer.
+    entity: EntityId
+    kind: ConflictKind
+    base: Option<Entity>
+    target: Option<Entity>
+    incoming: Option<Entity>
+class ConflictKind attributes methods // Nature du désaccord.
+    BothChanged: Vec<Field>
+    DeletedInTarget
+    DeletedInChanges
+    Invalid: CommandError
+class Resolution attributes methods // Quel côté garder pour une entité en conflit.
+    KeepTarget
+    TakeIncoming
+
+# archibald-store : dépôt, historique et transactions
+
+[archibald-store]
+system log // Historique des commits et transactions isolées, à la manière de Git.
+system repo // Traduit chaque changement en requêtes et relit le projet.
+system schema // Crée et migre les tables ; refuse un schéma plus récent.
+system sql // Une seule connexion pour SQLite et PostgreSQL, avec ses transactions.
+log -> repo // Écrit ses commits dans la même transaction que les entités.
+repo -> schema // Initialise les tables au premier projet.
+repo -> sql // Exécute les requêtes via la connexion unifiée.
+schema -> sql // Exécute les migrations.
+class Store // Connexion à la base d'un projet ; envoyable vers le fil dédié.
+    conn: Conn
+    create(location: &Location, project: &Project) -> Result<(Self, Revision), StoreError> // Refuse d'écraser un fichier
+    open(location: &Location) -> Result<(Self, Snapshot), StoreError> // Migre le schéma si besoin
+    load(&mut self) -> Snapshot // Projet et révision d'une même lecture
+    revision(&mut self) -> Revision // Lecture légère pour détecter une version périmée
+    commit(&mut self, changes: &ChangeSet) -> Commit // Tout ou rien
+    commit_signed(&mut self, changes: &ChangeSet, signature: &Signature) -> Commit
+    history(&mut self, before: Option<i64>, limit: usize) -> Vec<LoggedCommit>
+    begin(&mut self, signature: &Signature) -> TransactionSnapshot
+    commit_to(&mut self, id: TransactionId, expected: i64, changes: &ChangeSet) -> Transaction
+    submit(&mut self, id: TransactionId) -> Transaction
+    discard(&mut self, id: TransactionId) -> Transaction
+    apply(&mut self, id: TransactionId, merged: &ChangeSet) -> Commit // Fusion déjà calculée
+class Location attributes // Où vit la base : fichier SQLite ou serveur PostgreSQL.
+    Sqlite: PathBuf
+    Postgres: PostgresConfig
+    display_name(&self) -> String // Sans le mot de passe
+class PostgresConfig attributes // Paramètres de connexion à un serveur.
+    host: String
+    port: u16
+    database: String
+    user: String
+    password: String // Jamais écrit dans un journal
+    tls: bool
+    from_url(url: &str) -> Result<Self, StoreError>
+class Revision attributes methods // Compteur de synchronisation.
+    number: i64 // Augmente de 1 à chaque écriture validée
+    updated_at_ms: i64
+class Snapshot attributes methods // Le projet et sa révision, lus ensemble.
+    project: Project
+    revision: Revision
+class Commit attributes methods // Résultat d'une écriture.
+    before: Revision
+    after: Revision // Différente de `before` : un autre poste a écrit
+class StoreError methods // Échecs de persistance.
+    AlreadyExists
+    NotAProject
+    Conflict: String
+    Stale: Revision
+    TransactionClosed
+    InvalidLocation: String
+
+[archibald-store/log]
+class Signature attributes methods // Qui écrit, et pourquoi.
+    author: String // « Claude », nom de session…
+    by_ai: bool
+    message: String // Titre d'une transaction
+class TransactionStatus attributes methods // Étape de la vie d'une transaction.
+    Open
+    Submitted
+    Applied
+    Discarded
+class Transaction methods // Copie isolée du projet qui accumule ses propres commits.
+    id: TransactionId
+    signature: Signature
+    status: TransactionStatus
+    base: Revision // Version principale d'origine
+    commits: i64 // Sert aussi de numéro de version
+class LoggedCommit attributes methods // Un commit de l'historique, avec ses changements.
+    signature: Signature
+    revision: Option<i64>
+    transaction: Option<TransactionId>
+    changes: ChangeSet
+class TransactionSnapshot attributes methods // Contenu d'une transaction : base + changements = projet.
+    transaction: Transaction
+    base: Project
+    project: Project
+    changes: ChangeSet // Effet net, à donner à `merge`
+class Pulse attributes methods // Les deux compteurs à surveiller.
+    revision: Revision
+    transactions: i64 // Augmente à chaque évolution d'une transaction
+
+[archibald-store/repo]
+class Repository attributes // Fonctions de lecture et d'écriture des entités (module sans état).
+    read_project(conn: &mut Conn) -> Result<Project, StoreError>
+    apply_change(conn: &mut Conn, change: &Change) -> Result<(), StoreError>
+    lock_revision(conn: &mut Conn) -> Result<Revision, StoreError> // Un seul écrivain à la fois
+
+[archibald-store/schema]
+class Migrations // Versions successives du schéma.
+    CURRENT_VERSION: i64
+    MIGRATIONS: &[&str]
+    migrate(conn: &mut Conn) -> Result<(), StoreError>
+    check_version(conn: &mut Conn) -> Result<i64, StoreError>
+
+[archibald-store/sql]
+class Conn // Connexion SQLite ou PostgreSQL derrière la même interface.
+    dialect: Dialect
+    open_sqlite(path: &Path, create: bool) -> Result<Self, StoreError>
+    connect_postgres(config: &PostgresConfig) -> Result<Self, StoreError>
+    transaction(&mut self, mode: TxMode) -> Result<(), StoreError>
+    ensure_alive(&mut self) -> Result<(), StoreError> // Reconnecte une fois
+class Dialect attributes methods // Moteur de la connexion.
+    Sqlite
+    Postgres
+class TxMode attributes methods // Lecture seule ou écriture (verrou pris).
+    Read
+    Write
+class Value attributes methods // Valeur liée à une requête.
+    Int: i64
+    Text: String
+    Bool: bool
+
+# archibald-i18n et archibald-export
+
+[archibald-i18n]
+system locales // Un fichier TOML par langue et par domaine : commun, canevas, application, export.
+class Lang // Langue de l'interface et des specs ; les tests exigent les mêmes clés partout.
+    Fr
+    En
+    code(self) -> &str
+    native_name(self) -> &str // Dans sa propre langue
+    from_locale(locale: &str) -> Option<Self> // fr, fr-FR, en_US…
+    tr(self, key: &str) -> &str
+    tr_with(self, key: &str, args: &[(&str, &str)]) -> String
+
+[archibald-export]
+system view // Ordre et noms d'affichage des systèmes.
+system markdown // Rend les specs en Markdown.
+system json // Rend les specs en JSON.
+system changes // Décrit un ChangeSet ligne à ligne, champ par champ.
+system conflict // Met un conflit de fusion en phrases.
+markdown -> view // Ordonne les enfants et nomme les systèmes.
+json -> view // Mêmes ordre et noms que le Markdown.
+changes -> view // Situe chaque changement par son chemin.
+conflict -> changes // Réutilise les libellés des champs.
+class Specs methods // Façade d'export : fonctions libres `to_markdown` et `to_json`.
+    to_markdown(project: &Project, scope: SystemId, lang: Lang) -> String // Le système et ses descendants
+    to_json(project: &Project, scope: SystemId) -> String // Indépendant de la langue
+
+[archibald-export/changes]
+class ChangeLine attributes // Une ligne du compte rendu d'un commit.
+    action: ChangeAction
+    entity: EntityId
+    label: String
+    fields: Vec<FieldChange>
+    describe_changes(before: &Project, after: &Project, changes: &ChangeSet, lang: Lang) -> Vec<Self>
+class ChangeAction attributes methods // Ce qui est arrivé à l'entité.
+    Added
+    Removed
+    Modified
+class FieldChange attributes methods // Un champ modifié, avant et après.
+    field: String
+    before: String
+    after: String
+
+[archibald-export/conflict]
+class ConflictText // Un conflit expliqué à l'utilisateur.
+    title: String
+    detail: String
+    describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> Self
+
+# archibald-canvas : thème et graphe nodal
+
+[archibald-canvas]
+system theme // Palettes claire et foncée, polices ; seul endroit où vivent des couleurs.
+system content // Ce que chaque nœud affiche, extrait du projet.
+system layout // Taille et lignes de texte d'un nœud, à l'échelle 1.
+system routing // Tracé des flèches autour des nœuds, sans croisement inutile.
+system scene // Mémorise mises en page et tracés entre deux images.
+system paint // Dessine nœuds et flèches avec egui.
+system interaction // Sélection, déplacement, création de liens, clavier.
+system accessibility // Un nœud AccessKit nommé pour chaque élément interactif.
+
+[archibald-canvas/routing]
+system ports // Répartit les points d'accroche d'une flèche sur chaque côté.
+system detour // Contourne les nœuds qui barrent le chemin direct.
+// Volontairement sans description : module en chantier, signalé par un diagnostic.
+system spacing
+detour -> ports // Part des ports déjà choisis.
+ports -> spacing // Écarte les flèches voisines.
+
+[archibald-canvas]
+interaction -> scene // Retrouve le nœud sous le curseur.
+paint -> scene // Dessine ce que la scène a mémorisé.
+paint -> theme // Toutes les couleurs viennent de la palette.
+accessibility -> scene // Décrit les nœuds visibles.
+scene -> routing // Demande le tracé des flèches.
+scene -> layout // Mesure chaque nœud.
+scene -> content // Part du contenu à afficher.
+layout -> content // Met en page le contenu d'un nœud.
+class CanvasEvent attributes methods // Ce que l'utilisateur a demandé pendant cette image.
+    Execute: Command // Le graphe ne modifie jamais le projet
+    OpenSystem: SystemId
+    OpenParent
+    Rename: EntityId
+class Selection attributes // Nœuds et dépendance sélectionnés.
+    nodes: BTreeSet<NodeId>
+    dependency: Option<DependencyId>
+
+[archibald-canvas/theme]
+class Palette // Jeu de couleurs d'un thème.
+    ink: Color32
+    paper: Color32
+    accent: Color32
+    light() -> Self
+    dark() -> Self
+    install(ctx: &Context) // Polices et styles
+
+[archibald-canvas/content]
+class Content // Nœuds et liens d'un graphe, prêts à mettre en page.
+    nodes: Vec<NodeContent>
+    edges: Vec<EdgeContent>
+    of(project: &Project, graph: SystemId, lang: Lang) -> Self
+class NodeContent methods // Texte, métadonnées et membres d'un nœud.
+    id: NodeId
+    name: String
+    description: String
+class EdgeContent methods // Une dépendance ou un lien de type.
+    from: NodeId
+    to: NodeId
+    description: String
+
+[archibald-canvas/layout]
+class NodeLayout // Taille et lignes d'un nœud, identiques à tous les zooms.
+    size: Vec2
+    lines: Vec<Line>
+    header: f32
+    footer: f32
+    of(node: &NodeContent, lang: Lang, measure: &mut Measure) -> Self
+class Measure attributes methods // Largeur des caractères, fournie par les polices ou par les tests.
+    advance(&mut self, face: Face, c: char) -> f32
+
+[archibald-canvas/routing]
+class Router // Calcule le tracé de toutes les flèches d'un graphe.
+    clearance: f32
+    route(&mut self, link: &Link) -> Route
+class Link methods // Une flèche à tracer, entre deux nœuds.
+    from: NodeId
+    to: NodeId
+class Route methods // Points d'un tracé.
+    link: Link
+    points: Vec<Pos2>
+
+[archibald-canvas/scene]
+class Scene // Cache des mises en page et des tracés.
+    layouts: HashMap<NodeId, NodeLayout>
+    update(&mut self, content: &Content, measure: &mut Measure)
+    reroute(&mut self, router: &mut Router)
+
+[archibald-canvas/paint]
+class Pencil // Pinceau d'un nœud ou d'une flèche.
+    palette: Palette
+    highlight: Highlight
+    draw(&mut self, scene: &Scene)
+class Highlight methods // Ce qui est mis en avant : sélection, survol, cible d'un lien.
+    selected: Selection
+    hovered: Option<NodeId>
+
+[archibald-canvas/interaction]
+class Gesture attributes // Geste en cours.
+    Idle
+    Panning
+    Dragging
+    Linking
+    Selecting
+    update(&mut self, scene: &Scene, input: &InputState) -> Option<CanvasEvent>
+
+[archibald-canvas/accessibility]
+class Item // Élément exposé aux lecteurs d'écran.
+    role: String
+    label: String
+    bounds: Rect
+    tree(scene: &Scene, lang: Lang) -> Vec<Self>
+
+# archibald-cli et archibald-mcp
+
+[archibald-cli]
+system source // Résout un fichier SQLite ou une URL PostgreSQL en emplacement.
+system history // Commandes `history`, `transaction` et `revert`.
+history -> source // Ouvre le projet demandé.
+
+[archibald-mcp]
+system server // Déclare les outils MCP et applique les droits donnés à l'IA.
+system session // Un projet ouvert et sa transaction courante, pour un appel à la fois.
+system plan // Simule des opérations sur une copie avant d'écrire quoi que ce soit.
+system ops // Vocabulaire des opérations que l'IA peut demander.
+system refs // Désigne les entités par des références lisibles.
+system placement // Choisit où poser un nœud créé par l'IA.
+server -> session // Délègue chaque appel d'outil.
+session -> plan // Simule avant d'écrire.
+session -> ops // Lit les opérations demandées.
+plan -> ops // Exécute chaque opération sur la copie.
+plan -> refs // Rend compte des entités créées.
+plan -> placement // Positionne ce qui est créé.
+
+[archibald-cli]
+class Common attributes methods // Ce que toute commande reçoit : le projet et la langue.
+    project: String // Fichier SQLite ou URL PostgreSQL
+    lang: Option<Lang>
+class Failure attributes methods // Erreur d'usage ou d'accès, avec son code de sortie.
+    message: String
+    code: i32
+
+[archibald-cli/source]
+class Opened // Projet ouvert pour une commande.
+    store: Store
+    snapshot: Snapshot
+    fail(&self, error: StoreError) -> Failure
+
+[archibald-cli/history]
+class TxCommand attributes methods // Sous-commandes de `transaction`.
+    List
+    Show
+    Apply
+    Discard
+
+[archibald-mcp/server]
+class Server // Serveur MCP sur stdio.
+    session: ToolSession
+    access: Access
+class Access attributes methods // Ce que l'utilisateur permet à l'IA, au lancement.
+    ReadOnly
+    Propose // Écrire dans des transactions
+    Apply // Les appliquer aussi
+
+[archibald-mcp/session]
+class ToolSession // Projet ouvert, transaction courante et droits.
+    store: Store
+    workspace: Workspace
+    transaction: Option<TransactionId>
+    preview(&self, operation: &Operation) -> Plan // Simule sans écrire
+    commit(&mut self, operation: &Operation) -> ToolReply // Dans la transaction, jamais sur la version principale
+    submit(&mut self) -> ToolReply
+class ToolReply // Réponse renvoyée à l'IA.
+    message: String
+    changed: bool
+
+[archibald-mcp/plan]
+class Plan // Résultat d'une simulation : changements et entités créées.
+    changes: ChangeSet
+    created: Created
+    build(project: &Project, operation: &Operation) -> Result<Self, OpError>
+    place(&self, placement: &Placement) -> Position
+class Created methods // Une entité créée, désignée par une référence.
+    id: String
+    kind: Kind
+
+[archibald-mcp/ops]
+class Operation // Une demande de l'IA ; chaque variante devient une Command.
+    CreateSystem
+    UpdateSystem
+    DeleteEntity
+    CreateClass
+    CreateAttribute
+    CreateMethod
+    SetMetadata
+class OpError methods // Pourquoi une opération est refusée, en termes que l'IA peut corriger.
+    operation: String
+    message: String
+
+[archibald-mcp/refs]
+class Kind attributes // Nature d'une entité désignée.
+    System
+    Class
+    Attribute
+    Method
+    Parameter
+    Dependency
+    Field
+    label(&self) -> String
+
+[archibald-mcp/placement]
+class Placement // Cherche une place libre dans un graphe.
+    margin: f32
+    free_slot(&self, project: &Project, graph: SystemId) -> Position // Évite les nœuds existants
+
+# archibald-app : écrans, inspecteur, session
+
+[archibald-app]
+system screens // Accueil et éditeur de graphe.
+system inspector // Panneau de propriétés de la sélection, entièrement au clavier.
+system review // Relecture d'une transaction et règlement des conflits.
+system draft // Saisies en cours, transformées en commandes à la validation.
+system action // Ce que l'affichage demande à l'application.
+system session // Le projet ouvert et sa synchronisation avec la base.
+
+[archibald-app/session]
+system worker // Fil dédié : toute lecture et écriture de la base passe par lui.
+system backend // Interface de la base, remplaçable par un double dans les tests.
+worker -> backend // Parle à la base par ce seul trait.
+
+[archibald-app]
+screens -> inspector // Affiche l'inspecteur à côté du graphe.
+screens -> review // Ouvre la relecture d'une transaction.
+screens -> session // Lit le projet ouvert.
+screens -> action // Émet les demandes de l'utilisateur.
+inspector -> draft // Garde les saisies non validées.
+inspector -> action // Émet les modifications.
+
+[archibald-app/screens]
+class Editor // Graphe du système ouvert, avec son inspecteur.
+    open: SystemId
+    selection: Selection
+    show(&mut self, ui: &mut Ui, session: &Session) -> Vec<Action>
+class Home // Projets récents, création et ouverture.
+    recent: Vec<PathBuf>
+    show(&mut self, ui: &mut Ui) -> Vec<Action>
+
+[archibald-app/inspector]
+class Inspector // Propriétés de l'élément sélectionné.
+    target: EntityId
+    show(&mut self, ui: &mut Ui, project: &Project, drafts: &mut Drafts) -> Vec<Action>
+
+[archibald-app/review]
+class Review // Conflits d'une transaction et choix de l'utilisateur.
+    conflicts: Vec<Conflict>
+    resolutions: Resolution
+    resolve(&mut self, entity: EntityId, side: Resolution)
+    merged(&self, project: &Project, changes: &ChangeSet) -> Result<ChangeSet, Vec<Conflict>>
+
+[archibald-app/draft]
+class Drafts // Toutes les saisies en cours.
+    current: Draft
+    command(project: &Project, draft: &Draft) -> Option<Command>
+class Draft methods // Une saisie, rattachée à un champ.
+    slot: Slot
+    text: String
+class Slot methods // Champ visé par une saisie.
+    Name
+    Description
+    Type
+    Metadata
+
+[archibald-app/action]
+class Action // Demande de l'affichage, traitée après chaque image.
+    Execute: Command
+    Undo
+    Redo
+    OpenSystem: SystemId
+    Export
+
+[archibald-app/session]
+class Session // Projet ouvert, révision connue et état de synchronisation.
+    workspace: Workspace
+    revision: Revision
+    status: SyncStatus
+    execute(&mut self, command: Command) // L'écriture part au fil dédié
+class SyncStatus methods // Écart entre la version locale et la base.
+    Synced
+    Saving
+    Behind
+    Offline
+
+[archibald-app/session/worker]
+class Request methods // Ce que l'interface demande au fil de la base.
+    Commit: ChangeSet
+    Reload
+    Begin: Signature
+    Apply: TransactionId
+class WorkerReply methods // Réponse du fil de la base.
+    timing: Timing
+    loaded: Snapshot
+class Timing attributes methods // Durée d'une requête, pour repérer les lenteurs.
+    queued_ms: u64
+    run_ms: u64
+
+[archibald-app/session/backend]
+class Backend // Opérations dont le fil de la base a besoin.
+    load(&mut self) -> Result<Snapshot, DbFailure>
+    commit(&mut self, changes: &ChangeSet) -> Result<Revision, DbFailure>
+    failure(&self) -> DbFailure
+class Connector attributes methods // Ouvre une base à l'emplacement donné.
+    connect(&self, location: &Location) -> Result<Backend, DbFailure>
+class DbFailure methods // Échec de la base, avec sa nature.
+    kind: FailureKind
+    message: String
+class FailureKind methods // Nature de l'échec.
+    Stale
+    Conflict
+    Unreachable
+    Corrupt
+
+# Mise en page de tous les graphes
+layout archibald-app archibald-cli archibald-mcp | archibald-canvas archibald-export archibald-store | archibald-i18n archibald-core
+[archibald-core]
+layout workspace merge diagnostics | transaction | command project | change | model
+[archibald-core/model]
+layout System MetadataField Dependency | Position Class | Attribute Method | Parameter TypeSpec
+[archibald-core/command]
+layout Command | CommandError
+[archibald-core/change]
+layout ChangeSet | Change
+[archibald-core/project]
+layout Project
+[archibald-core/workspace]
+layout Workspace
+[archibald-core/diagnostics]
+layout Diagnostic | Severity DiagnosticKind
+[archibald-core/merge]
+layout Merge engine | Conflict Resolution fields | ConflictKind
+[archibald-store]
+layout Store log | Snapshot Commit repo | Revision Location schema | PostgresConfig StoreError sql
+[archibald-store/log]
+layout TransactionSnapshot LoggedCommit Pulse | Transaction | Signature TransactionStatus
+[archibald-store/repo]
+layout Repository
+[archibald-store/schema]
+layout Migrations
+[archibald-store/sql]
+layout Conn | Dialect TxMode | Value
+[archibald-i18n]
+layout Lang | locales
+[archibald-export]
+layout Specs | markdown json conflict | changes | view
+[archibald-export/changes]
+layout ChangeLine | ChangeAction FieldChange
+[archibald-export/conflict]
+layout ConflictText
+[archibald-canvas]
+layout interaction paint accessibility | scene theme | routing layout | content | CanvasEvent Selection
+[archibald-canvas/theme]
+layout Palette
+[archibald-canvas/content]
+layout Content | NodeContent EdgeContent
+[archibald-canvas/layout]
+layout NodeLayout | Measure
+[archibald-canvas/routing]
+layout Router detour | Link Route ports | spacing
+[archibald-canvas/scene]
+layout Scene
+[archibald-canvas/paint]
+layout Pencil | Highlight
+[archibald-canvas/interaction]
+layout Gesture
+[archibald-canvas/accessibility]
+layout Item
+[archibald-cli]
+layout Common Failure | history | source
+[archibald-cli/source]
+layout Opened
+[archibald-cli/history]
+layout TxCommand
+[archibald-mcp]
+layout server | session | plan | ops refs placement
+[archibald-mcp/server]
+layout Server | Access
+[archibald-mcp/session]
+layout ToolSession | ToolReply
+[archibald-mcp/plan]
+layout Plan | Created
+[archibald-mcp/ops]
+layout Operation | OpError
+[archibald-mcp/refs]
+layout Kind
+[archibald-mcp/placement]
+layout Placement
+[archibald-app]
+layout screens | inspector review | draft action | session
+[archibald-app/screens]
+layout Editor Home
+[archibald-app/inspector]
+layout Inspector
+[archibald-app/review]
+layout Review
+[archibald-app/draft]
+layout Drafts | Draft | Slot
+[archibald-app/action]
+layout Action
+[archibald-app/session]
+layout Session | SyncStatus worker | backend
+[archibald-app/session/worker]
+layout Request WorkerReply | Timing
+[archibald-app/session/backend]
+layout Backend Connector | DbFailure | FailureKind

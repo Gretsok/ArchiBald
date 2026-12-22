@@ -2,7 +2,7 @@
 
 mod common;
 
-use archibald_canvas::{CanvasEvent, DraggedNodes};
+use archibald_canvas::{CanvasEvent, DraggedNodes, WheelMode};
 use archibald_core::*;
 use common::{Host, Shop, TestApp, harness};
 use egui::{
@@ -279,6 +279,68 @@ fn the_wheel_zooms_around_the_pointer() {
     t.h.run_steps(30);
     assert!(t.h.state().canvas.zoom(t.root) < 0.9);
     assert!(t.at(A).distance(at) < 1.5);
+}
+
+/// Un défilement de la molette (ou d'un pavé tactile) au-dessus du nœud A.
+fn scroll(t: &mut Small, unit: egui::MouseWheelUnit, source: egui::MouseWheelSource) {
+    let at = t.at(A);
+    t.h.hover_at(at);
+    t.h.run();
+    let delta = match unit {
+        egui::MouseWheelUnit::Line => vec2(0.0, -2.0),
+        _ => vec2(0.0, -60.0),
+    };
+    t.h.event(Event::MouseWheel {
+        unit,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source,
+        modifiers: Modifiers::NONE,
+    });
+    t.h.run_steps(30);
+}
+
+/// Sur macOS, une souris à défilement fluide (Magic Mouse, souris Logitech) est vue comme un pavé
+/// tactile : en automatique elle déplace le graphe. Réglée sur « zoomer », elle zoome.
+#[test]
+fn a_smooth_mouse_zooms_when_the_wheel_is_set_to_zoom() {
+    let mut t = small(false);
+    let (at, zoom) = (t.at(A), t.h.state().canvas.zoom(t.root));
+    scroll(
+        &mut t,
+        egui::MouseWheelUnit::Point,
+        egui::MouseWheelSource::Trackpad,
+    );
+    assert_eq!(t.h.state().canvas.zoom(t.root), zoom, "automatic: it pans");
+    assert!(t.at(A).distance(at) > 10.0, "automatic: it pans");
+
+    let mut t = small(false);
+    t.h.state_mut().wheel = WheelMode::Zoom;
+    t.h.run();
+    let (at, zoom) = (t.at(A), t.h.state().canvas.zoom(t.root));
+    scroll(
+        &mut t,
+        egui::MouseWheelUnit::Point,
+        egui::MouseWheelSource::Trackpad,
+    );
+    assert!(t.h.state().canvas.zoom(t.root) < zoom * 0.99);
+    assert!(t.at(A).distance(at) < 1.5, "zooms around the pointer");
+}
+
+/// Réglée sur « déplacer », même une vraie molette déplace le graphe.
+#[test]
+fn the_wheel_can_be_set_to_pan() {
+    let mut t = small(false);
+    t.h.state_mut().wheel = WheelMode::Pan;
+    t.h.run();
+    let (at, zoom) = (t.at(A), t.h.state().canvas.zoom(t.root));
+    scroll(
+        &mut t,
+        egui::MouseWheelUnit::Line,
+        egui::MouseWheelSource::Wheel,
+    );
+    assert_eq!(t.h.state().canvas.zoom(t.root), zoom);
+    assert!(t.at(A).distance(at) > 10.0);
 }
 
 #[test]
@@ -806,7 +868,8 @@ fn cut_nodes_wait_then_move_where_they_are_pasted() {
     assert!(Fragment::from_text(&text).is_some_and(|f| f.cut));
     assert!(t.events().is_empty(), "couper ne supprime rien");
     assert!(t.label("Classe Classe").ends_with(", coupé"));
-    assert!(t.h.query_by_label_contains("Ctrl+V").is_some(), "l'invite");
+    let paste = archibald_canvas::shortcut_text_for_os(t.h.ctx.os(), "Ctrl+V");
+    assert!(t.h.query_by_label_contains(&paste).is_some(), "l'invite");
 
     // Dans B, la classe arrive en personne : son identifiant ne change pas.
     t.select(t.b);
@@ -929,8 +992,10 @@ fn moving_into_a_system_places_nodes_beside_its_content() {
     let project = s.project();
     let nodes = [NodeId::System(x), NodeId::Class(y)];
     let mut ws = Workspace::new(project.clone());
-    ws.execute(archibald_canvas::move_into(&project, &nodes, target))
-        .expect("déplacement");
+    ws.execute(archibald_canvas::move_into_system_command(
+        &project, &nodes, target,
+    ))
+    .expect("déplacement");
     let p = ws.project();
     let (px, py) = (
         p.system(x).expect("X").position,
@@ -940,8 +1005,10 @@ fn moving_into_a_system_places_nodes_beside_its_content() {
     assert_eq!(px.y, 0.0, "à hauteur du contenu");
     assert_eq!((py.x - px.x, py.y - px.y), (104.0, 40.0), "écarts gardés");
     let mut ws = Workspace::new(project.clone());
-    ws.execute(archibald_canvas::move_into(&project, &nodes, empty))
-        .expect("déplacement");
+    ws.execute(archibald_canvas::move_into_system_command(
+        &project, &nodes, empty,
+    ))
+    .expect("déplacement");
     assert_eq!(
         ws.project().system(x).map(|s| s.position),
         Some(Position::new(0.0, 0.0))

@@ -4,8 +4,11 @@
 //! - Une **transaction** part d'une version du projet, accumule ses propres commits sans y toucher,
 //!   puis est *appliquée* (fusion sur la version principale du moment) ou *abandonnée*.
 
-use crate::sql::{Conn, Result, Row, TxMode, Value};
-use crate::{Commit, Revision, Store, StoreError, main_version, now_ms, repo, schema, write_main};
+use crate::sql::{Connection, Result, Row, TransactionMode, Value, corrupt};
+use crate::{
+    Revision, RevisionChange, Store, StoreError, now_ms, read_main_version, repo, schema,
+    write_to_main_version,
+};
 use archibald_core::{ChangeSet, Entity, Project};
 use uuid::Uuid;
 
@@ -26,6 +29,12 @@ pub struct Signature {
     pub message: String,
 }
 
+impl From<TransactionId> for Value {
+    fn from(id: TransactionId) -> Self {
+        id.0.into()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TransactionStatus {
     /// En cours d'écriture.
@@ -35,6 +44,12 @@ pub enum TransactionStatus {
     Submitted,
     Applied,
     Discarded,
+}
+
+impl TransactionStatus {
+    fn is_closed(self) -> bool {
+        matches!(self, Self::Applied | Self::Discarded)
+    }
 }
 
 /// `signature.message` est le titre de la transaction.
@@ -75,54 +90,19 @@ pub struct TransactionSnapshot {
     pub base: Project,
     /// Le projet tel que la transaction le voit.
     pub project: Project,
-    /// Effet net de tous ses commits (`ChangeSet::net`), à donner à `archibald_core::merge`.
+    /// Effet net de tous ses commits (`ChangeSet::net_effect`), à donner à `archibald_core::merge`.
     pub changes: ChangeSet,
 }
 
 /// Les deux compteurs à surveiller, lus en une seule requête légère.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pulse {
+pub struct ChangeCounters {
     pub revision: Revision,
     /// Augmente à chaque création, commit ou changement de statut d'une transaction.
     pub transactions: i64,
 }
 
-// --- Aides ---
-
-fn corrupt(msg: impl Into<String>) -> StoreError {
-    StoreError::Corrupt(msg.into())
-}
-
-fn uuid(s: &str) -> Result<Uuid> {
-    Uuid::parse_str(s).map_err(|e| corrupt(format!("invalid identifier {s:?}: {e}")))
-}
-
-fn status_text(s: TransactionStatus) -> &'static str {
-    match s {
-        TransactionStatus::Open => "open",
-        TransactionStatus::Submitted => "submitted",
-        TransactionStatus::Applied => "applied",
-        TransactionStatus::Discarded => "discarded",
-    }
-}
-
-fn status_from(s: &str) -> Result<TransactionStatus> {
-    match s {
-        "open" => Ok(TransactionStatus::Open),
-        "submitted" => Ok(TransactionStatus::Submitted),
-        "applied" => Ok(TransactionStatus::Applied),
-        "discarded" => Ok(TransactionStatus::Discarded),
-        other => Err(corrupt(format!("unknown transaction status {other:?}"))),
-    }
-}
-
-fn is_closed(s: TransactionStatus) -> bool {
-    matches!(s, TransactionStatus::Applied | TransactionStatus::Discarded)
-}
-
-fn tid(id: TransactionId) -> Value {
-    Value::Text(id.0.to_string())
-}
+// --- Lignes des tables ---
 
 fn to_json<T: serde::Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|e| corrupt(format!("cannot encode JSON: {e}")))
@@ -132,23 +112,28 @@ fn from_json<T: serde::de::DeserializeOwned>(text: &str, what: &str) -> Result<T
     serde_json::from_str(text).map_err(|e| corrupt(format!("invalid {what} JSON: {e}")))
 }
 
-const TX_COLS: &str = "id, author, by_ai, message, status, base_revision, base_updated_at_ms, \
-                       commit_count, created_at_ms, updated_at_ms";
+const TRANSACTION_COLUMNS: &str = "id, author, by_ai, message, status, base_revision, \
+                                   base_updated_at_ms, commit_count, created_at_ms, updated_at_ms";
 
-/// À la suite de [`TX_COLS`] dans une lecture.
-const TX_AI: &str = "CASE WHEN EXISTS (SELECT 1 FROM commits WHERE \
+/// À la suite de [`TRANSACTION_COLUMNS`] dans une lecture.
+const HAS_AI_COMMITS: &str = "CASE WHEN EXISTS (SELECT 1 FROM commits WHERE \
                      commits.transaction_id = transactions.id AND commits.seq IS NOT NULL \
                      AND commits.by_ai = 1) THEN 1 ELSE 0 END";
 
-fn transaction_from(r: &Row) -> Result<Transaction> {
+/// Les colonnes `author, by_ai, message`, aux mêmes places dans les deux tables.
+fn signature_from_row(r: &Row) -> Result<Signature> {
+    Ok(Signature {
+        author: r.text(1)?,
+        by_ai: r.boolean(2)?,
+        message: r.text(3)?,
+    })
+}
+
+fn transaction_from_row(r: &Row) -> Result<Transaction> {
     Ok(Transaction {
-        id: TransactionId(uuid(&r.text(0)?)?),
-        signature: Signature {
-            author: r.text(1)?,
-            by_ai: r.flag(2)?,
-            message: r.text(3)?,
-        },
-        status: status_from(&r.text(4)?)?,
+        id: TransactionId(r.uuid(0)?),
+        signature: signature_from_row(r)?,
+        status: r.named(4)?,
         base: Revision {
             number: r.int(5)?,
             updated_at_ms: r.int(6)?,
@@ -156,43 +141,59 @@ fn transaction_from(r: &Row) -> Result<Transaction> {
         commits: r.int(7)?,
         created_at_ms: r.int(8)?,
         updated_at_ms: r.int(9)?,
-        has_ai_commits: r.flag(10)?,
+        has_ai_commits: r.boolean(10)?,
     })
 }
 
-fn fetch_transaction(c: &mut Conn, id: TransactionId) -> Result<Transaction> {
+fn read_transaction(c: &mut Connection, id: TransactionId) -> Result<Transaction> {
     let rows = c.query(
-        &format!("SELECT {TX_COLS}, {TX_AI} FROM transactions WHERE id = ?"),
-        &[tid(id)],
+        &format!("SELECT {TRANSACTION_COLUMNS}, {HAS_AI_COMMITS} FROM transactions WHERE id = ?"),
+        &[id.into()],
     )?;
     rows.first()
         .ok_or(StoreError::TransactionNotFound)
-        .and_then(transaction_from)
+        .and_then(transaction_from_row)
+}
+
+/// La transaction, si elle peut encore changer.
+fn read_open_transaction(c: &mut Connection, id: TransactionId) -> Result<Transaction> {
+    let transaction = read_transaction(c, id)?;
+    match transaction.status.is_closed() {
+        true => Err(StoreError::TransactionClosed),
+        false => Ok(transaction),
+    }
+}
+
+/// Refuse si un autre auteur a écrit dans la transaction depuis la version `expected` que connaît
+/// l'appelant.
+fn expect_commit_count(current: &Transaction, expected: i64) -> Result<()> {
+    match current.commits == expected {
+        true => Ok(()),
+        false => Err(StoreError::TransactionStale {
+            current: Box::new(current.clone()),
+        }),
+    }
 }
 
 /// Incrémente le compteur de `sync_state` (sous le verrou d'écriture) et le renvoie : il sert aussi
 /// d'ordre de modification des transactions.
-fn next_counter(c: &mut Conn) -> Result<i64> {
-    let rows = c.query(
-        "SELECT transactions FROM sync_state WHERE id = ?",
-        &[Value::Int(1)],
-    )?;
-    let current = rows
-        .first()
-        .ok_or_else(|| corrupt("sync_state is empty"))?
-        .int(0)?;
+fn increment_transaction_counter(c: &mut Connection) -> Result<i64> {
+    let sql = "SELECT transactions FROM sync_state WHERE id = 1";
+    let current = c.query_single_row(sql, &[], "sync_state")?.int(0)?;
     let next = current
         .checked_add(1)
         .ok_or_else(|| corrupt("the transaction counter is exhausted"))?;
     c.execute(
-        "UPDATE sync_state SET transactions = ? WHERE id = ?",
-        &[Value::Int(next), Value::Int(1)],
+        "UPDATE sync_state SET transactions = ? WHERE id = 1",
+        &[next.into()],
     )?;
     Ok(next)
 }
 
-fn insert_commit(
-    c: &mut Conn,
+/// Note un commit : `revision` pour une écriture dans la version principale (dans la même
+/// transaction SQL), `seq`, son rang, pour un commit gardé dans une transaction.
+pub(crate) fn insert_commit(
+    c: &mut Connection,
     signature: &Signature,
     changes: &ChangeSet,
     transaction: Option<TransactionId>,
@@ -204,10 +205,10 @@ fn insert_commit(
         "INSERT INTO commits (id, transaction_id, revision, seq, author, by_ai, message, \
          created_at_ms, changes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         &[
-            Value::Text(Uuid::now_v7().to_string()),
-            transaction.map(|t| t.0.to_string()).into(),
-            Value::opt_int(revision),
-            Value::opt_int(seq),
+            Uuid::now_v7().into(),
+            transaction.into(),
+            Value::from_optional_int(revision),
+            Value::from_optional_int(seq),
             signature.author.as_str().into(),
             signature.by_ai.into(),
             signature.message.as_str().into(),
@@ -218,32 +219,13 @@ fn insert_commit(
     Ok(())
 }
 
-/// Entrée d'historique d'une écriture dans la version principale (dans la même transaction SQL).
-pub(crate) fn record_main(
-    c: &mut Conn,
-    signature: &Signature,
-    changes: &ChangeSet,
-    after: Revision,
-    transaction: Option<TransactionId>,
-) -> Result<()> {
-    insert_commit(
-        c,
-        signature,
-        changes,
-        transaction,
-        Some(after.number),
-        None,
-        after.updated_at_ms,
-    )
-}
-
-const COMMIT_COLS: &str = "id, author, by_ai, message, created_at_ms, revision, transaction_id, \
+const COMMIT_COLUMNS: &str = "id, author, by_ai, message, created_at_ms, revision, transaction_id, \
                            changes, CASE WHEN by_ai = 1 OR (revision IS NOT NULL AND EXISTS \
                            (SELECT 1 FROM commits AS part WHERE \
                            part.transaction_id = commits.transaction_id AND part.seq IS NOT NULL \
                            AND part.by_ai = 1)) THEN 1 ELSE 0 END";
 
-fn commit_from(r: &Row) -> Result<LoggedCommit> {
+fn commit_from_row(r: &Row) -> Result<LoggedCommit> {
     let changes: ChangeSet = from_json(&r.text(7)?, "commit")?;
     for change in &changes.0 {
         // Rien d'autre ne relie un changement à son entité : les deux états doivent s'accorder.
@@ -253,41 +235,34 @@ fn commit_from(r: &Row) -> Result<LoggedCommit> {
         }
     }
     Ok(LoggedCommit {
-        id: CommitId(uuid(&r.text(0)?)?),
-        signature: Signature {
-            author: r.text(1)?,
-            by_ai: r.flag(2)?,
-            message: r.text(3)?,
-        },
+        id: CommitId(r.uuid(0)?),
+        signature: signature_from_row(r)?,
         created_at_ms: r.int(4)?,
         revision: r.opt_int(5)?,
-        transaction: r
-            .opt_text(6)?
-            .map(|s| uuid(&s).map(TransactionId))
-            .transpose()?,
-        includes_ai: r.flag(8)?,
+        transaction: r.opt_uuid(6)?.map(TransactionId),
+        includes_ai: r.boolean(8)?,
         changes,
     })
 }
 
-fn transaction_commits(c: &mut Conn, id: TransactionId) -> Result<Vec<LoggedCommit>> {
+fn read_transaction_commits(c: &mut Connection, id: TransactionId) -> Result<Vec<LoggedCommit>> {
     c.query(
         &format!(
-            "SELECT {COMMIT_COLS} FROM commits WHERE transaction_id = ? AND seq IS NOT NULL \
+            "SELECT {COMMIT_COLUMNS} FROM commits WHERE transaction_id = ? AND seq IS NOT NULL \
              ORDER BY seq"
         ),
-        &[tid(id)],
+        &[id.into()],
     )?
     .iter()
-    .map(commit_from)
+    .map(commit_from_row)
     .collect()
 }
 
-fn load_snapshot(c: &mut Conn, id: TransactionId) -> Result<TransactionSnapshot> {
-    let transaction = fetch_transaction(c, id)?;
+fn read_transaction_snapshot(c: &mut Connection, id: TransactionId) -> Result<TransactionSnapshot> {
+    let transaction = read_transaction(c, id)?;
     let rows = c.query(
         "SELECT entities FROM transaction_snapshots WHERE transaction_id = ?",
-        &[tid(id)],
+        &[id.into()],
     )?;
     let json = rows
         .first()
@@ -296,7 +271,7 @@ fn load_snapshot(c: &mut Conn, id: TransactionId) -> Result<TransactionSnapshot>
     let entities: Vec<Entity> = from_json(&json, "snapshot")?;
     let base = Project::from_entities(entities)
         .ok_or_else(|| corrupt("the transaction snapshot is not sound"))?;
-    let commits = transaction_commits(c, id)?;
+    let commits = read_transaction_commits(c, id)?;
     if i64::try_from(commits.len()).ok() != Some(transaction.commits) {
         return Err(corrupt("transaction commit count does not match its log"));
     }
@@ -314,94 +289,92 @@ fn load_snapshot(c: &mut Conn, id: TransactionId) -> Result<TransactionSnapshot>
         transaction,
         base,
         project,
-        changes: ChangeSet(all).net(),
+        changes: ChangeSet(all).net_effect(),
     })
 }
 
-/// Base ouverte en lecture seule avant l'arrivée de l'historique (V1), et toujours pas migrée.
-fn lacks_log(c: &mut Conn, legacy: bool) -> Result<bool> {
-    Ok(legacy && schema::read_version(c)? < schema::WITH_LOG)
-}
-
-fn set_status(
-    c: &mut Conn,
-    id: TransactionId,
-    status: TransactionStatus,
-    counter: i64,
-) -> Result<()> {
+/// Change le statut, et place la transaction en tête des plus récemment modifiées.
+fn write_status(c: &mut Connection, id: TransactionId, status: TransactionStatus) -> Result<()> {
+    let counter = increment_transaction_counter(c)?;
     c.execute(
         "UPDATE transactions SET status = ?, updated_at_ms = ?, touched = ? WHERE id = ?",
-        &[
-            status_text(status).into(),
-            now_ms().into(),
-            counter.into(),
-            tid(id),
-        ],
+        &[status.into(), now_ms().into(), counter.into(), id.into()],
     )?;
     Ok(())
 }
 
 impl Store {
+    /// Lit l'historique ou les transactions. `without_history` répond pour un projet ouvert en
+    /// lecture seule dans un format qui n'en avait pas, et toujours pas mis à jour.
+    fn read_history<T>(
+        &mut self,
+        without_history: impl Fn() -> Result<T>,
+        read: impl Fn(&mut Connection) -> Result<T>,
+    ) -> Result<T> {
+        let opened_without_history = self.opened_without_history;
+        self.read(|c| {
+            match opened_without_history && schema::read_version(c)? < schema::HISTORY_SINCE {
+                true => without_history(),
+                false => read(c),
+            }
+        })
+    }
+
     /// Les deux compteurs en une seule requête.
-    pub fn pulse(&mut self) -> Result<Pulse> {
-        let legacy = self.legacy;
+    pub fn read_change_counters(&mut self) -> Result<ChangeCounters> {
         self.read(|c| {
             // Lue à chaque battement : un poste resté ouvert apprend ainsi qu'une version plus
             // récente a mis le projet à jour.
-            crate::schema::check_version(c)?;
-            let sql = match lacks_log(c, legacy)? {
-                true => "SELECT revision, updated_at_ms, 0 FROM sync_state WHERE id = ?",
-                false => {
-                    "SELECT revision, updated_at_ms, transactions FROM sync_state WHERE id = ?"
-                }
+            let transactions = match schema::check_version(c)? < schema::HISTORY_SINCE {
+                true => "0",
+                false => "transactions",
             };
-            let rows = c.query(sql, &[Value::Int(1)])?;
-            let r = rows.first().ok_or_else(|| corrupt("sync_state is empty"))?;
-            Ok(Pulse {
+            let sql = format!(
+                "SELECT revision, updated_at_ms, {transactions} FROM sync_state WHERE id = 1"
+            );
+            let row = c.query_single_row(&sql, &[], "sync_state")?;
+            Ok(ChangeCounters {
                 revision: Revision {
-                    number: r.int(0)?,
-                    updated_at_ms: r.int(1)?,
+                    number: row.int(0)?,
+                    updated_at_ms: row.int(1)?,
                 },
-                transactions: r.int(2)?,
+                transactions: row.int(2)?,
             })
         })
     }
 
-    /// Comme `commit` (`expected: None`) ou `commit_expecting`, en signant l'entrée d'historique.
+    /// Comme `commit_to_main` (`expected: None`) ou `commit_at_revision`, en signant l'entrée d'historique.
     pub fn commit_signed(
         &mut self,
         expected: Option<Revision>,
         changes: &ChangeSet,
         signature: &Signature,
-    ) -> Result<Commit> {
-        self.write(expected.map(|r| r.number), changes, signature)
+    ) -> Result<RevisionChange> {
+        self.commit_to_main_version(expected.map(|r| r.number), changes, signature)
     }
 
     /// Commits de la version principale, du plus récent au plus ancien, avant la révision donnée.
     /// Ne lit jamais les instantanés de transactions.
     pub fn history(&mut self, before: Option<i64>, limit: usize) -> Result<Vec<LoggedCommit>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let legacy = self.legacy;
-        self.read(|c| {
-            if lacks_log(c, legacy)? {
-                return Ok(Vec::new());
-            }
+        let empty = || Ok(Vec::new());
+        self.read_history(empty, |c| {
             let rows = c.query(
                 &format!(
-                    "SELECT {COMMIT_COLS} FROM commits WHERE revision IS NOT NULL AND revision < ? \
-                     ORDER BY revision DESC LIMIT ?"
+                    "SELECT {COMMIT_COLUMNS} FROM commits WHERE revision IS NOT NULL \
+                     AND revision < ? ORDER BY revision DESC LIMIT ?"
                 ),
                 &[Value::Int(before.unwrap_or(i64::MAX)), Value::Int(limit)],
             )?;
-            rows.iter().map(commit_from).collect()
+            rows.iter().map(commit_from_row).collect()
         })
     }
 
     /// Ouvre une transaction à partir de la version principale actuelle. L'instantané et la
     /// révision sont lus sous le verrou d'écriture : ils sont cohérents.
-    pub fn begin(&mut self, signature: &Signature) -> Result<TransactionSnapshot> {
-        self.in_write(|c, revision| {
-            let counter = next_counter(c)?;
+    pub fn begin_transaction(&mut self, signature: &Signature) -> Result<TransactionSnapshot> {
+        self.in_write_transaction(|c, revision| {
+            let counter = increment_transaction_counter(c)?;
             let project = repo::read_project(c)?;
             let now = now_ms();
             let transaction = Transaction {
@@ -416,15 +389,15 @@ impl Store {
             };
             c.execute(
                 &format!(
-                    "INSERT INTO transactions ({TX_COLS}, touched) \
+                    "INSERT INTO transactions ({TRANSACTION_COLUMNS}, touched) \
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 ),
                 &[
-                    tid(transaction.id),
+                    transaction.id.into(),
                     signature.author.as_str().into(),
                     signature.by_ai.into(),
                     signature.message.as_str().into(),
-                    status_text(transaction.status).into(),
+                    transaction.status.into(),
                     revision.number.into(),
                     revision.updated_at_ms.into(),
                     0i64.into(),
@@ -435,7 +408,7 @@ impl Store {
             )?;
             c.execute(
                 "INSERT INTO transaction_snapshots (transaction_id, entities) VALUES (?, ?)",
-                &[tid(transaction.id), to_json(&project.entities())?.into()],
+                &[transaction.id.into(), to_json(&project.entities())?.into()],
             )?;
             Ok(TransactionSnapshot {
                 transaction,
@@ -448,49 +421,41 @@ impl Store {
 
     /// Les plus récemment modifiées d'abord. `closed` ajoute les appliquées et abandonnées.
     /// Ne lit pas les instantanés.
-    pub fn transactions(&mut self, closed: bool) -> Result<Vec<Transaction>> {
+    pub fn list_transactions(&mut self, closed: bool) -> Result<Vec<Transaction>> {
         let filter = if closed {
             ""
         } else {
             "WHERE status IN ('open', 'submitted') "
         };
-        let legacy = self.legacy;
-        self.read(|c| {
-            if lacks_log(c, legacy)? {
-                return Ok(Vec::new());
-            }
+        let empty = || Ok(Vec::new());
+        self.read_history(empty, |c| {
             c.query(
                 &format!(
-                    "SELECT {TX_COLS}, {TX_AI} FROM transactions {filter}ORDER BY touched DESC"
+                    "SELECT {TRANSACTION_COLUMNS}, {HAS_AI_COMMITS} FROM transactions \
+                     {filter}ORDER BY touched DESC"
                 ),
                 &[],
             )?
             .iter()
-            .map(transaction_from)
+            .map(transaction_from_row)
             .collect()
         })
     }
 
-    pub fn transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot> {
-        let legacy = self.legacy;
-        self.read(|c| {
-            c.transaction(TxMode::Read, |c| match lacks_log(c, legacy)? {
-                true => Err(StoreError::TransactionNotFound),
-                false => load_snapshot(c, id),
-            })
+    pub fn read_transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot> {
+        let not_found = || Err(StoreError::TransactionNotFound);
+        self.read_history(not_found, |c| {
+            c.transaction(TransactionMode::Read, |c| read_transaction_snapshot(c, id))
         })
     }
 
     /// Commits d'une transaction, du plus ancien au plus récent.
-    pub fn transaction_log(&mut self, id: TransactionId) -> Result<Vec<LoggedCommit>> {
-        let legacy = self.legacy;
-        self.read(|c| {
-            c.transaction(TxMode::Read, |c| {
-                if lacks_log(c, legacy)? {
-                    return Err(StoreError::TransactionNotFound);
-                }
-                fetch_transaction(c, id)?;
-                transaction_commits(c, id)
+    pub fn read_transaction_commits(&mut self, id: TransactionId) -> Result<Vec<LoggedCommit>> {
+        let not_found = || Err(StoreError::TransactionNotFound);
+        self.read_history(not_found, |c| {
+            c.transaction(TransactionMode::Read, |c| {
+                read_transaction(c, id)?;
+                read_transaction_commits(c, id)
             })
         })
     }
@@ -498,27 +463,20 @@ impl Store {
     /// Ajoute un commit. `expected` est le nombre de commits connu de l'appelant :
     /// `TransactionStale` si un autre y a écrit, `TransactionClosed` si elle est terminée. Ne
     /// touche jamais la version principale ni sa révision. Un `ChangeSet` vide n'écrit rien.
-    pub fn commit_to(
+    pub fn commit_to_transaction(
         &mut self,
         id: TransactionId,
         expected: i64,
         changes: &ChangeSet,
         signature: &Signature,
     ) -> Result<Transaction> {
-        self.in_write(|c, _| {
-            let current = fetch_transaction(c, id)?;
-            if is_closed(current.status) {
-                return Err(StoreError::TransactionClosed);
-            }
-            if current.commits != expected {
-                return Err(StoreError::TransactionStale {
-                    current: Box::new(current),
-                });
-            }
+        self.in_write_transaction(|c, _| {
+            let current = read_open_transaction(c, id)?;
+            expect_commit_count(&current, expected)?;
             if changes.is_empty() {
                 return Ok(current);
             }
-            let counter = next_counter(c)?;
+            let counter = increment_transaction_counter(c)?;
             let now = now_ms();
             let count = expected
                 .checked_add(1)
@@ -529,42 +487,38 @@ impl Store {
                  touched = ? WHERE id = ?",
                 &[
                     count.into(),
-                    status_text(TransactionStatus::Open).into(),
+                    TransactionStatus::Open.into(),
                     now.into(),
                     counter.into(),
-                    tid(id),
+                    id.into(),
                 ],
             )?;
-            fetch_transaction(c, id)
+            read_transaction(c, id)
         })
     }
 
     /// Passe à `Submitted`.
-    pub fn submit(&mut self, id: TransactionId) -> Result<Transaction> {
-        self.in_write(|c, _| {
-            let current = fetch_transaction(c, id)?;
-            if is_closed(current.status) {
-                return Err(StoreError::TransactionClosed);
-            }
-            if current.status == TransactionStatus::Submitted {
-                return Ok(current);
-            }
-            let counter = next_counter(c)?;
-            set_status(c, id, TransactionStatus::Submitted, counter)?;
-            fetch_transaction(c, id)
-        })
+    pub fn submit_transaction(&mut self, id: TransactionId) -> Result<Transaction> {
+        self.change_status(id, TransactionStatus::Submitted)
     }
 
     /// Abandonne la transaction ; son contenu reste consultable.
-    pub fn discard(&mut self, id: TransactionId) -> Result<Transaction> {
-        self.in_write(|c, _| {
-            let current = fetch_transaction(c, id)?;
-            if is_closed(current.status) {
-                return Err(StoreError::TransactionClosed);
+    pub fn discard_transaction(&mut self, id: TransactionId) -> Result<Transaction> {
+        self.change_status(id, TransactionStatus::Discarded)
+    }
+
+    fn change_status(
+        &mut self,
+        id: TransactionId,
+        status: TransactionStatus,
+    ) -> Result<Transaction> {
+        self.in_write_transaction(|c, _| {
+            let current = read_open_transaction(c, id)?;
+            if current.status == status {
+                return Ok(current);
             }
-            let counter = next_counter(c)?;
-            set_status(c, id, TransactionStatus::Discarded, counter)?;
-            fetch_transaction(c, id)
+            write_status(c, id, status)?;
+            read_transaction(c, id)
         })
     }
 
@@ -573,39 +527,29 @@ impl Store {
     /// `TransactionStale` si l'un des deux côtés a bougé : refaire la fusion.
     /// `applied_by.message` vide = titre de la transaction. Un `merged` vide (tout est déjà en
     /// place) marque `Applied` sans nouvelle révision ni entrée d'historique : `before == after`.
-    pub fn apply(
+    pub fn apply_transaction(
         &mut self,
         id: TransactionId,
         expected_commits: i64,
         expected: Revision,
         merged: &ChangeSet,
         applied_by: &Signature,
-    ) -> Result<Commit> {
-        let cached = self.main.take();
-        let (commit, main) = self.in_write(|c, before| {
-            let current = fetch_transaction(c, id)?;
-            if is_closed(current.status) {
-                return Err(StoreError::TransactionClosed);
-            }
+    ) -> Result<RevisionChange> {
+        self.write_main_version(|c, before, cached| {
+            // D'abord si elle est fermée : refaire la fusion n'y changerait rien.
+            let current = read_open_transaction(c, id)?;
             if before.number != expected.number {
                 return Err(StoreError::Stale { current: before });
             }
-            if current.commits != expected_commits {
-                return Err(StoreError::TransactionStale {
-                    current: Box::new(current),
-                });
-            }
+            expect_commit_count(&current, expected_commits)?;
             let mut signature = applied_by.clone();
             if signature.message.is_empty() {
-                signature.message = current.signature.message.clone();
+                signature.message = current.signature.message;
             }
-            let project = main_version(c, cached, before)?;
-            let (after, project) = write_main(c, before, project, merged, &signature, Some(id))?;
-            let counter = next_counter(c)?;
-            set_status(c, id, TransactionStatus::Applied, counter)?;
-            Ok((Commit { before, after }, (after.number, project)))
-        })?;
-        self.main = Some(main);
-        Ok(commit)
+            let project = read_main_version(c, cached, before)?;
+            let written = write_to_main_version(c, before, project, merged, &signature, Some(id))?;
+            write_status(c, id, TransactionStatus::Applied)?;
+            Ok(written)
+        })
     }
 }

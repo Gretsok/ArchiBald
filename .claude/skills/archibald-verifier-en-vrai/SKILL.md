@@ -44,7 +44,9 @@ OPS='[{"op":"create_system","name":"Catalogue","ref":"c","description":"…"}]' 
 - Une opération peut citer une référence posée plus tôt dans le même lot avec `$c`. Un type de classe s'écrit
   `{"class": "système/chemin/Classe"}`, avec `"passing": "reference"` si besoin.
 - **Avec l'application ouverte sur le même fichier**, ce qu'on doit voir :
-  - une notification « … est prête à relire » avec un bouton Relire ;
+  - après 3 s sans clic ni frappe, l'application entre seule dans la transaction de l'IA et rejoue ses
+    changements un par un (barre de lecture : Pause, vitesse, Liste, Passer) ;
+  - à la fin de la lecture, une notification « … est prête à relire » avec un bouton Relire ;
   - la pastille « N à relire » qui passe à N + 1 ;
   - la version principale inchangée tant que rien n'est appliqué.
 - Sans `--allow-apply`, l'IA ne peut pas appliquer : `apply_transaction` n'est même pas exposé.

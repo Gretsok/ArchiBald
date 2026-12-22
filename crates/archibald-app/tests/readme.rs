@@ -10,14 +10,18 @@
 
 mod common;
 
-use archibald_app::settings::ThemeChoice;
+use archibald_app::{
+    action::Action,
+    settings::{Motion, ThemeChoice},
+};
 use archibald_core::{
-    Class, Command, Dependency, DependencyId, Entity, MetadataContent, MetadataField,
-    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, MetadataScope, MetadataValue,
-    Passing, Position, Project, System, Workspace,
+    Class, ClassKind, Command, Dependency, DependencyId, Entity, HttpMethod, IoDirection, IoValue,
+    IoValueId, MetadataContent, MetadataField, MetadataFieldId, MetadataKind, MetadataOption,
+    MetadataOptionId, MetadataScope, MetadataValue, Passing, Position, Project, System, SystemId,
+    SystemKind, TypeRef, TypeSpec, Workspace,
 };
 use archibald_i18n::Lang;
-use archibald_store::Signature;
+use archibald_store::{Signature, TransactionId};
 use common::{
     App, Options, ai,
     demo::{Builder, external, of_class},
@@ -97,8 +101,11 @@ fn music(lang: Lang) -> Project {
     };
     let apps = system(
         &mut b,
-        t("Applications", "Apps"),
-        t("Les écrans mobile et web.", "The mobile and web screens."),
+        t("Application mobile", "Mobile app"),
+        t(
+            "Les écrans pour iOS et Android.",
+            "The iOS and Android screens.",
+        ),
         (360.0, 0.0),
         interface,
         t("Applications", "Apps"),
@@ -159,8 +166,8 @@ fn music(lang: Lang) -> Project {
         &mut b,
         t("Paiement", "Payments"),
         t(
-            "Encaisse par l'intermédiaire d'un prestataire.",
-            "Charges through a payment provider.",
+            "Le prestataire qui débite les cartes.",
+            "The provider that charges cards.",
         ),
         (720.0, 600.0),
         infrastructure,
@@ -199,19 +206,21 @@ fn music(lang: Lang) -> Project {
         playback,
         t("Savoir ce qui a été écouté", "Know what was played"),
     );
-    b.link(
-        plans,
-        accounts,
-        t(
-            "Rattacher la formule au compte",
-            "Attach the plan to an account",
-        ),
-    );
-    b.link(
-        plans,
-        payments,
-        t("Prélever chaque mois", "Charge every month"),
-    );
+    for (id, kind) in [
+        (apps, SystemKind::Application),
+        (plans, SystemKind::Application),
+        (payments, SystemKind::External),
+    ] {
+        let mut system = b.0.project().system(id).unwrap().clone();
+        system.kind = kind;
+        b.0.execute(Command::Update(system.into())).unwrap();
+    }
+    let domain = MetadataValue {
+        system: plans,
+        field: layer,
+        content: MetadataContent::Option(domain),
+    };
+    subscriptions(&mut b, lang, &domain, accounts, payments);
 
     let track = b.class(
         catalog,
@@ -305,7 +314,10 @@ fn music(lang: Lang) -> Project {
     b.attribute(
         queue,
         t("suivantes", "upcoming"),
-        external(t("Vec<IdPiste>", "Vec<TrackId>")),
+        TypeSpec {
+            ty: TypeRef::List(Box::new(TypeRef::Class(track))),
+            passing: Passing::Unspecified,
+        },
         "",
     );
     b.attribute(queue, t("aleatoire", "shuffle"), external("bool"), "");
@@ -341,8 +353,221 @@ fn music(lang: Lang) -> Project {
     b.0.project().clone()
 }
 
+/// L'intérieur du service d'abonnements : un nœud de chaque genre, ou presque.
+fn subscriptions(
+    b: &mut Builder,
+    lang: Lang,
+    layer: &MetadataValue,
+    accounts: SystemId,
+    payments: SystemId,
+) {
+    let t = |fr, en| tr(lang, fr, en);
+    let plans = layer.system;
+    let node = |b: &mut Builder, kind, name: &str, at: (f32, f32), fill: &dyn Fn(&mut System)| {
+        let mut system = System::new(Some(plans), name, Position::new(at.0, at.1));
+        system.kind = kind;
+        fill(&mut system);
+        let id = system.id;
+        b.create(system);
+        if kind != SystemKind::Reference {
+            b.create(MetadataValue {
+                system: id,
+                ..layer.clone()
+            });
+        }
+        id
+    };
+    let subscribe = node(
+        b,
+        SystemKind::HttpEndpoint,
+        t("Souscrire", "Subscribe"),
+        (0.0, 0.0),
+        &|s| {
+            s.description = t("Démarre un essai gratuit.", "Starts a free trial.").into();
+            s.http_method = HttpMethod::Post;
+            s.route = t("/abonnements", "/subscriptions").into();
+            s.output = t("L'abonnement créé.", "The new subscription.").into();
+        },
+    );
+    let renew = node(
+        b,
+        SystemKind::Task,
+        t("Renouveler", "Renew"),
+        (0.0, 200.0),
+        &|s| {
+            s.description = t(
+                "Prolonge ce qui arrive à terme.",
+                "Extends what is about to end.",
+            )
+            .into();
+            s.schedule = t("chaque nuit à 2 h", "every night at 2 am").into();
+            s.recurrence = t("toutes les 24 h", "every 24 hours").into();
+            s.output = t("Les abonnements prolongés.", "The renewed subscriptions.").into();
+        },
+    );
+    let open = node(
+        b,
+        SystemKind::Action,
+        t("Ouvrir un abonnement", "Open a subscription"),
+        (400.0, 0.0),
+        &|s| {
+            s.output = t("L'essai gratuit.", "The free trial.").into();
+            s.description = t("Crée l'essai d'un compte.", "Creates an account's trial.").into();
+            s.comment = t(
+                "Un seul essai gratuit par compte.",
+                "One free trial per account.",
+            )
+            .into();
+        },
+    );
+    let charge = node(
+        b,
+        SystemKind::Action,
+        t("Prélever l'échéance", "Charge what is due"),
+        (400.0, 200.0),
+        &|s| {
+            s.description = t(
+                "Débite un mois de formule.",
+                "Charges one month of the plan.",
+            )
+            .into();
+            s.input = t("Ce qui est échu.", "What is due.").into();
+            s.output = t("Payé, ou refusé.", "Paid, or declined.").into();
+        },
+    );
+    for (target, at) in [(accounts, (800.0, 0.0)), (payments, (1200.0, 200.0))] {
+        node(b, SystemKind::Reference, "", at, &|s| {
+            s.target = Some(target);
+        });
+    }
+    b.link(subscribe, open, "");
+    b.link(renew, charge, "");
+    b.link(
+        open,
+        accounts,
+        t("Rattacher au compte", "Attach to the account"),
+    );
+
+    // Ce qui sort du service, à droite de ce qui le déclenche.
+    let debit = node(
+        b,
+        SystemKind::HttpCall,
+        t("Débiter la carte", "Charge the card"),
+        (800.0, 200.0),
+        &|s| {
+            s.http_method = HttpMethod::Post;
+            s.description = t("Demande le débit.", "Asks for the charge.").into();
+            s.route = "https://api.pay.example/charges".into();
+            s.input = t("Le montant et la carte.", "The amount and the card.").into();
+            s.output = t("Payé, ou refusé.", "Paid, or declined.").into();
+        },
+    );
+    let exit = |b: &mut Builder, kind, at, [name, text, destination, content]: [&str; 4]| {
+        node(b, kind, name, at, &|s| {
+            s.description = text.into();
+            s.destination = destination.into();
+            s.input = content.into();
+        })
+    };
+    let invoice = exit(
+        b,
+        SystemKind::File,
+        (800.0, 420.0),
+        [
+            t("Écrire la facture", "Write the invoice"),
+            t("Une par mois payé.", "One per paid month."),
+            t("factures/{mois}.pdf", "invoices/{month}.pdf"),
+            t("Le mois payé.", "The month paid."),
+        ],
+    );
+    let started = exit(
+        b,
+        SystemKind::Message,
+        (800.0, -180.0),
+        [
+            t("Annoncer l'essai", "Announce the trial"),
+            t("Pour les autres services.", "For the other services."),
+            t("abonnements.ouverts", "subscriptions.opened"),
+            t("L'abonnement.", "The subscription."),
+        ],
+    );
+    let warned = exit(
+        b,
+        SystemKind::Notification,
+        (800.0, 600.0),
+        [
+            t("Prévenir d'un refus", "Report a declined card"),
+            t("Avant de couper l'écoute.", "Before playback stops."),
+            t("e-mail à l'abonné", "email to the subscriber"),
+            t("Comment changer de carte.", "How to change cards."),
+        ],
+    );
+    b.link(open, started, "");
+    b.link(charge, debit, "");
+    b.link(charge, invoice, "");
+    b.link(charge, warned, "");
+    b.link(debit, payments, "");
+
+    let data = |b: &mut Builder, kind, name: &str, text: &str, x: f32| {
+        let mut class = Class::new(plans, name, Position::new(x, 400.0));
+        class.description = text.into();
+        class.kind = kind;
+        class.attributes_exhaustive = true;
+        let id = class.id;
+        b.create(class);
+        id
+    };
+    let plan = data(
+        b,
+        ClassKind::Struct,
+        t("Formule", "Plan"),
+        t("Ce qu'on propose.", "What is on offer."),
+        0.0,
+    );
+    b.attribute(plan, t("nom", "name"), external("String"), "");
+    let prices = TypeRef::Map(
+        Box::new(TypeRef::External(t("Devise", "Currency").into())),
+        Box::new(TypeRef::External(t("Montant", "Amount").into())),
+    );
+    b.attribute(
+        plan,
+        t("prix", "prices"),
+        TypeSpec {
+            ty: prices,
+            passing: Passing::Unspecified,
+        },
+        "",
+    );
+    let status = data(
+        b,
+        ClassKind::Enumeration,
+        t("Statut", "Status"),
+        t("Où en est un abonnement.", "Where a subscription stands."),
+        400.0,
+    );
+    b.attribute(status, t("Essai", "Trial"), external("Date"), "");
+    b.attribute(status, t("Actif", "Active"), TypeSpec::default(), "");
+    b.attribute(status, t("Resilie", "Cancelled"), TypeSpec::default(), "");
+    b.create(Entity::IoValue(IoValue {
+        id: IoValueId::new(),
+        owner: open,
+        direction: IoDirection::Input,
+        name: t("formule", "plan").into(),
+        description: String::new(),
+        comment: String::new(),
+        spec: of_class(plan, Passing::Unspecified),
+        order: 0,
+    }));
+}
+
 /// Ce que Claude propose : les podcasts, et la description qui manquait.
 fn submit_podcasts(app: &App, lang: Lang) {
+    let id = compose_podcasts(app, lang);
+    ai::store(app).submit_transaction(id).unwrap();
+}
+
+/// Le même travail, écrit commit par commit et pas encore soumis.
+fn compose_podcasts(app: &App, lang: Lang) -> TransactionId {
     let t = |fr, en| tr(lang, fr, en);
     let mut store = ai::store(app);
     let by = Signature {
@@ -350,7 +575,7 @@ fn submit_podcasts(app: &App, lang: Lang) {
         by_ai: true,
         message: t("Ajouter les podcasts", "Add podcasts").into(),
     };
-    let snapshot = store.begin(&by).unwrap();
+    let snapshot = store.begin_transaction(&by).unwrap();
     let id = snapshot.transaction.id;
     let project = &snapshot.project;
     let root = project.root();
@@ -366,7 +591,7 @@ fn submit_podcasts(app: &App, lang: Lang) {
     .into();
     let mut episode = Class::new(podcasts.id, t("Episode", "Episode"), Position::default());
     episode.description = t("Un épisode d'une émission.", "One episode of a show.").into();
-    let apps = ai::system(project, t("Applications", "Apps"));
+    let apps = ai::system(project, t("Application mobile", "Mobile app"));
     let playback = ai::system(project, t("Lecture", "Playback"));
     let mut picks = ai::system(project, t("Recommandations", "Recommendations"));
     picks.description = t(
@@ -404,15 +629,45 @@ fn submit_podcasts(app: &App, lang: Lang) {
     let mut workspace = Workspace::new(snapshot.project.clone());
     for (count, command) in (0..).zip(commands) {
         let changes = workspace.execute(command).unwrap();
-        store.commit_to(id, count, &changes, &by).unwrap();
+        store
+            .commit_to_transaction(id, count, &changes, &by)
+            .unwrap();
     }
-    store.submit(id).unwrap();
+    id
+}
+
+/// Claude compose les podcasts, et l'application les rejoue : arrêtée en chemin.
+fn live(lang: Lang) -> App {
+    let mut options = options(lang, ThemeChoice::Light);
+    // Animations réduites, les changements arriveraient d'un coup.
+    options.settings.motion = Motion::Full;
+    let mut app = App::open(options, music(lang));
+    // Toute la place au graphe.
+    app.perform(Action::ToggleInspector);
+    // La liste des transactions doit être connue : celle de Claude sera alors nouvelle.
+    app.harness.run_steps(20);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    app.harness.run_steps(5);
+    compose_podcasts(&app, lang);
+    let watch = lang.tr("live.watch");
+    app.until_button(watch);
+    // Le bouton arrive en glissant : le clic l'attend, et ferme l'avis.
+    app.harness.run_steps(60);
+    app.button(watch).click();
+    app.wait_until("halfway", |a| {
+        let replay = a.harness.state().editor().unwrap().replay();
+        replay.played_count() == 3
+    });
+    app.perform(Action::ToggleReplayPause);
+    // Le temps que tout se pose, et que les avis s'effacent.
+    app.harness.run_steps(300);
+    app
 }
 
 /// Une modification faite sur le poste d'un collègue, signée de son nom.
 fn elsewhere(app: &App, author: &str, command: impl FnOnce(&Project) -> Command) {
     let mut store = ai::store(app);
-    let project = store.load().unwrap().project;
+    let project = store.read_project().unwrap().project;
     let mut workspace = Workspace::new(project.clone());
     let changes = workspace.execute(command(&project)).unwrap();
     let by = Signature {
@@ -429,25 +684,26 @@ fn team(lang: Lang) -> App {
     let t = |fr, en| tr(lang, fr, en);
     let mut app = App::open(options(lang, ThemeChoice::Light), music(lang));
     submit_podcasts(&app, lang);
-    app.until("announced", |a| {
+    app.wait_until("announced", |a| {
         let editor = a.harness.state().editor().unwrap();
         !editor.session.transactions().is_empty()
     });
-    app.settle();
+    app.wait_until_idle();
+    app.until_button(lang.tr("notice.review"));
     app.click(lang.tr("notice.review"));
     app.until_button(lang.tr("review.apply"));
     app.click(lang.tr("review.apply"));
     let podcasts = t("Podcasts", "Podcasts");
-    app.until("applied", |a| {
+    app.wait_until("applied", |a| {
         a.project().systems().any(|s| s.name == podcasts)
     });
-    app.settle();
+    app.wait_until_idle();
 
     elsewhere(&app, "Léa", |project| {
         let mut payments = ai::system(project, t("Paiement", "Payments"));
         payments.description = t(
-            "Encaisse par l'intermédiaire d'un prestataire, et rembourse sous 14 jours.",
-            "Charges through a payment provider, and refunds within 14 days.",
+            "Le prestataire qui débite les cartes, et rembourse sous 14 jours.",
+            "The provider that charges cards, and refunds within 14 days.",
         )
         .into();
         Command::Update(payments.into())
@@ -467,17 +723,17 @@ fn team(lang: Lang) -> App {
         Command::Create(invoice.into())
     });
     let invoice = t("Facture", "Invoice");
-    app.until("reloaded", |a| {
+    app.wait_until("reloaded", |a| {
         a.project().classes().any(|c| c.name == invoice)
     });
-    app.settle();
+    app.wait_until_idle();
 
     app.menu(lang.tr("bar.more"), lang.tr("version.history"));
-    app.until("history read", |a| a.has("Malik"));
+    app.wait_until("history read", |a| a.has("Malik"));
     // Le bandeau « appliquée » s'efface ; celui qui annonce le travail de Malik, plus durable,
     // reste dans l'image : c'est ce qu'on voit quand un collègue modifie le projet.
     let applied = lang.tr("notice.applied");
-    app.until("notice gone", |a| !a.has(applied));
+    app.wait_until("notice gone", |a| !a.has(applied));
     app
 }
 
@@ -499,9 +755,13 @@ fn folder(lang: Lang) -> PathBuf {
 }
 
 fn picture(app: &mut App, shots: &mut SnapshotResults, lang: Lang, name: &str) {
-    app.settle();
+    app.wait_until_idle();
     app.harness.remove_cursor();
     app.harness.run();
+    save(app, shots, lang, name);
+}
+
+fn save(app: &mut App, shots: &mut SnapshotResults, lang: Lang, name: &str) {
     let options = SnapshotOptions::new()
         .output_path(folder(lang))
         .threshold(1.5)
@@ -521,6 +781,11 @@ fn readme_images() {
         app.go_to(t("Lecture", "Playback"));
         picture(&mut app, &mut shots, lang, "overview");
 
+        let mut app = App::open(options(lang, ThemeChoice::Light), music(lang));
+        app.go_to(t("Ouvrir un abonnement", "Open a subscription"));
+        app.key(egui::Key::F);
+        picture(&mut app, &mut shots, lang, "nodes");
+
         let mut app = App::open(options(lang, ThemeChoice::Dark), music(lang));
         app.go_to(t("Lecteur", "Player"));
         // La recherche centre la classe choisie ; F cadre tout le système.
@@ -531,14 +796,21 @@ fn readme_images() {
         submit_podcasts(&app, lang);
         // Le bandeau qui annonce la transaction ne paraît qu'une fois la liste relue par le fil
         // de la base.
-        app.until("announced", |a| {
+        app.wait_until("announced", |a| {
             let editor = a.harness.state().editor().unwrap();
             !editor.session.transactions().is_empty()
         });
-        app.settle();
+        app.wait_until_idle();
+        app.until_button(lang.tr("notice.review"));
         app.click(lang.tr("notice.review"));
         app.until_button(lang.tr("review.apply"));
         picture(&mut app, &mut shots, lang, "review");
+
+        // Une lecture en pause n'est jamais au repos : pas d'attente.
+        let mut app = live(lang);
+        app.harness.remove_cursor();
+        app.harness.run_steps(50);
+        save(&mut app, &mut shots, lang, "live");
 
         let mut app = App::open(options(lang, ThemeChoice::Dark), music(lang));
         app.shortcut(egui::Modifiers::COMMAND, egui::Key::E);

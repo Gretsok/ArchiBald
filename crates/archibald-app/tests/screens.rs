@@ -157,7 +157,7 @@ fn submitted_in(options: Options) -> App {
     let mut app = App::shop(options);
     ai::submit_returns(&app);
     ai::edit_main(&app, |p| ai::rename(p, "Paiement", "Encaissement"));
-    app.until("announced", |a| {
+    app.wait_until("announced", |a| {
         !a.harness
             .state()
             .editor()
@@ -166,10 +166,10 @@ fn submitted_in(options: Options) -> App {
             .transactions()
             .is_empty()
     });
-    app.until("reloaded", |a| {
+    app.wait_until("reloaded", |a| {
         a.project().systems().any(|s| s.name == "Encaissement")
     });
-    app.settle();
+    app.wait_until_idle();
     app
 }
 
@@ -208,9 +208,9 @@ fn editor_in_a_transaction() {
         let mut app = submitted(lang, theme);
         app.click(lang.tr("notice.review"));
         app.until_button(lang.tr("review.apply"));
-        app.settle();
+        app.wait_until_idle();
         app.click_containing("Retours, ");
-        app.until("opened", App::in_transaction);
+        app.wait_until("opened", App::in_transaction);
         app.harness.step();
         app.snapshot(&mut shots, name);
     }
@@ -226,18 +226,18 @@ fn history() {
         let mut app = submitted(lang, theme);
         app.click(lang.tr("notice.review"));
         app.until_button(lang.tr("review.apply"));
-        app.settle();
+        app.wait_until_idle();
         app.choose(lang.tr("review.take_transaction"));
         app.click(lang.tr("review.apply"));
-        app.until("applied", |a| {
+        app.wait_until("applied", |a| {
             a.project().systems().any(|s| s.name == "Retours")
         });
-        app.settle();
+        app.wait_until_idle();
         app.click(lang.tr("bar.more"));
         app.click(lang.tr("version.history"));
-        app.until("history read", |a| a.has("Noé"));
+        app.wait_until("history read", |a| a.has("Noé"));
         let applied = lang.tr("notice.applied");
-        app.until("notice gone", |a| !a.has(applied));
+        app.wait_until("notice gone", |a| !a.has(applied));
         // Les identifiants sont tirés au sort.
         let id = |x, y| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(66.0, 15.0));
         let ids = [id(884.0, 414.0), id(884.0, 468.0)];
@@ -245,8 +245,8 @@ fn history() {
         app.click_containing("Noé");
         // Le détail est calculé hors du fil d'interface : sur une machine chargée, il arrive
         // quelques images plus tard.
-        app.until("detail read", |a| a.has("Boutique en ligne / Encaissement"));
-        app.settle();
+        app.wait_until("detail read", |a| a.has("Boutique en ligne / Encaissement"));
+        app.wait_until_idle();
         let ids = [id(880.0, 349.0)];
         app.snapshot_without(&mut shots, &format!("{name}_detail"), &ids);
     }
@@ -281,8 +281,8 @@ fn transactions_in_a_small_window() {
         app.key(egui::Key::Escape);
         app.click_containing("1 transaction à relire");
         app.choose("Ajouter les retours de produits");
-        app.until("opened", App::in_transaction);
-        app.settle();
+        app.wait_until("opened", App::in_transaction);
+        app.wait_until_idle();
         app.snapshot(&mut shots, &format!("transaction_fr_{name}"));
     }
 }
@@ -295,11 +295,11 @@ fn review_of_disputed_deletions() {
     ai::submit_returns(&app);
     ai::edit_main(&app, |p| ai::rename(p, "Notifications", "Alertes"));
     ai::edit_main(&app, |p| ai::delete(p, "Paiement"));
-    app.until("announced", |a| a.has("est prête à relire"));
-    app.until("reloaded", |a| {
+    app.wait_until("announced", |a| a.has("est prête à relire"));
+    app.wait_until("reloaded", |a| {
         !a.project().systems().any(|s| s.name == "Paiement")
     });
-    app.settle();
+    app.wait_until_idle();
     app.click("Relire");
     app.until_button("Appliquer");
     app.snapshot(&mut shots, "review_fr_deletions");
@@ -316,10 +316,10 @@ fn deletions_of_a_transaction() {
         let mut app = submitted(lang, theme);
         app.click(lang.tr("notice.review"));
         app.until_button(lang.tr("review.apply"));
-        app.settle();
+        app.wait_until_idle();
         app.click_containing("/ Notifications, ");
-        app.until("opened", App::in_transaction);
-        app.until("shown", |a| a.has(lang.tr("inspector.removed")));
+        app.wait_until("opened", App::in_transaction);
+        app.wait_until("shown", |a| a.has(lang.tr("inspector.removed")));
         app.snapshot(&mut shots, name);
     }
 }

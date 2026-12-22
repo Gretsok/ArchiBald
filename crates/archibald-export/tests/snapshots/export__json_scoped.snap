@@ -3,7 +3,7 @@ source: crates/archibald-export/tests/export.rs
 expression: "to_json(&r.project, r.catalog)"
 ---
 {
- "format_version": 1,
+ "format_version": 2,
  "project": {
   "id": "00000000-0000-0000-0000-000000000001",
   "name": "Boutique"
@@ -22,6 +22,7 @@ expression: "to_json(&r.project, r.catalog)"
     "Boutique"
    ],
    "name": "Boutique",
+   "kind": "standard",
    "description": "Plateforme de vente en ligne.",
    "strict_dependencies": false,
    "metadata": [],
@@ -66,12 +67,17 @@ expression: "to_json(&r.project, r.catalog)"
     "Paiement"
    ],
    "name": "Paiement",
+   "kind": "standard",
    "description": "Encaisse les commandes.",
+   "actions": [],
    "classes": [
     {
      "id": "00000000-0000-0000-0000-0000000000c8",
      "name": "Monnaie",
+     "kind": "class",
      "description": "",
+     "comment": "",
+     "links": [],
      "attributes_exhaustive": false,
      "methods_exhaustive": false,
      "position": {
@@ -92,6 +98,8 @@ expression: "to_json(&r.project, r.catalog)"
   }
  ],
  "issues": [],
+ "entry_points": [],
+ "exit_points": [],
  "system": {
   "id": "00000000-0000-0000-0000-000000000002",
   "name": "Catalogue",
@@ -99,7 +107,10 @@ expression: "to_json(&r.project, r.catalog)"
    "Boutique",
    "Catalogue"
   ],
+  "kind": "standard",
   "description": "Gère les produits.\nSupporte 2 langues.\n- pas une liste\n# pas un titre",
+  "comment": "",
+  "links": [],
   "strict_dependencies": true,
   "position": {
    "x": 0.0,
@@ -159,7 +170,10 @@ expression: "to_json(&r.project, r.catalog)"
    {
     "id": "00000000-0000-0000-0000-0000000000c9",
     "name": "Produit",
+    "kind": "class",
     "description": "Un article vendu.",
+    "comment": "",
+    "links": [],
     "attributes_exhaustive": true,
     "methods_exhaustive": false,
     "position": {
@@ -171,6 +185,7 @@ expression: "to_json(&r.project, r.catalog)"
       "id": "00000000-0000-0000-0000-00000000012d",
       "name": "id",
       "description": "",
+      "comment": "",
       "type": {
        "kind": "external",
        "name": "String"
@@ -181,6 +196,7 @@ expression: "to_json(&r.project, r.catalog)"
       "id": "00000000-0000-0000-0000-00000000012c",
       "name": "prix",
       "description": "Prix unitaire.",
+      "comment": "",
       "type": {
        "kind": "class",
        "class": {
@@ -201,6 +217,7 @@ expression: "to_json(&r.project, r.catalog)"
       "id": "00000000-0000-0000-0000-00000000012e",
       "name": "",
       "description": "",
+      "comment": "",
       "type": {
        "kind": "unspecified"
       },
@@ -212,7 +229,10 @@ expression: "to_json(&r.project, r.catalog)"
    {
     "id": "00000000-0000-0000-0000-0000000000ca",
     "name": "Panier",
+    "kind": "class",
     "description": "",
+    "comment": "",
+    "links": [],
     "attributes_exhaustive": false,
     "methods_exhaustive": false,
     "position": {
@@ -224,6 +244,7 @@ expression: "to_json(&r.project, r.catalog)"
       "id": "00000000-0000-0000-0000-00000000012f",
       "name": "reste",
       "description": "",
+      "comment": "",
       "type": {
        "kind": "class",
        "class": {
@@ -247,11 +268,13 @@ expression: "to_json(&r.project, r.catalog)"
       "id": "00000000-0000-0000-0000-000000000190",
       "name": "calculer",
       "description": "Total du panier.",
+      "comment": "",
       "parameters": [
        {
         "id": "00000000-0000-0000-0000-000000000192",
         "name": "produit",
         "description": "",
+        "comment": "",
         "type": {
          "kind": "class",
          "class": {
@@ -272,6 +295,7 @@ expression: "to_json(&r.project, r.catalog)"
         "id": "00000000-0000-0000-0000-000000000191",
         "name": "taux",
         "description": "TVA applicable.",
+        "comment": "",
         "type": {
          "kind": "external",
          "name": "f32"
@@ -281,6 +305,7 @@ expression: "to_json(&r.project, r.catalog)"
       ],
       "returns": {
        "description": "Montant TTC.",
+       "comment": "",
        "type": {
         "kind": "class",
         "class": {
@@ -310,7 +335,10 @@ expression: "to_json(&r.project, r.catalog)"
      "Catalogue",
      "Recherche"
     ],
+    "kind": "standard",
     "description": "Trouve un produit.",
+    "comment": "",
+    "links": [],
     "strict_dependencies": false,
     "position": {
      "x": 0.0,
@@ -335,7 +363,10 @@ expression: "to_json(&r.project, r.catalog)"
      {
       "id": "00000000-0000-0000-0000-0000000000cb",
       "name": "Stock",
+      "kind": "class",
       "description": "",
+      "comment": "",
+      "links": [],
       "attributes_exhaustive": false,
       "methods_exhaustive": false,
       "position": {

@@ -34,6 +34,7 @@ fn big() -> (Project, SystemId) {
                     description: "Une description de longueur ordinaire".into(),
                     spec: TypeSpec::default(),
                     order: a,
+                    comment: String::new(),
                 }));
             }
             created.push(Change::created(class));
@@ -56,7 +57,7 @@ fn long_history_and_big_project_stay_fast() {
     let mut step = |store: &mut Store, n: usize| {
         let to = Position::new((n % 1_000) as f32, n as f32);
         let moves = Command::MoveNodes(vec![(NodeId::System(id), to)]);
-        store.commit(&ws.execute(moves).unwrap()).unwrap();
+        store.commit_to_main(&ws.execute(moves).unwrap()).unwrap();
     };
     timed("10 premiers commits", 2_000, || {
         (1..=10).for_each(|n| step(&mut store, n));
@@ -67,7 +68,7 @@ fn long_history_and_big_project_stay_fast() {
     timed("10 derniers commits", 2_000, || {
         (9_991..=10_000).for_each(|n| step(&mut store, n));
     });
-    timed("sonder", 20, || store.pulse().unwrap());
+    timed("sonder", 20, || store.read_change_counters().unwrap());
     timed("une page d'historique", 100, || {
         store.history(None, 50).unwrap()
     });
@@ -77,15 +78,15 @@ fn long_history_and_big_project_stay_fast() {
     timed("ouvrir", 2_000, || Store::open(&location).unwrap());
     let by = Signature::default();
     let t = timed("commencer une transaction", 2_000, || {
-        store.begin(&by).unwrap()
+        store.begin_transaction(&by).unwrap()
     });
     let t = t.transaction.id;
     timed("relire la transaction", 2_000, || {
-        store.transaction(t).unwrap()
+        store.read_transaction(t).unwrap()
     });
 
     // Supprimer la moitié du projet, fusionner, annuler.
-    let main = store.load().unwrap();
+    let main = store.read_project().unwrap();
     let mut ws = Workspace::new(main.project.clone());
     let doomed = main.project.child_systems(main.project.root());
     let doomed = doomed.take(25).map(|s| EntityId::System(s.id)).collect();
@@ -95,12 +96,12 @@ fn long_history_and_big_project_stay_fast() {
         merge(&main.project, &deletion, &none).unwrap()
     });
     timed("l'écrire", 5_000, || {
-        store.commit_expecting(main.revision, &merged).unwrap()
+        store.commit_at_revision(main.revision, &merged).unwrap()
     });
-    let now = store.load().unwrap();
+    let now = store.read_project().unwrap();
     let back = timed("l'annuler", 5_000, || {
         merge(&now.project, &merged.inverse(), &none).unwrap()
     });
-    store.commit_expecting(now.revision, &back).unwrap();
-    assert_eq!(store.load().unwrap().project, main.project);
+    store.commit_at_revision(now.revision, &back).unwrap();
+    assert_eq!(store.read_project().unwrap().project, main.project);
 }

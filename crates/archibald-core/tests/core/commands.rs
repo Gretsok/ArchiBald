@@ -26,6 +26,7 @@ fn create_requires_existing_owner() {
     let orphan = ReturnValue {
         method,
         description: String::new(),
+        comment: String::new(),
         spec: TypeSpec::default(),
     };
     f.fails(
@@ -460,7 +461,7 @@ fn own_and_inherited_fields_are_listed_apart() {
     let own = f.own_field(a, MetadataKind::FreeText);
     let ids = |v: Vec<&MetadataField>| v.into_iter().map(|f| f.id).collect::<Vec<_>>();
     let p = f.project();
-    assert_eq!(ids(p.fields_defined_by(a)), [passed]);
+    assert_eq!(ids(p.fields_transmitted_by(a)), [passed]);
     assert_eq!(ids(p.own_fields(a)), [own]);
     assert_eq!(ids(p.fields_inherited_by(a1)), [passed]);
     assert_eq!(ids(p.fields_applicable_to(a)), [own]);
@@ -781,6 +782,7 @@ fn unsound_entities_are_not_a_project() {
         method: MethodId::new(),
         name: String::new(),
         description: String::new(),
+        comment: String::new(),
         spec: TypeSpec::default(),
         order: 0,
     };
@@ -795,6 +797,7 @@ fn unsound_entities_are_not_a_project() {
         ReturnValue {
             method,
             description: String::new(),
+            comment: String::new(),
             spec: spec(ghost),
         }
         .into(),

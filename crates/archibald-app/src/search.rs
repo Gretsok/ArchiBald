@@ -1,13 +1,13 @@
 //! Recherche dans le projet : systèmes, classes et membres.
 
-use crate::rank::{fold, rank_folded};
+use crate::rank::{fold_case_and_accents, rank_folded};
 use archibald_core::{Dependency, EntityId, NodeId, Project, SystemId};
 use archibald_export::{display_name, path_label};
 use archibald_i18n::Lang;
 
 /// Une ligne de la palette : ce qu'elle désigne et de quoi la reconnaître.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
+pub struct SearchEntry {
     pub target: EntityId,
     /// Clé de traduction du genre : système, classe, attribut…
     pub kind: &'static str,
@@ -16,7 +16,7 @@ pub struct Entry {
     pub place: String,
 }
 
-pub fn all_entries(project: &Project, lang: Lang) -> Vec<Entry> {
+pub fn all_entries(project: &Project, lang: Lang) -> Vec<SearchEntry> {
     let mut out = Vec::new();
     for system in project.systems() {
         out.push(system_entry(project, system.id, lang));
@@ -26,7 +26,7 @@ pub fn all_entries(project: &Project, lang: Lang) -> Vec<Entry> {
         let class_name = display_name(lang, &class.name);
         let inside = format!("{place} / {class_name}");
         let mut push = |target, kind, name: &str, place: &str| {
-            out.push(Entry {
+            out.push(SearchEntry {
                 target,
                 kind,
                 name: display_name(lang, name),
@@ -63,20 +63,24 @@ pub fn all_entries(project: &Project, lang: Lang) -> Vec<Entry> {
     out
 }
 
-fn system_entry(project: &Project, id: SystemId, lang: Lang) -> Entry {
+fn system_entry(project: &Project, id: SystemId, lang: Lang) -> SearchEntry {
     let system = project.system(id);
     let place = system.and_then(|s| s.parent);
-    Entry {
+    SearchEntry {
         target: EntityId::System(id),
-        kind: "common.system",
+        // Une tâche, un renvoi… se disent tels quels ; le système classique reste « système ».
+        kind: match system.map(|s| s.kind) {
+            None | Some(archibald_core::SystemKind::Standard) => "common.system",
+            Some(kind) => crate::kinds::label_key(kind),
+        },
         name: display_name(lang, system.map_or("", |s| &s.name)),
         place: place.map_or(String::new(), |p| path_label(project, p, lang)),
     }
 }
 
 /// Rangs des entrées qui correspondent, les meilleures d'abord. À égalité, l'ordre d'origine.
-pub fn filter(entries: &[Entry], query: &str, limit: usize) -> Vec<usize> {
-    let query = fold(query);
+pub fn matching_entries(entries: &[SearchEntry], query: &str, limit: usize) -> Vec<usize> {
+    let query = fold_case_and_accents(query);
     let mut found: Vec<_> = entries
         .iter()
         .enumerate()
@@ -95,7 +99,7 @@ pub fn filter(entries: &[Entry], query: &str, limit: usize) -> Vec<usize> {
 }
 
 /// Systèmes vers lesquels `from` peut encore dépendre.
-pub fn dependency_targets(project: &Project, from: SystemId, lang: Lang) -> Vec<Entry> {
+pub fn dependency_targets(project: &Project, from: SystemId, lang: Lang) -> Vec<SearchEntry> {
     let linked = |to| {
         project
             .dependencies()
@@ -103,6 +107,8 @@ pub fn dependency_targets(project: &Project, from: SystemId, lang: Lang) -> Vec<
     };
     project
         .systems()
+        // Un renvoi n'est jamais le bout d'une dépendance : on relie sa cible.
+        .filter(|s| s.kind != archibald_core::SystemKind::Reference)
         .map(|s| s.id)
         .filter(|to| {
             !project.is_ancestor_or_self(*to, from)
@@ -114,7 +120,7 @@ pub fn dependency_targets(project: &Project, from: SystemId, lang: Lang) -> Vec<
 }
 
 /// Systèmes qui peuvent recevoir tous ces nœuds, hors celui où ils sont déjà tous.
-pub fn move_targets(project: &Project, nodes: &[NodeId], lang: Lang) -> Vec<Entry> {
+pub fn move_targets(project: &Project, nodes: &[NodeId], lang: Lang) -> Vec<SearchEntry> {
     let place = |node: &NodeId| match node {
         NodeId::System(id) => project.system(*id).and_then(|s| s.parent),
         NodeId::Class(id) => project.class(*id).map(|c| c.system),
@@ -166,7 +172,7 @@ mod tests {
         (p, ids, node)
     }
 
-    fn names(entries: &[Entry]) -> Vec<&str> {
+    fn names(entries: &[SearchEntry]) -> Vec<&str> {
         let mut v: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         v.sort_unstable();
         v
@@ -176,12 +182,24 @@ mod tests {
     fn the_name_wins_over_the_place() {
         let (p, ..) = fixture();
         let entries = all_entries(&p, Lang::Fr);
-        let found = filter(&entries, "beta", 10);
+        let found = matching_entries(&entries, "beta", 10);
         let [first, second] = [&entries[found[0]], &entries[found[1]]];
         assert_eq!(first.name, "Bêta");
         assert_eq!(second.name, "Kappa", "found through its system");
         assert_eq!(second.place, "P / Alpha / Bêta");
-        assert_eq!(filter(&entries, "", 2).len(), 2);
+        assert_eq!(matching_entries(&entries, "", 2).len(), 2);
+    }
+
+    #[test]
+    fn the_kind_of_a_node_is_named() {
+        let (mut p, [a, ..], _) = fixture();
+        let mut task = System::new(Some(a), "Purger", Position::default());
+        task.kind = archibald_core::SystemKind::Task;
+        add(&mut p, task);
+        let entries = all_entries(&p, Lang::Fr);
+        let kind = |name| entries.iter().find(|e| e.name == name).unwrap().kind;
+        assert_eq!(kind("Purger"), "nodes.task");
+        assert_eq!(kind("Alpha"), "common.system");
     }
 
     #[test]
@@ -204,7 +222,7 @@ mod tests {
         assert_eq!(names(&from_class), ["Alpha", "Gamma", "P"]);
         let mut workspace = archibald_core::Workspace::new(p);
         let nodes = [class, NodeId::System(a)];
-        let command = archibald_canvas::move_into(workspace.project(), &nodes, c);
+        let command = archibald_canvas::move_into_system_command(workspace.project(), &nodes, c);
         workspace.execute(command).unwrap();
         assert_eq!(workspace.project().classes_of(c).count(), 1);
         assert!(workspace.undo().is_some());

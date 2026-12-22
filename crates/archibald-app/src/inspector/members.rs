@@ -1,136 +1,135 @@
 //! Lignes des listes d'attributs, de méthodes et de paramètres.
 
-use super::View;
+use super::InspectorView;
 use crate::{
-    draft::{FieldKey, Slot, system_of, with_type_spec},
-    text_field::{Field, Label},
+    draft::{EditedProperty, FieldKey, system_of, with_type_spec},
     type_field::TypeField,
-    widgets::{self, CONTROL},
+    widgets::{self, CONTROL_HEIGHT},
 };
-use archibald_core::{Entity, EntityId, Method, TypeSpec};
+use archibald_core::{ClassKind, Entity, EntityId, Method, Passing, TypeSpec};
 use egui::{Align, Layout, TextStyle, Ui, vec2};
 
-impl View<'_> {
-    /// Attribut ou paramètre : nom et type sur une ligne ; passage et description dépliés.
-    pub(super) fn typed_member(&mut self, ui: &mut Ui, ids: &[EntityId], index: usize) {
+impl InspectorView<'_> {
+    /// Attributs, paramètres, ou valeurs d'entrée ou de sortie.
+    pub(super) fn typed_member_list(&mut self, ui: &mut Ui, ids: &[EntityId]) {
+        for index in 0..ids.len() {
+            self.typed_member_row(ui, ids, index);
+        }
+    }
+
+    /// Nom et type sur une ligne ; passage, description et commentaire dépliés.
+    fn typed_member_row(&mut self, ui: &mut Ui, ids: &[EntityId], index: usize) {
         let target = ids[index];
-        let (name, description, spec) = match self.project.get(target) {
-            Some(Entity::Attribute(a)) => (a.name, a.description, a.spec),
-            Some(Entity::Parameter(p)) => (p.name, p.description, p.spec),
+        let (name, description, comment, spec) = match self.project.entity(target) {
+            Some(Entity::Attribute(a)) => (a.name, a.description, a.comment, a.spec),
+            Some(Entity::Parameter(p)) => (p.name, p.description, p.comment, p.spec),
+            Some(Entity::IoValue(v)) => (v.name, v.description, v.comment, v.spec),
             _ => return,
         };
+        // La donnée associée d'une variante est facultative : le champ le dit.
+        let is_variant = matches!(target, EntityId::Attribute(a)
+            if self.project.attribute(a).and_then(|a| self.project.class(a.class))
+                .is_some_and(|c| c.kind == ClassKind::Enumeration));
+        let (type_name, type_hint) = if is_variant {
+            ("inspecting.data_of", "inspecting.associated_data")
+        } else {
+            ("inspector.type_of", "common.type")
+        };
         ui.push_id(target, |ui| {
-            let shown = self.name(&name);
-            let more = self
-                .lang
-                .tr_with("inspector.more_about", &[("name", &shown)]);
-            let open = widgets::row(
-                ui,
-                self,
-                CONTROL,
-                |view, ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let open = view.disclosure(ui, target, &shown);
-                    let name_width = (ui.available_width() - 4.0) * 0.46;
-                    sized(ui, name_width, |ui| {
-                        let label = view.lang.tr_with("inspector.name_of", &[("name", &shown)]);
-                        Field::new(
-                            FieldKey::new(target, Slot::Name),
-                            &name,
-                            Label::Named(&label),
-                        )
-                        .hint(view.tr("common.name"))
-                        .show(ui, &mut view.fields);
-                    });
-                    let label = view.lang.tr_with("inspector.type_of", &[("name", &shown)]);
-                    view.type_field(ui, target, &spec, &label);
-                    open
-                },
-                |view, ui| {
-                    widgets::more_menu(ui, &more, |ui| view.list_menu(ui, ids, index));
-                },
-            );
-            self.unfold(ui, target, open, |view, ui| {
-                view.spec_details(ui, target, &spec, &description, &shown);
+            let shown = self.shown_name(&name);
+            let open = self.unfoldable_row(ui, (ids, index), &shown, |view, ui| {
+                let name_width = (ui.available_width() - 4.0) * 0.46;
+                fixed_width(ui, name_width, |ui| {
+                    view.member_name_field(ui, target, &name, &shown);
+                });
+                let label = view.tr_about(type_name, &shown);
+                view.type_field(ui, target, &spec, &label, view.tr(type_hint));
+            });
+            self.unfolding_content(ui, target, open, |view, ui| {
+                view.passing_field(ui, target, spec.passing, &shown);
+                view.member_texts(ui, target, (&description, &comment), &shown);
             });
         });
     }
 
-    fn type_field(&mut self, ui: &mut Ui, target: EntityId, spec: &TypeSpec, name: &str) {
-        let Some(from) = system_of(self.project, target) else {
-            return;
-        };
-        TypeField {
-            key: FieldKey::new(target, Slot::Type),
-            value: &spec.ty,
-            from,
+    fn member_name_field(&mut self, ui: &mut Ui, target: EntityId, name: &str, shown: &str) {
+        let label = self.tr_about("inspector.name_of", shown);
+        self.line_field(
+            ui,
+            target,
+            EditedProperty::Name,
             name,
-            hint: self.tr("common.type"),
-        }
-        .show(ui, self.project, self.labels, &mut self.fields);
+            (&label, "common.name"),
+        );
     }
 
-    /// `owner` : nom de l'élément, pour distinguer au lecteur d'écran les lignes dépliées ensemble.
-    fn spec_details(
+    fn type_field(
         &mut self,
         ui: &mut Ui,
         target: EntityId,
         spec: &TypeSpec,
-        description: &str,
-        owner: &str,
+        name: &str,
+        hint: &str,
     ) {
-        let width = ui.available_width();
-        widgets::field_label(ui, self.tr("inspector.passing"));
-        let name = self
-            .lang
-            .tr_with("inspector.passing_of", &[("name", owner)]);
-        if let Some(passing) = self.passing_choice(ui, target, spec.passing, &name, width) {
-            let command = with_type_spec(self.project, target, |spec| spec.passing = passing);
-            if let Some(command) = command {
-                self.execute(command);
-            }
+        let Some(from) = system_of(self.project, target) else {
+            return;
+        };
+        TypeField {
+            key: FieldKey::new(target, EditedProperty::Type),
+            value: &spec.ty,
+            from,
+            name,
+            hint,
         }
-        self.member_description(ui, target, description, owner);
+        .show(ui, self.project, self.labels, &mut self.fields);
     }
 
-    pub(super) fn method(&mut self, ui: &mut Ui, method: &Method, ids: &[EntityId], index: usize) {
+    /// Par copie ou par référence. `owner` : nom de l'élément, pour distinguer au lecteur d'écran
+    /// les lignes dépliées ensemble.
+    fn passing_field(&mut self, ui: &mut Ui, target: EntityId, passing: Passing, owner: &str) {
+        widgets::field_label(ui, self.tr("inspector.passing"));
+        let options = [
+            (Passing::Unspecified, self.tr("inspector.passing_none")),
+            (Passing::Copy, self.tr("common.copy")),
+            (Passing::Reference, self.tr("common.reference")),
+        ];
+        let shown = options.iter().find(|(value, _)| *value == passing);
+        let combo = widgets::combo(("passing", target))
+            .selected_text(shown.map_or("", |(_, text)| text))
+            .width(ui.available_width())
+            .truncate();
+        let (response, changed) = widgets::combo_choice(ui, combo, passing, &options);
+        response.accessible_name(self.tr_about("inspector.passing_of", owner));
+        if let Some(passing) = changed {
+            self.execute(with_type_spec(self.project, target, |spec| {
+                spec.passing = passing;
+            }));
+        }
+    }
+
+    pub(super) fn method_row(
+        &mut self,
+        ui: &mut Ui,
+        method: &Method,
+        ids: &[EntityId],
+        index: usize,
+    ) {
         let target = ids[index];
         ui.push_id(target, |ui| {
-            let shown = self.name(&method.name);
-            let more = self
-                .lang
-                .tr_with("inspector.more_about", &[("name", &shown)]);
-            let open = widgets::row(
-                ui,
-                self,
-                CONTROL,
-                |view, ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let open = view.disclosure(ui, target, &shown);
-                    let label = view.lang.tr_with("inspector.name_of", &[("name", &shown)]);
-                    Field::new(
-                        FieldKey::new(target, Slot::Name),
-                        &method.name,
-                        Label::Named(&label),
-                    )
-                    .hint(view.tr("common.name"))
-                    .show(ui, &mut view.fields);
-                    open
-                },
-                |view, ui| {
-                    widgets::more_menu(ui, &more, |ui| view.list_menu(ui, ids, index));
-                },
-            );
+            let shown = self.shown_name(&method.name);
+            let open = self.unfoldable_row(ui, (ids, index), &shown, |view, ui| {
+                view.member_name_field(ui, target, &method.name, &shown);
+            });
             if !open {
                 widgets::small_row(ui, |ui| {
                     ui.add_space(34.0);
-                    let text = widgets::small(ui, self.signature(method));
+                    let text = widgets::small_text(ui, self.signature(method));
                     let text = text.text_style(TextStyle::Monospace).size(12.0);
                     ui.add(egui::Label::new(text).truncate());
                 });
                 ui.add_space(6.0);
             }
-            self.unfold(ui, target, open, |view, ui| view.method_details(ui, method));
+            self.unfolding_content(ui, target, open, |view, ui| view.method_details(ui, method));
         });
     }
 
@@ -143,6 +142,8 @@ impl View<'_> {
             "common.description",
             "inspector.method_hint",
         );
+        let shown = self.shown_name(&method.name);
+        self.member_comment(ui, target, &method.comment, &shown);
         ui.add_space(8.0);
         widgets::field_label(ui, self.tr("inspector.parameters"));
         let parameters = self.project.parameters_of(method.id);
@@ -150,39 +151,39 @@ impl View<'_> {
             .iter()
             .map(|p| EntityId::Parameter(p.id))
             .collect();
-        for index in 0..ids.len() {
-            self.typed_member(ui, &ids, index);
-        }
-        self.quick_add(ui, target, Slot::NewParameter, "inspector.add_parameter");
+        self.typed_member_list(ui, &ids);
+        let add = "inspector.add_parameter";
+        self.quick_add(ui, target, EditedProperty::NewParameter, add, add);
 
         ui.add_space(8.0);
-        let result = EntityId::ReturnValue(method.id);
         let label = self.tr("common.return_value");
         widgets::field_label(ui, label);
-        let value = self.project.return_value(method.id).cloned();
-        let (spec, description) = value.map_or_else(Default::default, |v| (v.spec, v.description));
-        ui.push_id("return", |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.add_space(CONTROL - 2.0);
-                self.type_field(ui, result, &spec, label);
-            });
-            // Passage et description n'ont de sens qu'une fois un retour décrit.
-            if self.project.return_value(method.id).is_some() {
-                let owner = self
-                    .lang
-                    .tr_with("inspector.return_of", &[("name", &self.name(&method.name))]);
-                self.indented(ui, |view, ui| {
-                    view.spec_details(ui, result, &spec, &description, &owner);
-                });
-            }
+        ui.push_id("return", |ui| self.return_value(ui, method, label));
+    }
+
+    fn return_value(&mut self, ui: &mut Ui, method: &Method, label: &str) {
+        let target = EntityId::ReturnValue(method.id);
+        let value = self.project.return_value(method.id);
+        let spec = value.map(|v| v.spec.clone()).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(CONTROL_HEIGHT - 2.0);
+            self.type_field(ui, target, &spec, label, self.tr("common.type"));
         });
+        // Passage et description n'ont de sens qu'une fois un retour décrit.
+        if let Some(value) = value {
+            let owner = self.tr_about("inspector.return_of", &self.shown_name(&method.name));
+            self.indented(ui, |view, ui| {
+                view.passing_field(ui, target, value.spec.passing, &owner);
+                view.member_texts(ui, target, (&value.description, &value.comment), &owner);
+            });
+        }
     }
 }
 
-fn sized(ui: &mut Ui, width: f32, content: impl FnOnce(&mut Ui)) {
+fn fixed_width(ui: &mut Ui, width: f32, content: impl FnOnce(&mut Ui)) {
     let layout = Layout::left_to_right(Align::Center);
-    ui.allocate_ui_with_layout(vec2(width, CONTROL), layout, |ui| {
+    ui.allocate_ui_with_layout(vec2(width, CONTROL_HEIGHT), layout, |ui| {
         ui.set_width(width);
         content(ui);
     });

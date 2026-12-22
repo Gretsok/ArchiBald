@@ -3,11 +3,12 @@
 
 use crate::{
     draft::FieldKey,
-    settings::{Motion, ThemeChoice},
+    settings::{Effects, Motion, OutsideChangesDisplay, ReplaySpeed, ThemeChoice, WheelAction},
 };
-use archibald_canvas::Selection;
-use archibald_core::{Command, EntityId, NodeId, SystemId};
+use archibald_canvas::{NewNode, Selection};
+use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
 use archibald_i18n::Lang;
+use archibald_sound::Timbre;
 use archibald_store::{Location, LoggedCommit, TransactionId};
 use std::path::PathBuf;
 
@@ -32,7 +33,19 @@ pub enum Action {
     Redo,
     NewSystem,
     NewClass,
+    /// Crée dans le graphe ouvert un nœud de ce genre ; un renvoi fait d'abord choisir sa cible.
+    NewNode(NewNode),
+    /// Fait choisir la cible d'un renvoi à créer dans le graphe ouvert, à cet endroit.
+    NewReference(Position),
     OpenGraph(SystemId),
+    /// Va à la cible de ce renvoi : son graphe, elle sélectionnée et cadrée.
+    GoToTarget(SystemId),
+    /// Montre les renvois qui visent ce système.
+    ShowReferences(SystemId),
+    /// La fenêtre « Entrées et sorties ».
+    ShowBoundary,
+    /// Relit tout de suite le projet depuis la base.
+    Refresh,
     /// Montre l'élément dans son graphe et le sélectionne.
     Reveal(EntityId),
     /// Ouvre ce graphe avec cette sélection.
@@ -43,7 +56,7 @@ pub enum Action {
     Focus(FieldKey),
     Pick(PickerPurpose),
     Zoom(f32),
-    Fit,
+    FitGraph,
     ToggleInspector,
     ShowExport,
     ShowAiLink,
@@ -60,7 +73,7 @@ pub enum Action {
     AskNewTransaction,
     BeginTransaction(String),
     /// Travaille dans cette transaction, ou dans la version principale.
-    GoTo(Option<TransactionId>),
+    SwitchVersion(Option<TransactionId>),
     Review(TransactionId),
     ApplyReview,
     DiscardTransaction(TransactionId),
@@ -71,12 +84,38 @@ pub enum Action {
     /// Montre un élément là où il existe : dans cette transaction ou dans la version principale.
     RevealIn(Option<TransactionId>, EntityId),
 
+    // --- Changements en direct ---
+    /// Entre dans cette transaction et rejoue ce qui s'y est fait depuis son départ.
+    EnterAiTransaction(TransactionId),
+    /// Met la lecture en pause, ou la reprend.
+    ToggleReplayPause,
+    /// Va tout de suite au résultat.
+    SkipReplay,
+    /// La vue suit à nouveau ce qui arrive.
+    FollowReplay,
+    /// Montre ou cache la liste des changements.
+    ToggleChangeList,
+    SetOutsideChangesDisplay(OutsideChangesDisplay),
+    SetFollowAi(bool),
+    SetReplaySpeed(ReplaySpeed),
+
     // --- Application ---
     ShowShortcuts,
     SetTheme(ThemeChoice),
     SetLang(Option<Lang>),
     SetUiScale(u16),
     SetMotion(Motion),
+    SetWheel(WheelAction),
+    SetEffects(Effects),
+    /// Volume des sons, en pour cent ; `None` les coupe.
+    SetVolume(Option<u8>),
+    /// Réponse à la question du premier projet ouvert.
+    AnswerSoundQuestion {
+        keep: bool,
+    },
+    SetTimbre(Timbre),
+    /// Coupe le son, ou le remet comme il était.
+    ToggleSound,
     CloseProject,
     AskNewProject,
     AskOpenProject,
@@ -86,7 +125,7 @@ pub enum Action {
     ForgetRecent(usize),
     ChooseNewProjectPath(PathBuf),
     LeaveAnyway,
-    Stay,
+    CancelLeaving,
 
     // --- Versions de l'application ---
     /// Quitte le projet ouvert en lecture seule pour proposer de le mettre à jour.
@@ -100,7 +139,7 @@ pub enum Action {
     /// Rouvre le projet par le lanceur, qui choisira une version capable de l'ouvrir.
     ReopenWithLauncher,
     /// Réponse à la proposition de figer le projet : sur cette version, ou pas du tout.
-    AnswerPin(Option<archibald_store::Pin>),
+    AnswerPin(Option<archibald_store::PinnedVersion>),
     /// La fenêtre des versions installées et publiées.
     ShowVersions,
     FetchVersions,

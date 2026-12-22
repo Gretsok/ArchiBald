@@ -6,6 +6,77 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+### Added
+
+- **New kinds of nodes, easy to tell apart at a glance.** Besides systems, you can now add an
+  **application** (a whole that runs as a single executable), an **external system** (a service
+  outside the project), an **action** (something a system can do), a **task** (scheduled,
+  repeating) and an **HTTP endpoint**. Create them from the graph's menu, the N key or the top
+  bar; the inspector changes the kind of an existing node.
+- **Actions inside systems.** An action has an input and an output, as typed values, free text or
+  both, and can have its own dependencies. A system's card lists its first actions.
+- **Say what leaves the program.** Four exit points are available: the **HTTP call** (method,
+  address, what is sent, the response), the **file** written, the **message** published for another
+  program (queue, event, webhook) and the **notification** sent to someone (email, SMS, push). The
+  notch in their left edge sets them apart from entry points, which point to the right.
+- **A plan that feels good to handle.** A block pops in when you create it, lifts when you grab it
+  and lands with a short tap: a small bounce, a ripple, a glowing grid, neighbours that quiver.
+  Arrows draw themselves and deleted blocks shrink away. "Graph effects" in the menu offers none,
+  light or generous; reduced animations turn them all off.
+- **Quiet sounds for each gesture**: creating, moving, linking, deleting, undoing, applying a
+  transaction, and small clicks for the buttons, checkboxes and fields. They match the kind of block
+  and vary when you repeat an action. ArchiBald asks whether to keep them when you open your first
+  project. "Sounds" in the menu sets the volume and the tone (soft, wood, bubble or glass), and
+  Ctrl+Shift+M turns the sound off or back on. Typing stays silent.
+- **Watch the AI build the project live.** As soon as an AI starts writing, ArchiBald follows it: the
+  graph builds up block by block before your eyes, and the view moves from system to system with it.
+  A bar shows what is arriving and how far along it is: pause (Ctrl+Shift+L), speed from ×½ to ×4,
+  the list of changes, and "Skip" (Ctrl+Shift+R) to go straight to the result. A colleague's changes
+  are replayed the same way. ArchiBald waits until you have finished your gesture or your typing, and
+  never takes you out of your own transaction. "Live changes" in the menu sets it all.
+- **Every entry and exit in one place.** Ctrl+Shift+E shows the project's tasks, HTTP endpoints and
+  exit points, sorted by application and system. Filter by direction, name, address or file, then
+  press Enter to go to the node.
+- **Refer to a system from another graph.** "New reference…" adds a node that points to a system
+  described elsewhere, without copying it. Double-click to go there; "Show references", in the
+  target's menu, lists every reference to it.
+- **Structures and enumerations**, alongside classes. Like a class, they can be marked exhaustive
+  or left for the AI to complete.
+- **Arrays and dictionaries.** A type can be written `List<Order>` or `Map<String, Price>`, nested
+  if needed. The dependency on the class's system is still added for you.
+- **Comments everywhere.** Every node, attribute, method, parameter, return value, input and output
+  takes free-form notes, passed on to the AI with the specs.
+- **Context links on every node**: web pages and, for a project saved in a file, file paths
+  relative to its folder.
+- **Refresh on demand.** The "Refresh" button or F5 reloads the project right away when you know a
+  colleague has just changed it.
+- **AIs know about all this.** Through the MCP server they read and create all these nodes, and are
+  told to always pick the most specific one and to write precise, easy-to-read text. They list every
+  entry and exit point the work needs, even those you didn't mention, and tell you what they assumed.
+- **Choose what the mouse wheel does.** On a Mac, a mouse with smooth scrolling (Magic Mouse,
+  Logitech mice) looks like a trackpad, so its wheel panned the graph instead of zooming.
+  "Settings > Mouse wheel" sets it to "Zooms", "Pans the graph" or "Automatic", as before. Shift
+  still pans and pinching still zooms.
+
+### Changed
+
+- **The project format changes.** Opening a project from an earlier version offers to update it,
+  keeping a copy if you like. On PostgreSQL, the maintainer must then grant members their rights
+  again with `archibald-cli grants <role>`.
+- **Exports describe all the new nodes**, with "Entry points" and "Exit points" sections. JSON
+  moves to version 2: version 1 fields keep their names and meaning.
+
+### Security
+
+- **Context links no longer open just anything.** Only web pages, email addresses and files open;
+  an address that could start a program is refused, and the inspector says why. A link to a file on
+  your computer or outside the project folder still opens, but shows a warning with its real target.
+- **Versions are now signed.** "ArchiBald versions" checks that a version really comes from the
+  project before installing it. Files of versions already published can no
+  longer be swapped unnoticed.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
@@ -85,6 +156,7 @@ First public version.
 - **Keyboard and screen readers.** Everything works from the keyboard (F1 lists the shortcuts) and
   every control has an accessible name.
 
-[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0

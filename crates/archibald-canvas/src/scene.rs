@@ -3,18 +3,20 @@
 
 use crate::{
     ChangeMark,
-    content::{Body, Content, EdgeKind, flat},
-    geometry::{Cells, RectIndex, distance_to_polyline, segment_hits, tame},
-    layout::{CLASS_AIM, Face, Measure, NodeLayout, elide, layout_node},
+    content::{Content, EdgeKind, NodeBody, single_line},
+    geometry::{
+        Cells, RectIndex, Side, clamp_position, distance_to_polyline, notch_depth, segment_hits,
+    },
+    layout::{CLASS_NAME_MIDDLE, Face, Measure, NOTCH_DEPTH, NodeLayout, elide, layout_node},
     marks::Marks,
-    paint::longest_middle,
+    paint::middle_of_longest_segment,
     routing::{Link, Route, Router},
     text::NodeText,
 };
 use archibald_core::{DependencyId, EntityId, NodeId, Position, Project, SystemId};
 use archibald_i18n::Lang;
 use egui::emath::{Pos2, Rect, Vec2, pos2, vec2};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const LABEL_SIZE: f32 = 12.0;
 /// Hauteur réservée à une ligne de texte sur une flèche.
@@ -54,21 +56,31 @@ pub struct Scene {
     links: Vec<Link>,
     router: Router,
     ranks: HashMap<NodeId, usize>,
-    stale: bool,
+    is_stale: bool,
     /// Changements relus, ramenés aux éléments de la scène.
     pub marks: Marks,
     changes: HashMap<EntityId, ChangeMark>,
-    marks_stale: bool,
+    are_marks_stale: bool,
     /// Change à chaque reconstruction : la liste des nœuds a pu changer.
     pub generation: u64,
+    /// Change aussi à chaque aperçu : une carte a pu changer de place.
+    pub revision: u64,
+    /// Cartes que la dernière reconstruction a retirées de ce graphe, telles qu'elles étaient.
+    pub departed: Option<Box<Scene>>,
 }
 
 impl Scene {
     pub fn new(project: &Project, graph: SystemId, lang: Lang, m: &mut dyn Measure) -> Self {
-        let mut scene = Self {
+        let mut scene = Self::empty(project.clone(), graph, lang);
+        scene.rebuild(m, None);
+        scene
+    }
+
+    fn empty(project: Project, graph: SystemId, lang: Lang) -> Self {
+        Self {
             graph,
             lang,
-            project: project.clone(),
+            project,
             content: Content::default(),
             layouts: Vec::new(),
             rects: Vec::new(),
@@ -80,14 +92,14 @@ impl Scene {
             links: Vec::new(),
             router: Router::default(),
             ranks: HashMap::new(),
-            stale: false,
+            is_stale: false,
             marks: Marks::default(),
             changes: HashMap::new(),
-            marks_stale: true,
+            are_marks_stale: true,
             generation: 0,
-        };
-        scene.rebuild(m);
-        scene
+            revision: 0,
+            departed: None,
+        }
     }
 
     /// Reprend le projet s'il a changé. Vrai si la scène a été reconstruite.
@@ -99,37 +111,38 @@ impl Scene {
         m: &mut dyn Measure,
     ) -> bool {
         let same = self.graph == graph && self.lang == lang && self.project == *project;
-        if same && !self.stale {
+        if same && !self.is_stale {
             return false;
         }
-        if !same {
-            self.project.clone_from(project);
-        }
+        let old = (!same).then(|| std::mem::replace(&mut self.project, project.clone()));
+        let old = old.filter(|_| self.graph == graph);
         self.graph = graph;
         self.lang = lang;
-        self.stale = false;
-        self.rebuild(m);
+        self.is_stale = false;
+        self.rebuild(m, old);
         true
     }
 
     /// Force une relecture du projet à la prochaine image : l'aperçu local d'un déplacement
     /// s'efface alors devant la position réelle, acceptée ou non.
-    pub fn expire(&mut self) {
-        self.stale = true;
+    pub fn reload_next_frame(&mut self) {
+        self.is_stale = true;
     }
 
     pub fn set_marks(&mut self, changes: &HashMap<EntityId, ChangeMark>) {
-        if !self.marks_stale && self.changes == *changes {
+        if !self.are_marks_stale && self.changes == *changes {
             return;
         }
-        self.marks_stale = false;
+        self.are_marks_stale = false;
         self.changes.clone_from(changes);
         self.marks = Marks::new(&self.project, self.graph, &self.content, changes);
     }
 
-    fn rebuild(&mut self, m: &mut dyn Measure) {
-        self.marks_stale = true;
+    /// `old` : ce que montrait ce même graphe, si le projet vient de changer.
+    fn rebuild(&mut self, m: &mut dyn Measure, old: Option<Project>) {
+        self.are_marks_stale = true;
         self.generation += 1;
+        self.revision += 1;
         let unnamed = self.lang.tr("common.unnamed");
         let content = Content::new(&self.project, self.graph, unnamed);
         let layouts: Vec<NodeLayout> = content
@@ -143,14 +156,16 @@ impl Scene {
             let same = self.layouts[old] == *layout && self.content.nodes[old].name == node.name;
             same.then(|| std::mem::take(&mut self.texts[old]))
         });
-        self.texts = texts.map(Option::unwrap_or_default).collect();
+        let texts = texts.map(Option::unwrap_or_default).collect();
+        self.departed = old.and_then(|old| self.take_departed(old, &content));
+        self.texts = texts;
         let nodes = content.nodes.iter();
         self.ranks = nodes.enumerate().map(|(i, n)| (n.id, i)).collect();
         self.rects = content
             .nodes
             .iter()
             .zip(&layouts)
-            .map(|(n, l)| Rect::from_min_size(tame(n.position.x, n.position.y), l.size))
+            .map(|(n, l)| Rect::from_min_size(clamp_position(n.position.x, n.position.y), l.size))
             .collect();
 
         self.links = content
@@ -170,8 +185,8 @@ impl Scene {
                 to: ty.to,
                 row: layouts[ty.from].anchor(ty.member),
                 aim: Some(match content.nodes[ty.to].body {
-                    Body::Class(_) => CLASS_AIM,
-                    Body::System(_) => CLASS_AIM + 10.0,
+                    NodeBody::Class(_) => CLASS_NAME_MIDDLE,
+                    NodeBody::System(_) => CLASS_NAME_MIDDLE + 10.0,
                 }),
             };
             if !self.links[content.edges.len()..].contains(&link) {
@@ -189,15 +204,36 @@ impl Scene {
         self.place_labels(m);
     }
 
+    /// Détache les cartes absentes du nouveau contenu, dans une scène à elles : on peut encore les
+    /// peindre pendant qu'elles s'effacent.
+    fn take_departed(&mut self, old: Project, content: &Content) -> Option<Box<Self>> {
+        let stays: HashSet<NodeId> = content.nodes.iter().map(|n| n.id).collect();
+        let gone: Vec<usize> = (0..self.content.nodes.len())
+            .filter(|i| !stays.contains(&self.content.nodes[*i].id))
+            .collect();
+        if gone.is_empty() {
+            return None;
+        }
+        let mut scene = Self::empty(old, self.graph, self.lang);
+        for i in gone {
+            scene.content.nodes.push(self.content.nodes[i].clone());
+            scene.layouts.push(self.layouts[i].clone());
+            scene.rects.push(self.rects[i]);
+            scene.texts.push(std::mem::take(&mut self.texts[i]));
+        }
+        Some(Box::new(scene))
+    }
+
     /// Aperçu local : déplace des nœuds sans toucher au projet, et retrace les flèches.
     pub fn preview(
         &mut self,
         moves: impl IntoIterator<Item = (NodeId, Pos2)>,
         m: &mut dyn Measure,
     ) {
+        self.revision += 1;
         for (id, at) in moves {
             if let Some(i) = self.rank(id) {
-                let at = tame(at.x, at.y);
+                let at = clamp_position(at.x, at.y);
                 self.rects[i] = Rect::from_min_size(at, self.rects[i].size());
                 self.content.nodes[i].position = Position::new(at.x, at.y);
             }
@@ -221,7 +257,7 @@ impl Scene {
 
     /// Où regarder quand tout ne tient pas dans la vue : le nœud le plus proche de la médiane, donc
     /// là où sont la plupart des nœuds.
-    pub fn heart(&self) -> Option<Pos2> {
+    pub fn densest_center(&self) -> Option<Pos2> {
         let median = |axis: usize| {
             let mut all: Vec<f32> = self.rects.iter().map(|r| r.center()[axis]).collect();
             all.sort_by(f32::total_cmp);
@@ -241,6 +277,39 @@ impl Scene {
         &self.router.routes[self.content.edges.len() + arrow]
     }
 
+    /// De combien la carte `i` rentre sur son côté gauche à la hauteur `y` : l'encoche d'un point
+    /// de sortie, rien ailleurs.
+    fn notch_at(&self, i: usize, y: f32) -> f32 {
+        if self.content.nodes[i].kind().is_exit_point() {
+            notch_depth(self.rects[i], NOTCH_DEPTH, y)
+        } else {
+            0.0
+        }
+    }
+
+    /// De combien le départ et l'arrivée d'un tracé s'avancent dans une encoche pour toucher la
+    /// carte : le tracé, lui, s'arrête au rectangle du nœud.
+    fn end_notches(&self, from: usize, to: usize, route: &Route) -> (f32, f32) {
+        let end = |node, side, p: Option<&Pos2>| match (side, p) {
+            (Side::Left, Some(p)) => self.notch_at(node, p.y),
+            _ => 0.0,
+        };
+        (
+            end(from, route.from, route.points.first()),
+            end(to, route.to, route.points.last()),
+        )
+    }
+
+    pub fn edge_notches(&self, edge: usize) -> (f32, f32) {
+        let e = &self.content.edges[edge];
+        self.end_notches(e.from, e.to, self.edge_route(edge))
+    }
+
+    pub fn type_notches(&self, arrow: usize) -> (f32, f32) {
+        let a = self.types[arrow];
+        self.end_notches(a.from, a.to, self.type_route(arrow))
+    }
+
     pub fn direct_edge(&self, id: DependencyId) -> Option<usize> {
         let is = |kind: &EdgeKind| matches!(kind, EdgeKind::Direct { id: d, .. } if *d == id);
         self.content.edges.iter().position(|e| is(&e.kind))
@@ -248,7 +317,11 @@ impl Scene {
 
     /// Le nœud sous `p` ; parmi ceux qui se recouvrent, celui dessiné au-dessus.
     pub fn node_at(&self, p: Pos2, on_top: impl Fn(NodeId) -> bool) -> Option<usize> {
-        let under = |i: &usize| self.rects[*i].contains(p);
+        // L'encoche d'un point de sortie est du vide : on y vise la flèche qui s'y loge.
+        let under = |i: &usize| {
+            let rect = self.rects[*i];
+            rect.contains(p) && p.x - rect.left() >= self.notch_at(*i, p.y)
+        };
         let all = || (0..self.rects.len()).rev().filter(under);
         all()
             .find(|i| on_top(self.content.nodes[*i].id))
@@ -259,7 +332,16 @@ impl Scene {
         (0..self.content.edges.len())
             .map(|i| {
                 let on_label = self.labels[i].as_ref().is_some_and(|l| l.rect.contains(p));
-                let distance = distance_to_polyline(p, &self.edge_route(i).points);
+                let points = &self.edge_route(i).points;
+                let mut distance = distance_to_polyline(p, points);
+                // Le bout logé dans une encoche se vise aussi.
+                let (from, to) = self.edge_notches(i);
+                for (end, notch) in [(points.first(), from), (points.last(), to)] {
+                    if let (Some(end), true) = (end, notch > 0.0) {
+                        let inside = [*end, *end + vec2(notch, 0.0)];
+                        distance = distance.min(distance_to_polyline(p, &inside));
+                    }
+                }
                 (i, if on_label { 0.0 } else { distance })
             })
             .filter(|(_, d)| *d <= tolerance)
@@ -268,9 +350,9 @@ impl Scene {
     }
 
     /// Où poser le signe (changement, signalement) d'une dépendance sans texte.
-    pub fn sign_place(&self, edge: usize) -> Pos2 {
+    pub fn sign_position(&self, edge: usize) -> Pos2 {
         let found = self.signs.get(edge).copied().flatten();
-        found.unwrap_or_else(|| longest_middle(&self.edge_route(edge).points))
+        found.unwrap_or_else(|| middle_of_longest_segment(&self.edge_route(edge).points))
     }
 
     /// Donne à chaque signe un endroit où il ne cache ni un nœud, ni une autre flèche, ni un autre
@@ -285,8 +367,8 @@ impl Scene {
         if signed == self.signed && self.signs.len() == signed.len() {
             return;
         }
-        let around = Around::new(&self.router.routes, &self.rects);
-        let mut placed = Placed::default();
+        let obstacles = Obstacles::new(&self.router.routes, &self.rects);
+        let mut placed = PlacedLabels::default();
         for label in self.labels.iter().flatten() {
             // Le texte porte ses propres signes sur sa gauche.
             let mut rect = label.rect;
@@ -306,7 +388,7 @@ impl Scene {
             };
             let sheet = |p: Pos2| Rect::from_center_size(p, vec2(34.0, 20.0));
             let apart = |p: &Pos2| !placed.touches(sheet(*p));
-            let clear = spots().find(|p| apart(p) && around.is_free(sheet(*p), i));
+            let clear = spots().find(|p| apart(p) && obstacles.is_free(sheet(*p), i));
             let found = clear.or_else(|| spots().find(apart));
             if let Some(p) = found {
                 placed.add(sheet(p));
@@ -323,13 +405,13 @@ impl Scene {
     fn place_labels(&mut self, m: &mut dyn Measure) {
         self.signs.clear();
         let routes = &self.router.routes;
-        let around = Around::new(routes, &self.rects);
-        let mut placed = Placed::default();
+        let obstacles = Obstacles::new(routes, &self.rects);
+        let mut placed = PlacedLabels::default();
         let old = std::mem::take(&mut self.labels);
         let mut labels = Vec::with_capacity(self.content.edges.len());
         for (i, edge) in self.content.edges.iter().enumerate() {
             let text = match &edge.kind {
-                EdgeKind::Direct { description, .. } => flat(description),
+                EdgeKind::Direct { description, .. } => single_line(description),
                 EdgeKind::Grouped(list) if list.len() > 1 => format!("×{}", list.len()),
                 EdgeKind::Grouped(_) => String::new(),
             };
@@ -337,7 +419,8 @@ impl Scene {
                 labels.push(None);
                 continue;
             }
-            let is_free = |rect: Rect| !placed.touches(rect.expand(2.0)) && around.is_free(rect, i);
+            let is_free =
+                |rect: Rect| !placed.touches(rect.expand(2.0)) && obstacles.is_free(rect, i);
             let kept = old.get(i).filter(|_| !self.router.changed[i]);
             let label = match kept {
                 Some(None) => None,
@@ -354,7 +437,7 @@ impl Scene {
 }
 
 /// Nœuds et flèches, pour savoir si un texte ou un signe les couvrirait.
-struct Around<'a> {
+struct Obstacles<'a> {
     rects: &'a [Rect],
     nodes: RectIndex,
     /// Flèche et emprise de chaque segment.
@@ -362,7 +445,7 @@ struct Around<'a> {
     lines: RectIndex,
 }
 
-impl<'a> Around<'a> {
+impl<'a> Obstacles<'a> {
     fn new(routes: &[Route], rects: &'a [Rect]) -> Self {
         let segments: Vec<(usize, Rect)> = routes
             .iter()
@@ -395,9 +478,9 @@ impl<'a> Around<'a> {
 
 /// Textes déjà posés, rangés par case pour ne comparer que les voisins.
 #[derive(Default)]
-struct Placed(Cells<Vec<Rect>>);
+struct PlacedLabels(Cells<Vec<Rect>>);
 
-impl Placed {
+impl PlacedLabels {
     fn cells(rect: Rect) -> impl Iterator<Item = (i32, i32)> {
         const CELL: f32 = 256.0;
         let at = |v: f32| (v / CELL).floor() as i32;
@@ -535,7 +618,7 @@ mod tests {
         let root = project.root();
         assert!(!scene.refresh(&project, root, Lang::Fr, &mut Fixed));
         assert!(scene.refresh(&project, root, Lang::En, &mut Fixed));
-        scene.expire();
+        scene.reload_next_frame();
         assert!(scene.refresh(&project, root, Lang::En, &mut Fixed));
     }
 
@@ -546,7 +629,7 @@ mod tests {
         let before = scene.edge_route(0).clone();
         scene.preview([(NodeId::System(a), pos2(0.0, 320.0))], &mut Fixed);
         assert_ne!(*scene.edge_route(0), before);
-        scene.expire();
+        scene.reload_next_frame();
         scene.refresh(&project, project.root(), Lang::Fr, &mut Fixed);
         assert_eq!(*scene.edge_route(0), before);
     }
@@ -619,6 +702,41 @@ mod tests {
             for b in &rects[i + 1..] {
                 assert!(!a.intersects(*b), "{a:?} {b:?}");
             }
+        }
+    }
+
+    #[test]
+    fn an_arrow_reaches_the_bottom_of_the_notch_and_is_found_there() {
+        let root = System::new(None, "P", Position::default());
+        let a = System::new(Some(root.id), "A", Position::default());
+        let mut file = System::new(Some(root.id), "Facturer", Position::new(500.0, 0.0));
+        file.kind = archibald_core::SystemKind::File;
+        let dependency = Dependency {
+            id: DependencyId::new(),
+            from: a.id,
+            to: file.id,
+            description: String::new(),
+        };
+        let (target, id) = (NodeId::System(file.id), dependency.id);
+        let entities = [root.into(), a.into(), file.into(), dependency.into()];
+        let project = Project::from_entities(entities).expect("one root");
+        let scene = scene(&project);
+        let rect = scene.rect_of(target).expect("le fichier");
+        let (from, to) = scene.edge_notches(0);
+        let end = *scene.edge_route(0).points.last().expect("une arrivée");
+        assert_eq!((from, end.x), (0.0, rect.left()));
+        assert!(to > NOTCH_DEPTH * 0.5 && to <= NOTCH_DEPTH, "{to}");
+        // Dans l'encoche : la flèche, pas la carte.
+        let inside = end + vec2(to / 2.0, 0.0);
+        assert_eq!(scene.node_at(inside, |_| false), None);
+        assert_eq!(scene.edge_at(inside, 1.0), scene.direct_edge(id));
+        // Au-delà, et près des coins : la carte.
+        for p in [
+            end + vec2(NOTCH_DEPTH + 1.0, 0.0),
+            rect.left_top() + vec2(3.0, 2.0),
+            rect.left_bottom() + vec2(3.0, -2.0),
+        ] {
+            assert_eq!(scene.node_at(p, |_| false), scene.rank(target), "{p:?}");
         }
     }
 

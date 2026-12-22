@@ -6,6 +6,81 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+## [0.3.0] - 2026-12-22
+
+### Ajouts
+
+- **De nouveaux genres de nœuds, reconnaissables au premier coup d'œil.** En plus des systèmes :
+  l'**application** (un tout qui tourne en un seul exécutable), le **système externe** (un service
+  hors du projet), l'**action** (ce qu'un système sait faire), la **tâche** (prévue, répétée) et
+  l'**endpoint HTTP**. Ils se créent depuis le menu du graphe, la touche N ou la barre du haut ;
+  l'inspecteur change le genre d'un nœud existant.
+- **Des actions dans les systèmes.** Une action a son entrée et sa sortie, en valeurs typées, en
+  texte libre ou les deux, et peut avoir ses dépendances. La carte d'un système liste ses premières
+  actions.
+- **Dire ce qui sort du programme.** Quatre points de sortie s'ajoutent : l'**appel HTTP** (méthode,
+  adresse, ce qui est envoyé, la réponse), le **fichier** écrit, le **message** publié pour un autre
+  programme (file, événement, webhook) et la **notification** à quelqu'un (e-mail, SMS, push). Leur
+  bord gauche en encoche les distingue des points d'entrée, qui pointent vers la droite.
+- **Un plan qui répond sous la main.** Un bloc jaillit quand on le crée, se soulève quand on
+  l'attrape et se pose avec un « toc » : petit rebond, onde, trame qui s'éclaire, voisins qui
+  frémissent. Les flèches se tracent, les blocs supprimés se rétractent. Le menu
+  « Effets du graphe » propose aucun, légers ou généreux ; les animations réduites les coupent tous.
+- **Des sons discrets pour chaque geste** : créer, déplacer, relier, supprimer, annuler, appliquer
+  une transaction, et de petits clics pour les boutons, les cases et les champs. Ils changent selon
+  le genre de bloc et varient quand vous répétez une action. ArchiBald demande s'il faut les garder à
+  l'ouverture de votre premier projet. Le menu « Sons » règle le volume et le timbre (doux, bois,
+  bulle ou verre), et Ctrl+Maj+M coupe ou remet le son. Taper du texte reste silencieux.
+- **Voir l'IA composer le projet en direct.** Dès qu'une IA se met à écrire, ArchiBald la suit : le
+  graphe se construit bloc par bloc sous vos yeux, et la vue passe d'un système à l'autre avec elle.
+  Une barre montre ce qui arrive et où l'on en est : pause (Ctrl+Maj+L), vitesse de ×½ à ×4, liste
+  des changements, et « Passer » (Ctrl+Maj+R) pour aller droit au résultat. Les changements d'un
+  collègue se rejouent de la même façon. ArchiBald attend que vous ayez fini votre geste ou votre
+  saisie, et ne vous sort jamais de votre propre transaction. Tout se règle dans le menu
+  « Changements en direct ».
+- **Toutes les entrées et les sorties au même endroit.** Ctrl+Maj+E montre les tâches, les endpoints
+  HTTP et les points de sortie du projet, rangés par application et par système. Filtrez par sens,
+  par nom, par adresse ou par fichier, puis Entrée vous mène au nœud.
+- **Renvoyer à un système d'un autre graphe.** « Nouveau renvoi… » pose un nœud qui désigne un
+  système décrit ailleurs, sans le recopier. Un double-clic y mène ; « Voir les références », dans
+  le menu du système visé, liste tous ses renvois.
+- **Structures et énumérations**, à côté des classes. Comme une classe, elles peuvent être
+  marquées exhaustives ou laissées à compléter par l'IA.
+- **Tableaux et dictionnaires.** Un type peut s'écrire `List<Commande>` ou `Map<String, Prix>`,
+  imbriqué au besoin. La dépendance vers le système de la classe s'ajoute aussi toute seule.
+- **Des commentaires partout.** Chaque nœud, attribut, méthode, paramètre, retour, entrée et sortie
+  accepte des notes libres, transmises à l'IA avec les specs.
+- **Des liens de contexte sur chaque nœud** : pages web et, pour un projet enregistré dans un
+  fichier, chemins de fichiers relatifs à son dossier.
+- **Rafraîchir à la demande.** Le bouton « Rafraîchir » ou F5 relit tout de suite le projet quand
+  vous savez qu'un collègue vient de le modifier.
+- **Les IA connaissent ces nouveautés.** Par le serveur MCP, elles lisent et créent tous ces nœuds,
+  avec la consigne de choisir toujours le plus précis et d'écrire des textes exacts et faciles à
+  lire. Elles recensent toutes les entrées et les sorties nécessaires, même celles que vous n'avez
+  pas citées, et vous disent ce qu'elles ont supposé.
+- **Choisir ce que fait la molette de la souris.** Sur Mac, une souris à défilement fluide (Magic
+  Mouse, souris Logitech) passe pour un pavé tactile : sa molette déplaçait le graphe au lieu de
+  zoomer. « Réglages > Molette de la souris » la règle sur « Zoome », « Déplace le graphe » ou
+  « Automatique », comme avant. Maj déplace toujours, pincer zoome toujours.
+
+### Changements
+
+- **Le format des projets change.** Ouvrir un projet d'une version précédente propose de le mettre
+  à jour, en gardant une copie si vous voulez. Sur PostgreSQL, le responsable doit ensuite redonner
+  leurs droits aux membres avec `archibald-cli grants <rôle>`.
+- **Les exports décrivent tous les nouveaux nœuds**, avec les sections « Points d'entrée » et
+  « Points de sortie ». Le JSON passe en version 2 : les champs de la version 1 gardent leur nom et leur sens.
+
+### Sécurité
+
+- **Les liens de contexte n'ouvrent plus n'importe quoi.** Seuls s'ouvrent les pages web, les
+  adresses de courriel et les fichiers ; une adresse qui pourrait lancer un programme est refusée,
+  et l'inspecteur dit pourquoi. Un lien vers un fichier de votre machine ou hors du dossier du
+  projet s'ouvre toujours, mais avec un avertissement qui montre sa vraie cible.
+- **Les versions sont désormais signées.** « Versions d'ArchiBald » contrôle qu'une version vient
+  bien du projet avant de l'installer. Les fichiers des versions déjà
+  publiées ne peuvent plus être remplacés sans que cela se voie.
+
 ## [0.2.0] - 2026-12-19
 
 ### Ajouts
@@ -93,6 +168,7 @@ Première version publique.
 - **Clavier et lecteurs d'écran.** Tout se fait au clavier (F1 liste les raccourcis) et chaque
   commande a un nom accessible.
 
-[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...HEAD
+[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0

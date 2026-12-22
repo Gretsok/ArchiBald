@@ -7,7 +7,7 @@ type Object = Map<String, Value>;
 
 /// Retire ce qui n'apprend rien à l'IA. Le serveur, lui, vérifie toujours tout et répond par des
 /// erreurs plus claires que celles d'un schéma.
-pub fn light(schema: Arc<Object>) -> Object {
+pub fn lightened(schema: Arc<Object>) -> Object {
     let mut schema = Arc::unwrap_or_clone(schema);
     let closed = schema.remove("additionalProperties");
     lighten(&mut schema);
@@ -29,7 +29,7 @@ fn lighten(schema: &mut Object) {
         // Les retours à la ligne sont ceux du code source.
         *text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     }
-    let required: Vec<_> = list(schema, "required")
+    let required: Vec<_> = array_items(schema, "required")
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
     // Dans ces deux-là, les clés sont des noms choisis, pas des mots du schéma.
@@ -40,7 +40,7 @@ fn lighten(schema: &mut Object) {
         for (name, value) in named {
             if let Value::Object(inner) = value {
                 if group == "properties" && !required.contains(name) {
-                    forget_null(inner);
+                    remove_null_alternative(inner);
                 }
                 lighten(inner);
             }
@@ -60,7 +60,7 @@ fn lighten(schema: &mut Object) {
     }
 }
 
-fn list<'a>(schema: &'a Object, key: &str) -> impl Iterator<Item = &'a Value> {
+fn array_items<'a>(schema: &'a Object, key: &str) -> impl Iterator<Item = &'a Value> {
     schema
         .get(key)
         .and_then(Value::as_array)
@@ -69,14 +69,14 @@ fn list<'a>(schema: &'a Object, key: &str) -> impl Iterator<Item = &'a Value> {
 }
 
 /// Un champ facultatif s'omet : annoncer qu'il accepte aussi `null` n'apporte rien.
-fn forget_null(schema: &mut Object) {
+fn remove_null_alternative(schema: &mut Object) {
     if let [Value::String(kind), Value::String(null)] =
-        &list(schema, "type").cloned().collect::<Vec<_>>()[..]
+        &array_items(schema, "type").cloned().collect::<Vec<_>>()[..]
         && null == "null"
     {
         schema.insert("type".into(), kind.as_str().into());
     }
-    let choices: Vec<_> = list(schema, "anyOf").cloned().collect();
+    let choices: Vec<_> = array_items(schema, "anyOf").cloned().collect();
     if let [Value::Object(only), Value::Object(null)] = &choices[..]
         && null.get("type").is_some_and(|t| t == "null")
     {
@@ -116,6 +116,6 @@ mod tests {
             },
             "$defs": {"M": {"oneOf": [{"const": "x"}]}}
         });
-        assert_eq!(Value::Object(light(Arc::new(heavy))), expected);
+        assert_eq!(Value::Object(lightened(Arc::new(heavy))), expected);
     }
 }

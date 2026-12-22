@@ -26,6 +26,26 @@ pub enum Icon {
     Sync,
     Folder,
     Database,
+    /// Genres de nœuds (maquette « Catalogue des genres ») : fenêtre d'une application.
+    Application,
+    /// Nuage d'un système externe.
+    External,
+    /// « Exécuter » : une action.
+    Action,
+    /// Horloge d'une tâche.
+    Task,
+    /// « Entrer » : un endpoint HTTP.
+    Endpoint,
+    /// « Sortir » : un appel HTTP, le pendant de l'endpoint.
+    HttpCall,
+    /// Feuille au coin plié : un fichier écrit.
+    File,
+    /// Enveloppe : un message publié.
+    Message,
+    /// Cloche : quelqu'un est prévenu.
+    Notification,
+    /// Flèche courbe d'un renvoi.
+    Reference,
 }
 
 type Line = &'static [(f32, f32)];
@@ -166,6 +186,120 @@ impl Icon {
                     (13.0, 12.5),
                 ],
             ],
+            Self::Application => &[
+                &[
+                    (2.0, 3.0),
+                    (14.0, 3.0),
+                    (14.0, 13.0),
+                    (2.0, 13.0),
+                    (2.0, 3.0),
+                ],
+                &[(2.0, 6.0), (14.0, 6.0)],
+            ],
+            // Polygone approché du nuage de la maquette.
+            Self::External => &[&[
+                (4.5, 12.5),
+                (12.0, 12.5),
+                (14.2, 11.2),
+                (14.6, 9.0),
+                (13.6, 7.3),
+                (12.0, 6.9),
+                (11.0, 4.6),
+                (8.6, 3.5),
+                (6.0, 4.2),
+                (4.4, 7.6),
+                (2.4, 8.6),
+                (2.0, 10.6),
+                (3.0, 12.1),
+                (4.5, 12.5),
+            ]],
+            Self::Action => &[
+                &[(2.0, 8.0), (9.0, 8.0)],
+                &[(6.0, 5.0), (9.0, 8.0), (6.0, 11.0)],
+                &[(13.0, 3.0), (13.0, 13.0)],
+            ],
+            Self::Task => &[&[(8.0, 5.0), (8.0, 8.0), (10.0, 9.5)]],
+            Self::Endpoint => &[
+                &[(2.0, 8.0), (10.0, 8.0)],
+                &[(7.0, 5.0), (10.0, 8.0), (7.0, 11.0)],
+                &[(11.0, 3.0), (13.5, 3.0), (13.5, 13.0), (11.0, 13.0)],
+            ],
+            Self::HttpCall => &[
+                &[(5.0, 3.0), (2.5, 3.0), (2.5, 13.0), (5.0, 13.0)],
+                &[(6.0, 8.0), (14.0, 8.0)],
+                &[(11.0, 5.0), (14.0, 8.0), (11.0, 11.0)],
+            ],
+            Self::File => &[
+                &[
+                    (4.0, 2.0),
+                    (9.5, 2.0),
+                    (12.5, 5.0),
+                    (12.5, 14.0),
+                    (4.0, 14.0),
+                    (4.0, 2.0),
+                ],
+                &[(9.5, 2.0), (9.5, 5.0), (12.5, 5.0)],
+                &[(6.5, 8.5), (10.0, 8.5)],
+                &[(6.5, 11.0), (10.0, 11.0)],
+            ],
+            Self::Message => &[
+                &[
+                    (2.5, 4.0),
+                    (13.5, 4.0),
+                    (13.5, 12.0),
+                    (2.5, 12.0),
+                    (2.5, 4.0),
+                ],
+                &[(2.5, 4.5), (8.0, 9.0), (13.5, 4.5)],
+            ],
+            // Le haut de la cloche est un demi-cercle de rayon 4, échantillonné.
+            Self::Notification => &[
+                &[
+                    (4.0, 11.0),
+                    (4.0, 7.5),
+                    (4.54, 5.5),
+                    (6.0, 4.04),
+                    (8.0, 3.5),
+                    (10.0, 4.04),
+                    (11.46, 5.5),
+                    (12.0, 7.5),
+                    (12.0, 11.0),
+                    (13.2, 12.0),
+                    (2.8, 12.0),
+                    (4.0, 11.0),
+                ],
+                &[(6.8, 14.0), (9.2, 14.0)],
+                &[(8.0, 2.2), (8.0, 3.4)],
+            ],
+            // Courbe quadratique (3,13) → (11,6), contrôle (3,6), échantillonnée.
+            Self::Reference => &[
+                &[
+                    (3.0, 13.0),
+                    (3.5, 9.94),
+                    (5.0, 7.75),
+                    (7.5, 6.44),
+                    (11.0, 6.0),
+                ],
+                &[(8.5, 3.0), (11.5, 6.0), (8.5, 9.0)],
+            ],
+        }
+    }
+
+    /// Icône d'un genre de nœud ; le système classique garde celle des systèmes.
+    pub fn of_kind(kind: archibald_core::SystemKind) -> Self {
+        use archibald_core::SystemKind;
+        match kind {
+            SystemKind::Standard => Self::System,
+            SystemKind::Application => Self::Application,
+            SystemKind::External => Self::External,
+            SystemKind::Action => Self::Action,
+            SystemKind::Task => Self::Task,
+            SystemKind::HttpEndpoint => Self::Endpoint,
+            SystemKind::HttpCall => Self::HttpCall,
+            SystemKind::File => Self::File,
+            SystemKind::Message => Self::Message,
+            SystemKind::Notification => Self::Notification,
+            SystemKind::Reference => Self::Reference,
         }
     }
 
@@ -199,6 +333,14 @@ impl Icon {
                 };
                 painter.add(ellipse);
             }
+            Self::Application => {
+                for x in [4.0, 5.8] {
+                    painter.circle_filled(at(x, 4.5), 0.55 * unit, color);
+                }
+            }
+            Self::Task => {
+                painter.circle_stroke(at(8.0, 8.0), 5.5 * unit, stroke);
+            }
             _ => {}
         }
     }
@@ -214,7 +356,7 @@ const MARK_DOT: ((f32, f32), f32) = ((14.0, 19.0), 2.5);
 pub fn paint_mark(painter: &Painter, rect: Rect, palette: &Palette) {
     let unit = rect.width() / 28.0;
     let at = |(x, y): (f32, f32)| rect.min + vec2(x, y) * unit;
-    painter.rect_filled(rect, MARK_RADIUS * unit, palette.ink);
+    painter.rect_filled(rect, MARK_RADIUS * unit, palette.text);
     let width = MARK_STROKE * unit;
     let points: Vec<Pos2> = MARK_CHEVRON.iter().map(|p| at(*p)).collect();
     painter.add(Shape::line(
@@ -251,7 +393,7 @@ pub fn window_icon() -> IconData {
         Some(if on_chevron {
             palette.panel
         } else {
-            palette.ink
+            palette.text
         })
     };
     let mut rgba = Vec::with_capacity((SIDE * SIDE * 4) as usize);
@@ -311,6 +453,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_kind_has_its_own_icon() {
+        let icons: Vec<Icon> = crate::kinds::ALL_SYSTEM_KINDS.map(Icon::of_kind).into();
+        for (index, icon) in icons.iter().enumerate() {
+            assert!(!icons[..index].contains(icon), "{icon:?} is used twice");
+        }
+    }
+
+    #[test]
     fn the_window_icon_is_a_rounded_square() {
         let icon = window_icon();
         assert_eq!(icon.rgba.len(), 64 * 64 * 4);
@@ -319,7 +469,7 @@ mod tests {
         assert_eq!(alpha(63, 63), 0, "transparent corner");
         assert_eq!(alpha(32, 4), 255, "opaque edge");
         let pixel = |x: usize, y: usize| &icon.rgba[(y * 64 + x) * 4..][..3];
-        let ink = Palette::LIGHT.ink.to_array();
+        let ink = Palette::LIGHT.text.to_array();
         assert_eq!(pixel(10, 32), &ink[..3]);
         let accent = Palette::LIGHT.accent.to_array();
         assert_eq!(pixel(32, 43), &accent[..3], "the dot");

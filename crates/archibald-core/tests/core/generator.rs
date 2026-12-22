@@ -83,6 +83,7 @@ pub fn resolve(step: &Step, p: &Project, ids: &mut Ids) -> Option<Command> {
             class: class(a)?,
             name: name.into(),
             description,
+            comment: String::new(),
             spec: TypeSpec {
                 ty: ty(b),
                 passing: Passing::Unspecified,
@@ -95,6 +96,7 @@ pub fn resolve(step: &Step, p: &Project, ids: &mut Ids) -> Option<Command> {
             class: class(a)?,
             name: name.into(),
             description,
+            comment: String::new(),
             order,
         }
         .into(),
@@ -103,6 +105,7 @@ pub fn resolve(step: &Step, p: &Project, ids: &mut Ids) -> Option<Command> {
             method: method(a)?,
             name: name.into(),
             description,
+            comment: String::new(),
             spec: TypeSpec {
                 ty: ty(b),
                 passing: Passing::Unspecified,
@@ -113,6 +116,7 @@ pub fn resolve(step: &Step, p: &Project, ids: &mut Ids) -> Option<Command> {
         8 => ReturnValue {
             method: method(a)?,
             description,
+            comment: String::new(),
             spec: TypeSpec {
                 ty: ty(b),
                 passing: Passing::Unspecified,
@@ -232,6 +236,7 @@ fn resolve_change(step: &Step, p: &Project) -> Option<Command> {
                 Entity::Method(x) => x.description = text,
                 Entity::Parameter(x) => x.spec.passing = Passing::Copy,
                 Entity::ReturnValue(x) => x.description = text,
+                Entity::IoValue(x) => x.description = text,
             }
             Command::Update(e)
         }
@@ -277,13 +282,14 @@ pub fn check_integrity(p: &Project) {
             Entity::Method(m) => vec![EntityId::Class(m.class)],
             Entity::Parameter(x) => vec![EntityId::Method(x.method)],
             Entity::ReturnValue(r) => vec![EntityId::Method(r.method)],
+            Entity::IoValue(v) => vec![EntityId::System(v.owner)],
         };
         let target = match entity.type_spec().map(|s| &s.ty) {
             Some(TypeRef::Class(id)) => Some(EntityId::Class(*id)),
             _ => None,
         };
         for id in needs.into_iter().chain(target) {
-            assert!(p.get(id).is_some(), "{entity:?} vise {id:?}, absent");
+            assert!(p.entity(id).is_some(), "{entity:?} vise {id:?}, absent");
         }
     }
     // `entities` part de la racine : un système perdu dans une boucle n'y serait pas.

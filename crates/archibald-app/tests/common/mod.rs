@@ -6,19 +6,23 @@ pub mod demo;
 mod gpu;
 
 use archibald_app::{
+    action::Action,
     app::{ArchiBald, Services},
-    files::Files,
+    files::FileDialogs,
     session::{
-        backend::{Backend, Connector, Failure, FailureKind, Opened, Reviewed, Stores},
-        worker::Timing,
+        backend::{
+            Backend, Connector, Failure, FailureKind, Opened, ReviewedTransaction, StoreConnector,
+        },
+        worker::StoreTiming,
     },
     settings::{Motion, Settings, ThemeChoice},
 };
 use archibald_core::{ChangeSet, Project};
 use archibald_i18n::Lang;
+use archibald_sound::{Cue, Sound, SoundOutput, SoundSettings};
 use archibald_store::{
-    Commit, Location, LoggedCommit, Pulse, Revision, Signature, Snapshot, Store, Transaction,
-    TransactionId, TransactionSnapshot,
+    ChangeCounters, Location, LoggedCommit, ProjectAtRevision, Revision, RevisionChange, Signature,
+    Store, Transaction, TransactionId, TransactionSnapshot,
 };
 use egui::accesskit::Role;
 use egui_kittest::{
@@ -53,20 +57,38 @@ pub fn now_ms() -> i64 {
 #[derive(Clone, Default)]
 pub struct FakeFiles(pub Arc<Mutex<Option<PathBuf>>>);
 
-impl Files for FakeFiles {
-    fn open_project(&mut self, _: &str, _: &eframe::Frame) -> Option<PathBuf> {
+impl FileDialogs for FakeFiles {
+    fn pick_project_to_open(&mut self, _: &str, _: &eframe::Frame) -> Option<PathBuf> {
         self.0.lock().unwrap().take()
     }
-    fn save_as(&mut self, _: &str, _: &Path, _: &eframe::Frame) -> Option<PathBuf> {
+    fn pick_save_path(&mut self, _: &str, _: &Path, _: &eframe::Frame) -> Option<PathBuf> {
         self.0.lock().unwrap().take()
     }
 }
 
-fn set_format(path: &Path, format: i64) {
-    let conn = rusqlite::Connection::open(path).unwrap();
-    if format < archibald_store::FORMAT {
-        conn.execute_batch("DROP TABLE archibald_meta").unwrap();
+/// Retient ce qui aurait été entendu : jamais de vrai son pendant les tests.
+#[derive(Clone, Default)]
+pub struct Recorder {
+    played: Arc<Mutex<Vec<Sound>>>,
+    tuning: Arc<Mutex<Option<SoundSettings>>>,
+}
+
+impl SoundOutput for Recorder {
+    fn play(&self, sound: Sound) {
+        self.played.lock().unwrap().push(sound);
     }
+    fn apply_settings(&self, tuning: SoundSettings) {
+        *self.tuning.lock().unwrap() = Some(tuning);
+    }
+}
+
+/// Un vrai projet d'un format plus ancien, ou le numéro d'un format plus récent.
+fn set_format(path: &Path, format: i64) {
+    if format < archibald_store::FORMAT {
+        archibald_store::rewrite_sqlite_at_format(path, format).unwrap();
+        return;
+    }
+    let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute("UPDATE schema_version SET version = ?1", [format])
         .unwrap();
 }
@@ -113,78 +135,84 @@ impl Breakable {
 
 impl Connector for Breakable {
     fn open(&self, location: &Location) -> Result<Opened, Failure> {
-        Stores.open(location).map(|o| self.wrap(o))
+        StoreConnector.open(location).map(|o| self.wrap(o))
     }
     fn create(&self, location: &Location, project: &Project) -> Result<Opened, Failure> {
-        Stores.create(location, project).map(|o| self.wrap(o))
+        StoreConnector
+            .create(location, project)
+            .map(|o| self.wrap(o))
     }
     fn open_read_only(&self, location: &Location) -> Result<Opened, Failure> {
-        Stores.open_read_only(location).map(|o| self.wrap(o))
+        StoreConnector
+            .open_read_only(location)
+            .map(|o| self.wrap(o))
     }
     fn upgrade(&self, location: &Location, backup: Option<&Path>) -> Result<Opened, Failure> {
-        Stores.upgrade(location, backup).map(|o| self.wrap(o))
+        StoreConnector
+            .upgrade(location, backup)
+            .map(|o| self.wrap(o))
     }
 }
 
 impl Backend for BreakableStore {
-    fn load(&mut self) -> Result<Snapshot, Failure> {
-        self.inner.load()
+    fn read_project(&mut self) -> Result<ProjectAtRevision, Failure> {
+        self.inner.read_project()
     }
-    fn pulse(&mut self) -> Result<Pulse, Failure> {
-        self.inner.pulse()
+    fn read_change_counters(&mut self) -> Result<ChangeCounters, Failure> {
+        self.inner.read_change_counters()
     }
-    fn commit(
+    fn commit_to_main(
         &mut self,
         expected: Option<Revision>,
         changes: &ChangeSet,
         by: &Signature,
-    ) -> Result<Commit, Failure> {
+    ) -> Result<RevisionChange, Failure> {
         self.check()?;
-        self.inner.commit(expected, changes, by)
+        self.inner.commit_to_main(expected, changes, by)
     }
     fn history(&mut self, before: Option<i64>, limit: usize) -> Result<Vec<LoggedCommit>, Failure> {
         self.inner.history(before, limit)
     }
-    fn begin(&mut self, by: &Signature) -> Result<TransactionSnapshot, Failure> {
-        self.inner.begin(by)
+    fn begin_transaction(&mut self, by: &Signature) -> Result<TransactionSnapshot, Failure> {
+        self.inner.begin_transaction(by)
     }
-    fn transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
-        self.inner.transactions()
+    fn list_transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
+        self.inner.list_transactions()
     }
-    fn transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure> {
-        self.inner.transaction(id)
+    fn read_transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure> {
+        self.inner.read_transaction(id)
     }
-    fn commit_to(
+    fn commit_to_transaction(
         &mut self,
-        to: Reviewed,
+        to: ReviewedTransaction,
         changes: &ChangeSet,
         by: &Signature,
     ) -> Result<Transaction, Failure> {
         self.check()?;
-        self.inner.commit_to(to, changes, by)
+        self.inner.commit_to_transaction(to, changes, by)
     }
-    fn discard(&mut self, id: TransactionId) -> Result<(), Failure> {
-        self.inner.discard(id)
+    fn discard_transaction(&mut self, id: TransactionId) -> Result<(), Failure> {
+        self.inner.discard_transaction(id)
     }
-    fn apply(
+    fn apply_transaction(
         &mut self,
-        reviewed: Reviewed,
+        reviewed: ReviewedTransaction,
         expected: Revision,
         merged: &ChangeSet,
         by: &Signature,
-    ) -> Result<Commit, Failure> {
-        self.inner.apply(reviewed, expected, merged, by)
+    ) -> Result<RevisionChange, Failure> {
+        self.inner.apply_transaction(reviewed, expected, merged, by)
     }
     fn is_shared(&self) -> bool {
         self.shared || self.inner.is_shared()
     }
-    fn info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
-        self.inner.info()
+    fn read_info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
+        self.inner.read_info()
     }
     fn is_maintainer(&mut self) -> Result<bool, Failure> {
         self.inner.is_maintainer()
     }
-    fn answer_pin(&mut self, pin: Option<archibald_store::Pin>) -> Result<(), Failure> {
+    fn answer_pin(&mut self, pin: Option<archibald_store::PinnedVersion>) -> Result<(), Failure> {
         self.inner.answer_pin(pin)
     }
 }
@@ -198,8 +226,10 @@ pub struct Options {
     pub settings: Settings,
     /// Le projet se présente comme une base d'équipe (PostgreSQL).
     pub shared: bool,
+    /// Aucun réglage n'a encore été choisi : l'application demande si elle garde les sons.
+    pub first_launch: bool,
     /// Versions d'un lanceur imité ; sans elles, l'application a été démarrée seule.
-    pub versions: Option<Arc<dyn archibald_app::versions::Versions>>,
+    pub versions: Option<Arc<dyn archibald_app::versions::VersionSource>>,
 }
 
 impl Default for Options {
@@ -214,9 +244,12 @@ impl Default for Options {
             // jamais au repos.
             settings: Settings {
                 motion: Motion::Reduced,
+                // Une IA qui écrit n'emmène pas ailleurs les tests qui parlent d'autre chose.
+                follow_ai: false,
                 ..Settings::default()
             },
             shared: false,
+            first_launch: false,
             versions: None,
         }
     }
@@ -227,27 +260,28 @@ pub struct App {
     pub dir: tempfile::TempDir,
     pub files: FakeFiles,
     pub broken: Arc<AtomicBool>,
+    pub sounds: Recorder,
 }
 
 impl App {
     pub fn home(options: Options) -> Self {
-        Self::start(options, None, false)
+        Self::launch(options, None, false)
     }
 
     /// Ouvre la boutique de démonstration.
     pub fn shop(options: Options) -> Self {
-        Self::start(options, Some(demo::shop()), false)
+        Self::launch(options, Some(demo::shop()), false)
     }
 
     /// Ouvre le projet donné.
     pub fn open(options: Options, project: Project) -> Self {
-        Self::start(options, Some(project), false)
+        Self::launch(options, Some(project), false)
     }
 
     /// Ouvre la boutique, enregistrée par une version plus ancienne (format 3) : l'application
     /// demande quoi faire avant de l'ouvrir.
     pub fn old_shop(options: Options) -> Self {
-        Self::start(options, Some(demo::shop()), true)
+        Self::launch(options, Some(demo::shop()), true)
     }
 
     /// Ce que ferait une autre version d'ArchiBald : changer le format du projet ouvert.
@@ -257,10 +291,10 @@ impl App {
 
     pub fn format(&self, file: &str) -> i64 {
         let location = Location::Sqlite(self.dir.path().join(file));
-        Store::inspect(&location).unwrap().format
+        Store::read_info_without_opening(&location).unwrap().format
     }
 
-    fn start(options: Options, project: Option<Project>, old: bool) -> Self {
+    fn launch(options: Options, project: Option<Project>, old: bool) -> Self {
         // L'horloge part avant que la base ne date quoi que ce soit.
         now_ms();
         let dir = tempfile::tempdir().unwrap();
@@ -269,6 +303,7 @@ impl App {
             lang: Some(options.lang),
             theme: options.theme,
             ui_scale: options.ui_scale,
+            sound_question_answered: !options.first_launch,
             ..options.settings
         };
         settings.save(&settings_path).unwrap();
@@ -282,15 +317,16 @@ impl App {
         });
         let files = FakeFiles::default();
         let broken = Arc::new(AtomicBool::new(false));
+        let sounds = Recorder::default();
         let services = Services {
             connector: Arc::new(Breakable {
                 broken: broken.clone(),
                 shared: options.shared,
             }),
             files: Box::new(files.clone()),
-            timing: Timing {
+            timing: StoreTiming {
                 poll: Duration::from_millis(40),
-                ..Timing::default()
+                ..StoreTiming::default()
             },
             settings_path: Some(settings_path),
             now_ms,
@@ -298,6 +334,7 @@ impl App {
             author: "Camille".into(),
             launcher: None,
             versions: options.versions.clone(),
+            sound: Box::new(sounds.clone()),
         };
         let theme = match options.theme {
             ThemeChoice::Dark => egui::Theme::Dark,
@@ -318,24 +355,36 @@ impl App {
             dir,
             files,
             broken,
+            sounds,
         };
         if opens {
-            app.until("project opened", |app| {
+            app.wait_until("project opened", |app| {
                 app.harness.state().editor().is_some()
             });
         }
-        app.settle();
+        app.wait_until_idle();
         app
     }
 
     /// Laisse l'interface et le fil de la base finir.
-    pub fn settle(&mut self) {
+    pub fn wait_until_idle(&mut self) {
+        // Les événements en attente (un clic) peuvent ouvrir un projet. L'indicateur d'ouverture
+        // redessine sans fin : `run` épuiserait ses images avant que la base ait répondu, d'autant
+        // plus vite que les tests tournent en parallèle.
+        self.harness.run_steps(3);
+        for _ in 0..1000 {
+            if !self.harness.state().is_opening() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
+        }
         self.harness.run();
         for _ in 0..200 {
             let editor = self.harness.state().editor();
             let waiting = editor.is_some_and(|e| {
                 e.session.status() == archibald_app::session::SyncStatus::Saving
-                    || !e.session.is_examined()
+                    || !e.session.has_current_findings()
             });
             if !waiting {
                 break;
@@ -346,8 +395,22 @@ impl App {
         self.harness.run();
     }
 
+    /// Fait dans l'éditeur ce que demanderait un bouton ou un raccourci.
     #[track_caller]
-    pub fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+    pub fn perform(&mut self, action: Action) {
+        let lang = self.harness.state().settings().lang();
+        let editor = self.harness.state_mut().editor_mut().unwrap();
+        assert!(editor.perform(action, lang).is_none());
+    }
+
+    #[track_caller]
+    pub fn perform_and_wait(&mut self, action: Action) {
+        self.perform(action);
+        self.wait_until_idle();
+    }
+
+    #[track_caller]
+    pub fn wait_until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         for _ in 0..1000 {
             self.harness.step();
             if done(self) {
@@ -356,6 +419,32 @@ impl App {
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("timed out waiting for: {what}");
+    }
+
+    /// Ce qui s'est entendu depuis le dernier appel, sans les petits sons des gestes de la souris
+    /// (sélection, prise, crans, clics) : leurs propres tests les vérifient.
+    pub fn take_cues(&mut self) -> Vec<Cue> {
+        let small = [
+            Cue::Select,
+            Cue::Lift,
+            Cue::Tick,
+            Cue::Press,
+            Cue::Field,
+            Cue::Toggle,
+            Cue::Confirm,
+        ];
+        let mut cues = self.take_all_cues();
+        cues.retain(|c| !small.contains(c));
+        cues
+    }
+
+    pub fn take_all_cues(&mut self) -> Vec<Cue> {
+        let played = std::mem::take(&mut *self.sounds.played.lock().unwrap());
+        played.into_iter().map(|s| s.cue).collect()
+    }
+
+    pub fn tuning(&self) -> SoundSettings {
+        self.sounds.tuning.lock().unwrap().unwrap()
     }
 
     pub fn project(&self) -> &Project {
@@ -373,7 +462,7 @@ impl App {
     /// peut déjà se trouver derrière elle, dans le graphe.
     #[track_caller]
     pub fn until_button(&mut self, name: &str) {
-        self.until(name, |app| {
+        self.wait_until(name, |app| {
             app.harness
                 .query_by_role_and_label(Role::Button, name)
                 .is_some()
@@ -388,7 +477,7 @@ impl App {
     #[track_caller]
     pub fn click(&mut self, name: &str) {
         self.button(name).click();
-        self.settle();
+        self.wait_until_idle();
     }
 
     #[track_caller]
@@ -406,7 +495,7 @@ impl App {
         let button = buttons.next().unwrap_or_else(|| panic!("no button {text}"));
         button.click();
         drop(buttons);
-        self.settle();
+        self.wait_until_idle();
     }
 
     /// Premier choix dont le nom commence ainsi.
@@ -420,7 +509,7 @@ impl App {
             .unwrap_or_else(|| panic!("no choice {text}"))
             .click();
         drop(choices);
-        self.settle();
+        self.wait_until_idle();
     }
 
     pub fn is_disabled(&self, name: &str) -> bool {
@@ -458,12 +547,12 @@ impl App {
 
     pub fn key(&mut self, key: egui::Key) {
         self.harness.key_press(key);
-        self.settle();
+        self.wait_until_idle();
     }
 
     pub fn shortcut(&mut self, modifiers: egui::Modifiers, key: egui::Key) {
         self.harness.key_press_modifiers(modifiers, key);
-        self.settle();
+        self.wait_until_idle();
     }
 
     /// Va à un élément par la recherche, comme un utilisateur.
@@ -476,7 +565,7 @@ impl App {
             .lang()
             .tr("picker.search_title");
         self.field(search).type_text(name);
-        self.settle();
+        self.wait_until_idle();
         self.key(egui::Key::Enter);
     }
 
@@ -498,7 +587,7 @@ impl App {
         name: &str,
         hidden: &[egui::Rect],
     ) {
-        self.settle();
+        self.wait_until_idle();
         // Sans pointeur ni curseur clignotant dans l'image.
         self.harness.remove_cursor();
         self.harness.run();

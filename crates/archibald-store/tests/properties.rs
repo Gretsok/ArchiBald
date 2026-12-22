@@ -38,7 +38,7 @@ impl Bench {
         for commit in history.iter().rev() {
             for change in &commit.changes.0 {
                 let id = change.entity_id().unwrap();
-                assert_eq!(replayed.get(id), change.before);
+                assert_eq!(replayed.entity(id), change.before);
                 replayed.apply(&ChangeSet(vec![change.clone()]));
             }
         }
@@ -104,7 +104,7 @@ proptest! {
         let (bench, mut store) = Bench::new();
         let mut ws = Workspace::new(bench.start.clone());
         let mut ids = Ids(100);
-        let mut revision = store.revision().unwrap();
+        let mut revision = store.read_revision().unwrap();
         for (i, step) in steps.iter().enumerate() {
             let changes = match kinds[i] {
                 0 => ws.undo(),
@@ -121,7 +121,7 @@ proptest! {
             let expected = expecting.then_some(revision);
             revision = store.commit_signed(expected, &changes, &Signature::default()).unwrap().after;
             if i % 10 == 0 {
-                prop_assert_eq!(&store.load().unwrap().project, ws.project());
+                prop_assert_eq!(&store.read_project().unwrap().project, ws.project());
             }
         }
         prop_assert_eq!(&bench.check(), ws.project());
@@ -139,7 +139,7 @@ proptest! {
         let mut ws = Workspace::new(bench.start.clone());
         for step in &common {
             if let Some(changes) = run(&mut ws, step, &mut ids) {
-                first.commit(&changes).unwrap();
+                first.commit_to_main(&changes).unwrap();
             }
         }
         let mut second = Store::open(&bench.location()).unwrap().0;
@@ -150,10 +150,10 @@ proptest! {
                 false => (&mut second, &mut other),
             };
             if let Some(changes) = run(ws, step, &mut ids) {
-                match store.commit(&changes) {
+                match store.commit_to_main(&changes) {
                     Ok(_) => {}
                     // Refusé : le poste se recharge.
-                    Err(StoreError::Conflict(_)) => ws.replace(store.load().unwrap().project),
+                    Err(StoreError::Conflict(_)) => ws.replace_project(store.read_project().unwrap().project),
                     Err(e) => panic!("{e}"),
                 }
             }
@@ -174,35 +174,35 @@ proptest! {
         let by = Signature::default();
         let mut opened = Vec::new();
         for (main, transaction) in &rounds {
-            let mut ws = Workspace::new(store.load().unwrap().project);
+            let mut ws = Workspace::new(store.read_project().unwrap().project);
             for step in main {
                 if let Some(changes) = run(&mut ws, step, &mut ids) {
-                    store.commit(&changes).unwrap();
+                    store.commit_to_main(&changes).unwrap();
                 }
             }
-            let snapshot = store.begin(&by).unwrap();
+            let snapshot = store.begin_transaction(&by).unwrap();
             let id = snapshot.transaction.id;
             let mut ws = Workspace::new(snapshot.project);
             let mut count = 0;
             for step in transaction {
                 if let Some(changes) = run(&mut ws, step, &mut ids) {
-                    count = store.commit_to(id, count, &changes, &by).unwrap().commits;
+                    count = store.commit_to_transaction(id, count, &changes, &by).unwrap().commits;
                 }
             }
-            prop_assert_eq!(&store.transaction(id).unwrap().project, ws.project());
+            prop_assert_eq!(&store.read_transaction(id).unwrap().project, ws.project());
             opened.push((id, count));
         }
         for (id, count) in opened {
-            let main = store.load().unwrap();
-            let changes = store.transaction(id).unwrap().changes;
+            let main = store.read_project().unwrap();
+            let changes = store.read_transaction(id).unwrap().changes;
             let merged = settle(&main.project, &changes, &choices);
-            store.apply(id, count, main.revision, &merged, &by).unwrap();
+            store.apply_transaction(id, count, main.revision, &merged, &by).unwrap();
             let mut expected = main.project;
             expected.apply(&merged);
-            prop_assert_eq!(&store.load().unwrap().project, &expected);
+            prop_assert_eq!(&store.read_project().unwrap().project, &expected);
         }
         for index in reverts {
-            let main = store.load().unwrap();
+            let main = store.read_project().unwrap();
             let history = store.history(None, usize::MAX).unwrap();
             if history.is_empty() {
                 continue;
@@ -212,7 +212,7 @@ proptest! {
             store.commit_signed(Some(main.revision), &merged, &by).unwrap();
             let mut expected = main.project;
             expected.apply(&merged);
-            prop_assert_eq!(&store.load().unwrap().project, &expected);
+            prop_assert_eq!(&store.read_project().unwrap().project, &expected);
         }
         bench.check();
     }

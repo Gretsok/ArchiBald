@@ -5,17 +5,17 @@
 pub struct Rect {
     pub x: f32,
     pub y: f32,
-    pub w: f32,
-    pub h: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 impl Rect {
     fn right(&self) -> f32 {
-        self.x + self.w
+        self.x + self.width
     }
 
     fn bottom(&self) -> f32 {
-        self.y + self.h
+        self.y + self.height
     }
 
     /// Vrai si les deux nœuds se touchent ou sont à moins de `gap` l'un de l'autre.
@@ -35,7 +35,11 @@ const GRID_COLUMNS: usize = 4;
 
 /// Rectangles des nouveaux nœuds, dans l'ordre de `sizes`. Dans `edges`, les nœuds existants sont
 /// numérotés en premier, puis les nouveaux ; chaque couple va de l'utilisateur vers l'utilisé.
-pub fn place(existing: &[Rect], sizes: &[(f32, f32)], edges: &[(usize, usize)]) -> Vec<Rect> {
+pub fn place_beside_existing(
+    existing: &[Rect],
+    sizes: &[(f32, f32)],
+    edges: &[(usize, usize)],
+) -> Vec<Rect> {
     let known = existing.len();
     let total = known + sizes.len();
     let edges: Vec<_> = edges
@@ -51,18 +55,31 @@ pub fn place(existing: &[Rect], sizes: &[(f32, f32)], edges: &[(usize, usize)]) 
         if !linked(node) {
             continue;
         }
-        let (w, h) = sizes[node - known];
-        let (x, y) = wished_position(&rects, &edges, node, w);
-        rects[node] = Some(drop_until_free(&rects, Rect { x, y, w, h }));
+        let (width, height) = sizes[node - known];
+        let (x, y) = wished_position(&rects, &edges, node, width);
+        rects[node] = Some(drop_until_free(
+            &rects,
+            Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+        ));
     }
 
     let isolated: Vec<_> = (known..total).filter(|&n| !linked(n)).collect();
     for row in isolated.chunks(GRID_COLUMNS) {
         let (mut x, y) = below_everything(&rects);
         for &node in row {
-            let (w, h) = sizes[node - known];
-            rects[node] = Some(Rect { x, y, w, h });
-            x += w + ROW_GAP;
+            let (width, height) = sizes[node - known];
+            rects[node] = Some(Rect {
+                x,
+                y,
+                width,
+                height,
+            });
+            x += width + ROW_GAP;
         }
     }
     rects.into_iter().skip(known).flatten().collect()
@@ -154,7 +171,7 @@ mod tests {
     #[test]
     fn a_chain_reads_from_left_to_right() {
         // Donnée à l'envers : 2 utilise 1 qui utilise 0.
-        let r = place(&[], &[SIZE; 3], &[(2, 1), (1, 0)]);
+        let r = place_beside_existing(&[], &[SIZE; 3], &[(2, 1), (1, 0)]);
         assert!(r[2].right() < r[1].x && r[1].right() < r[0].x, "{r:?}");
         assert_eq!((r[0].y, r[1].y), (r[2].y, r[2].y));
     }
@@ -164,10 +181,10 @@ mod tests {
         let existing = [Rect {
             x: 500.0,
             y: 300.0,
-            w: 200.0,
-            h: 100.0,
+            width: 200.0,
+            height: 100.0,
         }];
-        let r = place(&existing, &[SIZE; 2], &[(0, 1), (2, 0)]);
+        let r = place_beside_existing(&existing, &[SIZE; 2], &[(0, 1), (2, 0)]);
         assert!(r[0].x > 700.0 && r[1].right() < 500.0);
         assert_eq!((r[0].y, r[1].y), (300.0, 300.0));
     }
@@ -178,8 +195,8 @@ mod tests {
             .map(|i| Rect {
                 x: 320.0 * (i % 3) as f32,
                 y: 90.0 * (i / 3) as f32 * 2.0,
-                w: 200.0,
-                h: 100.0,
+                width: 200.0,
+                height: 100.0,
             })
             .collect();
         let sizes: Vec<_> = (0..40)
@@ -187,7 +204,7 @@ mod tests {
             .collect();
         let edges: Vec<_> = (0..60).map(|i| (i * 7 % 46, i * 11 % 40)).collect();
         let mut all = existing.clone();
-        all.extend(place(&existing, &sizes, &edges));
+        all.extend(place_beside_existing(&existing, &sizes, &edges));
         assert_eq!(all.len(), 46);
         assert_no_overlap(&all);
     }
@@ -197,10 +214,10 @@ mod tests {
         let existing = [Rect {
             x: -50.0,
             y: 0.0,
-            w: 200.0,
-            h: 100.0,
+            width: 200.0,
+            height: 100.0,
         }];
-        let r = place(&existing, &[SIZE; 6], &[]);
+        let r = place_beside_existing(&existing, &[SIZE; 6], &[]);
         assert!(r.iter().all(|r| r.y > 100.0));
         assert_eq!(r[0].y, r[3].y);
         assert!(r[4].y > r[0].bottom());
@@ -210,14 +227,17 @@ mod tests {
 
     #[test]
     fn cycles_self_links_and_absurd_positions_do_not_hang() {
-        let r = place(&[], &[SIZE; 2], &[(0, 1), (1, 0), (0, 0), (9, 1)]);
+        let r = place_beside_existing(&[], &[SIZE; 2], &[(0, 1), (1, 0), (0, 0), (9, 1)]);
         assert_no_overlap(&r);
         let far = [Rect {
             x: f32::INFINITY,
             y: f32::NAN,
-            w: 1.0,
-            h: 1.0,
+            width: 1.0,
+            height: 1.0,
         }];
-        assert_eq!(place(&far, &[SIZE; 3], &[(0, 1), (1, 2)]).len(), 3);
+        assert_eq!(
+            place_beside_existing(&far, &[SIZE; 3], &[(0, 1), (1, 2)]).len(),
+            3
+        );
     }
 }

@@ -31,6 +31,7 @@ fn owners(entity: &Entity) -> Vec<EntityId> {
         Entity::Method(e) => vec![EntityId::Class(e.class)],
         Entity::Parameter(e) => vec![EntityId::Method(e.method)],
         Entity::ReturnValue(e) => vec![EntityId::Method(e.method)],
+        Entity::IoValue(e) => vec![EntityId::System(e.owner)],
     }
 }
 
@@ -53,16 +54,23 @@ fn apply_like_database(start: &Project, changes: &ChangeSet, pairs: bool) -> Pro
     let mut project = start.clone();
     for change in &changes.0 {
         let id = change.entity_id().expect("changement non vide");
-        assert_eq!(project.get(id), change.before, "état d'origine de {id:?}");
+        assert_eq!(
+            project.entity(id),
+            change.before,
+            "état d'origine de {id:?}"
+        );
         assert_ne!(change.before, change.after);
         project.apply(&ChangeSet(vec![change.clone()]));
         for entity in all(&project) {
-            let class = entity.type_spec().and_then(TypeSpec::class);
+            let classes = entity.type_spec().map(TypeSpec::classes);
             for id in owners(&entity)
                 .into_iter()
-                .chain(class.map(EntityId::Class))
+                .chain(classes.unwrap_or_default().into_iter().map(EntityId::Class))
             {
-                assert!(project.get(id).is_some(), "{entity:?} vise {id:?}, absent");
+                assert!(
+                    project.entity(id).is_some(),
+                    "{entity:?} vise {id:?}, absent"
+                );
             }
         }
         if pairs {
@@ -82,7 +90,7 @@ fn swaps_pairs(changes: &ChangeSet) -> bool {
     moved.count() > 1
 }
 
-fn check_merged(target: &Project, changes: &ChangeSet) -> Project {
+pub(crate) fn check_merged(target: &Project, changes: &ChangeSet) -> Project {
     let merged = apply_like_database(target, changes, true);
     // Même en chemin, aucun système ne se retrouve dans une boucle, hors d'atteinte de la racine.
     let mut step = target.clone();
@@ -120,13 +128,13 @@ proptest! {
         let transaction = transaction.project().clone();
 
         // Effet net : équivalent à la suite, une seule fois chaque entité.
-        let net = log.net();
+        let net = log.net_effect();
         let pairs = !swaps_pairs(&net);
         prop_assert_eq!(&apply_like_database(&base, &net, pairs), &transaction);
         prop_assert_eq!(&apply_like_database(&transaction, &net.inverse(), pairs), &base);
         let touched: BTreeSet<_> = net.0.iter().map(Change::entity_id).collect();
         prop_assert_eq!(touched.len(), net.0.len());
-        prop_assert_eq!(log.net().net(), net.clone());
+        prop_assert_eq!(log.net_effect().net_effect(), net.clone());
 
         // Sans divergence : avance rapide, dans les deux sens, sans conflit.
         let none = Resolutions::new();

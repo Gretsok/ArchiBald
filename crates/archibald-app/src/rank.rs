@@ -2,12 +2,13 @@
 
 /// Plus petit = meilleur ; `None` si `text` ne correspond pas. Une recherche vide accepte tout.
 pub fn rank(query: &str, text: &str) -> Option<u32> {
-    rank_folded(&fold(query), text)
+    rank_folded(&fold_case_and_accents(query), text)
 }
 
-/// Comme `rank`, pour une recherche déjà passée par `fold` : à préférer sur une longue liste.
+/// Comme `rank`, pour une recherche déjà passée par `fold_case_and_accents` : à préférer sur une
+/// longue liste.
 pub fn rank_folded(query: &str, text: &str) -> Option<u32> {
-    let text = fold(text);
+    let text = fold_case_and_accents(text);
     // Chaque mot compte : « cde pay » trouve « Commandes / Paiement ».
     query.split_whitespace().try_fold(0, |total, word| {
         rank_word(word, &text).map(|rank| total + rank)
@@ -36,35 +37,7 @@ fn rank_word(word: &str, text: &str) -> Option<u32> {
         .then_some(400 + length)
 }
 
-/// Sans majuscule ni accent. Sert des milliers de fois par lettre tapée : les lettres courantes
-/// passent par le chemin le plus court.
-pub fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii() {
-            out.push(c.to_ascii_lowercase());
-        } else {
-            c.to_lowercase().for_each(|c| push_plain(&mut out, c));
-        }
-    }
-    out
-}
-
-fn push_plain(out: &mut String, c: char) {
-    out.push(match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-        'ç' => 'c',
-        'è' | 'é' | 'ê' | 'ë' => 'e',
-        'ì' | 'í' | 'î' | 'ï' => 'i',
-        'ñ' => 'n',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
-        'ù' | 'ú' | 'û' | 'ü' => 'u',
-        'ý' | 'ÿ' => 'y',
-        'œ' => return out.push_str("oe"),
-        'æ' => return out.push_str("ae"),
-        other => other,
-    });
-}
+pub use archibald_core::fold_case_and_accents;
 
 #[cfg(test)]
 mod tests {

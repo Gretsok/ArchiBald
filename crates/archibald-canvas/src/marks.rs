@@ -14,7 +14,7 @@ pub struct Marks {
     nodes: HashMap<NodeId, ChangeMark>,
     members: HashMap<EntityId, ChangeMark>,
     /// Nombre de changements plus profonds que le graphe, par système visible.
-    deep: HashMap<SystemId, usize>,
+    inner_changes: HashMap<SystemId, usize>,
     /// Dans l'ordre de `Content::edges`.
     edges: Vec<Option<ChangeMark>>,
 }
@@ -52,13 +52,18 @@ impl Marks {
         }
         for (&id, &mark) in changes {
             match id {
-                EntityId::System(system) => marks.system(project, graph, system, mark),
+                EntityId::System(system) => marks.mark_system(project, graph, system, mark),
                 EntityId::MetadataValue(system, _) => {
-                    marks.system(project, graph, system, ChangeMark::Modified);
+                    marks.mark_system(project, graph, system, ChangeMark::Modified);
                 }
                 EntityId::MetadataField(field) => {
                     if let Some(field) = project.metadata_field(field) {
-                        marks.system(project, graph, field.owner, ChangeMark::Modified);
+                        marks.mark_system(project, graph, field.owner, ChangeMark::Modified);
+                    }
+                }
+                EntityId::IoValue(value) => {
+                    if let Some(value) = project.io_value(value) {
+                        marks.mark_system(project, graph, value.owner, ChangeMark::Modified);
                     }
                 }
                 EntityId::Dependency(dependency) => {
@@ -66,53 +71,59 @@ impl Marks {
                         .dependency(dependency)
                         .filter(|_| !shown.contains(&dependency));
                     // Interne à un nœud, ou vers l'extérieur du graphe.
-                    let visible = |s| project.visible_in(graph, s);
+                    let visible = |s| project.node_representing(graph, s);
                     if let Some(system) =
                         hidden.and_then(|d| visible(d.from).or_else(|| visible(d.to)))
                     {
-                        *marks.deep.entry(system).or_default() += 1;
+                        *marks.inner_changes.entry(system).or_default() += 1;
                     }
                 }
                 EntityId::Class(_)
                 | EntityId::Attribute(_)
                 | EntityId::Method(_)
                 | EntityId::Parameter(_)
-                | EntityId::ReturnValue(_) => marks.member(project, graph, id, mark),
+                | EntityId::ReturnValue(_) => marks.mark_member(project, graph, id, mark),
             }
         }
         marks
     }
 
-    fn system(&mut self, project: &Project, graph: SystemId, system: SystemId, mark: ChangeMark) {
-        match project.visible_in(graph, system) {
-            Some(visible) if visible == system => self.node(NodeId::System(system), mark),
-            Some(visible) => *self.deep.entry(visible).or_default() += 1,
+    fn mark_system(
+        &mut self,
+        project: &Project,
+        graph: SystemId,
+        system: SystemId,
+        mark: ChangeMark,
+    ) {
+        match project.node_representing(graph, system) {
+            Some(visible) if visible == system => self.mark_node(NodeId::System(system), mark),
+            Some(visible) => *self.inner_changes.entry(visible).or_default() += 1,
             None => {}
         }
     }
 
     /// Classe, attribut, méthode, paramètre ou retour.
-    fn member(&mut self, project: &Project, graph: SystemId, id: EntityId, mark: ChangeMark) {
+    fn mark_member(&mut self, project: &Project, graph: SystemId, id: EntityId, mark: ChangeMark) {
         let Some(class) = project.owning_class(id).and_then(|c| project.class(c)) else {
             return;
         };
         if class.system != graph {
-            if let Some(visible) = project.visible_in(graph, class.system) {
-                *self.deep.entry(visible).or_default() += 1;
+            if let Some(visible) = project.node_representing(graph, class.system) {
+                *self.inner_changes.entry(visible).or_default() += 1;
             }
             return;
         }
         let node = NodeId::Class(class.id);
         if id == EntityId::Class(class.id) {
-            self.node(node, mark);
+            self.mark_node(node, mark);
         } else {
             self.members.insert(id, mark);
-            self.node(node, ChangeMark::Modified);
+            self.mark_node(node, ChangeMark::Modified);
         }
     }
 
     /// « Modifié » ne remplace jamais « ajouté » ou « retiré ».
-    fn node(&mut self, id: NodeId, mark: ChangeMark) {
+    fn mark_node(&mut self, id: NodeId, mark: ChangeMark) {
         let known = self.nodes.entry(id).or_insert(mark);
         if *known == ChangeMark::Modified {
             *known = mark;
@@ -127,7 +138,7 @@ impl Marks {
         self.edges.get(i).copied().flatten()
     }
 
-    pub fn any_edge(&self) -> bool {
+    pub fn has_edge(&self) -> bool {
         self.edges.iter().any(Option::is_some)
     }
 
@@ -137,10 +148,10 @@ impl Marks {
 
     /// Changements dans le contenu profond. Zéro si le système entier est ajouté ou retiré : le
     /// reste en découle.
-    pub fn inside(&self, id: NodeId) -> usize {
+    pub fn inner_change_count(&self, id: NodeId) -> usize {
         match id {
             NodeId::System(system) if !self.is_whole(id) => {
-                self.deep.get(&system).copied().unwrap_or(0)
+                self.inner_changes.get(&system).copied().unwrap_or(0)
             }
             _ => 0,
         }
@@ -152,7 +163,7 @@ impl Marks {
     }
 
     /// Bandes à marquer dans une classe modifiée : (haut, bas, changement).
-    pub fn bands(&self, id: NodeId, layout: &NodeLayout) -> Vec<(f32, f32, ChangeMark)> {
+    pub fn member_bands(&self, id: NodeId, layout: &NodeLayout) -> Vec<(f32, f32, ChangeMark)> {
         const LINE: f32 = MEMBER_LINE;
         let mut bands = Vec::new();
         if self.members.is_empty() || self.is_whole(id) {
@@ -233,6 +244,7 @@ mod tests {
             description: String::new(),
             spec: TypeSpec::default(),
             order: 0,
+            comment: String::new(),
         };
         let method = Method {
             id: MethodId::new(),
@@ -240,6 +252,7 @@ mod tests {
             name: "m".into(),
             description: String::new(),
             order: 0,
+            comment: String::new(),
         };
         let parameter = |order| Parameter {
             id: ParameterId::new(),
@@ -248,6 +261,7 @@ mod tests {
             description: String::new(),
             spec: TypeSpec::default(),
             order,
+            comment: String::new(),
         };
         let parameters = [parameter(0), parameter(1)];
         let (graph, systems) = (root.id, [a.id, a1.id, b.id]);
@@ -285,7 +299,7 @@ mod tests {
             let id = NodeId::Class(self.class);
             let node = content.nodes.iter().find(|n| n.id == id).expect("shown");
             let layout = layout_node(node, archibald_i18n::Lang::Fr, &mut Fixed);
-            marks.bands(id, &layout)
+            marks.member_bands(id, &layout)
         }
     }
 
@@ -299,11 +313,11 @@ mod tests {
             (EntityId::System(b), Added),
         ]);
         assert_eq!(marks.of_node(NodeId::System(a)), None);
-        assert_eq!(marks.inside(NodeId::System(a)), 2);
+        assert_eq!(marks.inner_change_count(NodeId::System(a)), 2);
         assert_eq!(marks.of_node(NodeId::System(b)), Some(Added));
         // Un système entièrement ajouté n'annonce pas en plus son contenu.
         let (_, marks) = s.marks(&[(EntityId::System(a), Added), (EntityId::System(a1), Added)]);
-        assert_eq!(marks.inside(NodeId::System(a)), 0);
+        assert_eq!(marks.inner_change_count(NodeId::System(a)), 0);
     }
 
     #[test]

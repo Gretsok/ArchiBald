@@ -7,18 +7,18 @@
 
 use crate::semver::Version;
 
-/// Ce qui change d'une langue à l'autre dans le fichier.
+/// Langue d'un journal : ce qui y change d'un fichier à l'autre.
 #[derive(Clone, Copy, Debug)]
-pub struct Flavor {
+pub struct Language {
     /// Titre de la section des changements pas encore publiés.
     pub unreleased: &'static str,
 }
 
-pub const ENGLISH: Flavor = Flavor {
+pub const ENGLISH: Language = Language {
     unreleased: "Unreleased",
 };
 
-pub const FRENCH: Flavor = Flavor {
+pub const FRENCH: Language = Language {
     unreleased: "Non publié",
 };
 
@@ -38,7 +38,7 @@ pub struct Release {
 }
 
 impl Changelog {
-    pub fn parse(text: &str, flavor: Flavor) -> Result<Self, String> {
+    pub fn parse(text: &str, language: Language) -> Result<Self, String> {
         let mut head = Vec::new();
         let mut unreleased: Option<Vec<&str>> = None;
         let mut releases: Vec<(Version, String, Vec<&str>)> = Vec::new();
@@ -62,7 +62,7 @@ impl Changelog {
                 .strip_prefix('[')
                 .and_then(|t| t.split_once(']'))
                 .ok_or_else(|| format!("{} : titre de section inattendu « {line} »", at()))?;
-            if label == flavor.unreleased {
+            if label == language.unreleased {
                 if unreleased.is_some() || !releases.is_empty() {
                     return Err(format!(
                         "{} : la section [{label}] doit venir une seule fois, en tête",
@@ -81,7 +81,7 @@ impl Changelog {
                 return Err(format!(
                     "{} : la section [{}] doit précéder les versions",
                     at(),
-                    flavor.unreleased
+                    language.unreleased
                 ));
             }
             if let Some((previous, _, _)) = releases.last()
@@ -95,23 +95,23 @@ impl Changelog {
             releases.push((version, date.to_owned(), Vec::new()));
         }
         let unreleased =
-            unreleased.ok_or_else(|| format!("section [{}] introuvable", flavor.unreleased))?;
+            unreleased.ok_or_else(|| format!("section [{}] introuvable", language.unreleased))?;
         Ok(Changelog {
-            head: join(&head),
-            unreleased: join(&unreleased),
+            head: join_trimmed(&head),
+            unreleased: join_trimmed(&unreleased),
             releases: releases
                 .into_iter()
                 .map(|(version, date, body)| Release {
                     version,
                     date,
-                    body: join(&body),
+                    body: join_trimmed(&body),
                 })
                 .collect(),
         })
     }
 
     /// `tag_prefix` : `v` pour l'application, `launcher-v` pour le lanceur.
-    pub fn render(&self, flavor: Flavor, repository: &str, tag_prefix: &str) -> String {
+    pub fn render(&self, language: Language, repository: &str, tag_prefix: &str) -> String {
         let mut out = String::new();
         let mut block = |text: &str| {
             if !text.is_empty() {
@@ -120,22 +120,22 @@ impl Changelog {
             }
         };
         block(&self.head);
-        block(&format!("## [{}]", flavor.unreleased));
+        block(&format!("## [{}]", language.unreleased));
         block(&self.unreleased);
         for release in &self.releases {
             block(&format!("## [{}] - {}", release.version, release.date));
             block(&release.body);
         }
         let mut links = Vec::new();
-        let mut later = flavor.unreleased.to_owned();
-        let mut later_ref = "HEAD".to_owned();
+        let mut later = language.unreleased.to_owned();
+        let mut later_tag = "HEAD".to_owned();
         for release in &self.releases {
             let tag = format!("{tag_prefix}{}", release.version);
             links.push(format!(
-                "[{later}]: {repository}/compare/{tag}...{later_ref}"
+                "[{later}]: {repository}/compare/{tag}...{later_tag}"
             ));
             later = release.version.to_string();
-            later_ref = tag;
+            later_tag = tag;
         }
         links.push(match self.releases.last() {
             Some(first) => format!(
@@ -159,7 +159,7 @@ impl Changelog {
     }
 
     pub fn has_unreleased_changes(&self) -> bool {
-        has_content(&self.unreleased)
+        has_text(&self.unreleased)
     }
 
     /// Fait des changements en attente la version `version`, datée de `date`.
@@ -193,7 +193,7 @@ impl Changelog {
             .iter()
             .find(|r| &r.version == version)
             .ok_or_else(|| format!("aucune section pour la version {version}"))?;
-        if !has_content(&release.body) {
+        if !has_text(&release.body) {
             return Err(format!("la section de la version {version} est vide"));
         }
         Ok(&release.body)
@@ -201,7 +201,7 @@ impl Changelog {
 }
 
 /// Du texte en plus des titres : une section qui n'a que `### Added` ne dit rien.
-fn has_content(body: &str) -> bool {
+fn has_text(body: &str) -> bool {
     body.lines()
         .map(str::trim)
         .any(|line| !line.is_empty() && !line.starts_with('#'))
@@ -224,7 +224,7 @@ fn is_date(text: &str) -> bool {
 }
 
 /// Les lignes, sans les lignes vides du début et de la fin.
-fn join(lines: &[&str]) -> String {
+fn join_trimmed(lines: &[&str]) -> String {
     lines.join("\n").trim_matches('\n').trim_end().to_owned()
 }
 

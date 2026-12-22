@@ -24,7 +24,7 @@ updated = "Le lanceur est passé à la version {version}."
 up_to_date = "Le lanceur est à jour ({version})."
 too_old = "ArchiBald {version} demande le lanceur {needed} ou plus récent ; celui-ci est le {current}. Mettez-le à jour : archibald-launcher self-update"
 not_an_archive = "{path} n'est pas une archive d'ArchiBald (.zip ou .tar.gz)."
-unverified = "Pas de SHA256SUMS à côté de l'archive : elle est installée sans être vérifiée."
+unverified = "Rien à côté de {path} ne permet de le vérifier : il n'a pas été installé. Téléchargez aussi SHA256SUMS et, s'il est publié, SHA256SUMS.sig dans le même dossier. Pour l'installer quand même, si vous êtes sûr de sa provenance, ajoutez --unverified."
 install_file_failed = "{path} n'a pas pu être installé : {reason}"
 usage = """
 Usage : archibald-launcher <commande>
@@ -32,8 +32,9 @@ Usage : archibald-launcher <commande>
   list               versions installées
   available          versions publiées
   install <version>  installer une version : 0.3.2, 0.3 (dernier correctif) ou latest
-  install-file <archive>
-                     installer une archive téléchargée (vérifiée par le SHA256SUMS à côté)
+  install-file <archive> [--unverified]
+                     installer une archive téléchargée, vérifiée par le SHA256SUMS à côté
+                     (--unverified : l'installer même sans rien pour la vérifier)
   uninstall <version>
   default <version>  version démarrée par défaut (none : la plus récente installée)
   self-update        mettre le lanceur à jour
@@ -47,6 +48,7 @@ io = "erreur du système de fichiers : {reason}"
 network = "GitHub est injoignable ({reason}). Vérifiez la connexion, puis réessayez."
 answer = "réponse inattendue de GitHub : {reason}"
 checksum = "le téléchargement ne correspond pas à sa somme SHA-256 publiée : il n'a pas été installé."
+signature = "cette version n'est pas signée par le projet ArchiBald, ou sa signature est fausse : elle n'a pas été installée."
 no_archive = "la version {version} n'a pas d'archive pour ce système."
 archive = "archive invalide : {reason}"
 manifest = "manifeste de version invalide : {reason}"

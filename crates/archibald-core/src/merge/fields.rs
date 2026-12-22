@@ -4,25 +4,25 @@ use super::Field;
 use crate::*;
 use std::collections::HashSet;
 
-/// Entité combinée et champs en désaccord. Pour ceux-ci, `take` choisit les changements plutôt que
+/// Entité combinée et champs en désaccord. Pour ceux-ci, `take_incoming` choisit les changements plutôt que
 /// le projet. Sans base (créée des deux côtés), toute différence est un désaccord.
-pub(super) fn combine(
+pub(super) fn merge_entity(
     base: Option<&Entity>,
     target: &Entity,
     incoming: &Entity,
-    take: bool,
+    take_incoming: bool,
 ) -> (Entity, Vec<Field>) {
-    let mut merger = Merger {
-        take,
+    let mut merger = FieldMerger {
+        take_incoming,
         disputed: Vec::new(),
     };
-    let entity = merger.entity(base, target, incoming);
+    let entity = merger.merge_entity(base, target, incoming);
     merger.disputed.sort_unstable();
     (entity, merger.disputed)
 }
 
-/// Même contenu : au plus déplacées sur le graphe ou dans leur liste.
-pub(super) fn same_but_layout(a: &Entity, b: &Entity) -> bool {
+/// Même contenu : identiques, ou seulement déplacées sur le graphe ou dans leur liste.
+pub(super) fn differs_only_by_layout(a: &Entity, b: &Entity) -> bool {
     let mut a = a.clone();
     match (&mut a, b) {
         (Entity::System(a), Entity::System(b)) => a.position = b.position,
@@ -31,17 +31,21 @@ pub(super) fn same_but_layout(a: &Entity, b: &Entity) -> bool {
         (Entity::Attribute(a), Entity::Attribute(b)) => a.order = b.order,
         (Entity::Method(a), Entity::Method(b)) => a.order = b.order,
         (Entity::Parameter(a), Entity::Parameter(b)) => a.order = b.order,
+        (Entity::IoValue(a), Entity::IoValue(b)) => a.order = b.order,
         _ => {}
     }
     a == *b
 }
 
-struct Merger {
-    take: bool,
+struct FieldMerger {
+    take_incoming: bool,
     disputed: Vec<Field>,
 }
 
-macro_rules! combine_fields {
+/// Fusionne les champs énumérés d'une variante d'[`Entity`], chacun signalé sous son [`Field`]. Une
+/// macro, car Rust ne sait pas parcourir les champs d'une structure ; ceux qui n'y figurent pas
+/// (les identifiants) restent ceux du projet.
+macro_rules! merge_fields {
     ($self:ident, $variant:ident, $base:ident, $target:ident, $incoming:ident,
      $($($path:ident).+ => $field:ident),* $(,)?) => {{
         let base = match $base {
@@ -49,7 +53,7 @@ macro_rules! combine_fields {
             _ => None,
         };
         let mut out = $target.clone();
-        $(out.$($path).+ = $self.pick(
+        $(out.$($path).+ = $self.merge_field(
             Field::$field,
             base.map(|b| &b.$($path).+),
             &$target.$($path).+,
@@ -59,8 +63,8 @@ macro_rules! combine_fields {
     }};
 }
 
-impl Merger {
-    fn pick<T: Clone + PartialEq>(
+impl FieldMerger {
+    fn merge_field<T: Clone + PartialEq>(
         &mut self,
         field: Field,
         base: Option<&T>,
@@ -78,21 +82,37 @@ impl Merger {
         if !self.disputed.contains(&field) {
             self.disputed.push(field);
         }
-        if self.take { incoming } else { target }.clone()
+        if self.take_incoming { incoming } else { target }.clone()
     }
 
-    fn entity(&mut self, base: Option<&Entity>, target: &Entity, incoming: &Entity) -> Entity {
+    fn merge_entity(
+        &mut self,
+        base: Option<&Entity>,
+        target: &Entity,
+        incoming: &Entity,
+    ) -> Entity {
         match (target, incoming) {
-            (Entity::System(t), Entity::System(i)) => combine_fields!(self, System, base, t, i,
+            (Entity::System(t), Entity::System(i)) => merge_fields!(self, System, base, t, i,
                 parent => Owner,
                 name => Name,
                 description => Description,
                 strict_dependencies => StrictDependencies,
                 position => Position,
+                kind => Kind,
+                comment => Comment,
+                links => Links,
+                target => Target,
+                input => Input,
+                output => Output,
+                schedule => Schedule,
+                recurrence => Recurrence,
+                http_method => HttpMethod,
+                route => Route,
+                destination => Destination,
             )
             .into(),
             (Entity::MetadataField(t), Entity::MetadataField(i)) => {
-                let mut out = combine_fields!(self, MetadataField, base, t, i,
+                let mut out = merge_fields!(self, MetadataField, base, t, i,
                     owner => Owner,
                     name => Name,
                     description => Description,
@@ -104,52 +124,58 @@ impl Merger {
                     Some(Entity::MetadataField(base)) => Some(&base.kind),
                     _ => None,
                 };
-                out.kind = self.kind(base, &t.kind, &i.kind);
+                out.kind = self.merge_metadata_kind(base, &t.kind, &i.kind);
                 out.into()
             }
             (Entity::MetadataValue(t), Entity::MetadataValue(i)) => {
-                combine_fields!(self, MetadataValue, base, t, i, content => Content).into()
+                merge_fields!(self, MetadataValue, base, t, i, content => Content).into()
             }
             (Entity::Dependency(t), Entity::Dependency(i)) => {
-                combine_fields!(self, Dependency, base, t, i,
+                merge_fields!(self, Dependency, base, t, i,
                     from => From,
                     to => To,
                     description => Description,
                 )
                 .into()
             }
-            (Entity::Class(t), Entity::Class(i)) => combine_fields!(self, Class, base, t, i,
+            (Entity::Class(t), Entity::Class(i)) => merge_fields!(self, Class, base, t, i,
                 system => Owner,
                 name => Name,
                 description => Description,
                 attributes_exhaustive => AttributesExhaustive,
                 methods_exhaustive => MethodsExhaustive,
                 position => Position,
+                kind => Kind,
+                comment => Comment,
+                links => Links,
             )
             .into(),
             (Entity::Attribute(t), Entity::Attribute(i)) => {
-                combine_fields!(self, Attribute, base, t, i,
+                merge_fields!(self, Attribute, base, t, i,
                     class => Owner,
                     name => Name,
                     description => Description,
+                    comment => Comment,
                     spec.ty => Type,
                     spec.passing => Passing,
                     order => Order,
                 )
                 .into()
             }
-            (Entity::Method(t), Entity::Method(i)) => combine_fields!(self, Method, base, t, i,
+            (Entity::Method(t), Entity::Method(i)) => merge_fields!(self, Method, base, t, i,
                 class => Owner,
                 name => Name,
                 description => Description,
+                comment => Comment,
                 order => Order,
             )
             .into(),
             (Entity::Parameter(t), Entity::Parameter(i)) => {
-                combine_fields!(self, Parameter, base, t, i,
+                merge_fields!(self, Parameter, base, t, i,
                     method => Owner,
                     name => Name,
                     description => Description,
+                    comment => Comment,
                     spec.ty => Type,
                     spec.passing => Passing,
                     order => Order,
@@ -157,19 +183,31 @@ impl Merger {
                 .into()
             }
             (Entity::ReturnValue(t), Entity::ReturnValue(i)) => {
-                combine_fields!(self, ReturnValue, base, t, i,
+                merge_fields!(self, ReturnValue, base, t, i,
                     description => Description,
+                    comment => Comment,
                     spec.ty => Type,
                     spec.passing => Passing,
                 )
                 .into()
             }
+            (Entity::IoValue(t), Entity::IoValue(i)) => merge_fields!(self, IoValue, base, t, i,
+                owner => Owner,
+                direction => Direction,
+                name => Name,
+                description => Description,
+                comment => Comment,
+                spec.ty => Type,
+                spec.passing => Passing,
+                order => Order,
+            )
+            .into(),
             // Impossible : le type d'entité fait partie de l'identifiant.
             _ => target.clone(),
         }
     }
 
-    fn kind(
+    fn merge_metadata_kind(
         &mut self,
         base: Option<&MetadataKind>,
         target: &MetadataKind,
@@ -182,13 +220,15 @@ impl Merger {
                     Some(Enumeration(options)) => options.as_slice(),
                     _ => &[],
                 };
-                Enumeration(self.options(base, t, i))
+                Enumeration(self.merge_options(base, t, i))
             }
-            _ => self.pick(Field::Kind, base, target, incoming),
+            _ => self.merge_field(Field::Kind, base, target, incoming),
         }
     }
 
-    fn options(
+    /// Option par option plutôt qu'en bloc : deux côtés qui ajoutent chacun une option ne sont pas
+    /// en désaccord.
+    fn merge_options(
         &mut self,
         base: &[MetadataOption],
         target: &[MetadataOption],
@@ -228,7 +268,7 @@ impl Merger {
                 // `None` vaut « absente » : ajout, retrait et renommage suivent la même règle.
                 let (base, target, incoming) =
                     (find(base, id), find(target, id), find(incoming, id));
-                self.pick(Field::Kind, Some(&base), &target, &incoming)
+                self.merge_field(Field::Kind, Some(&base), &target, &incoming)
             })
             .collect()
     }

@@ -63,7 +63,10 @@ redémarrer Claude Desktop :
 |---|---|
 | `get_overview` | Arborescence, identifiants, dépendances, révision |
 | `get_specs` | Specs complètes d'un système, en Markdown ou JSON |
-| `search` | Recherche dans les noms et descriptions |
+| `search` | Recherche dans les noms, descriptions, commentaires, routes et destinations |
+| `get_entry_points` | Tâches et endpoints HTTP, sous les systèmes qui les contiennent |
+| `get_exit_points` | Appels HTTP, fichiers, messages et notifications, de même |
+| `get_references` | Où un système est référencé depuis d'autres graphes |
 | `get_diagnostics` | Incohérences des specs |
 | `get_history` | Commits de la version principale ou d'une transaction |
 | `begin_transaction` | Ouvrir une transaction (le premier commit en ouvre une au besoin) |
@@ -74,7 +77,7 @@ redémarrer Claude Desktop :
 | `discard_transaction` | Abandonner une transaction ouverte par une IA |
 | `apply_transaction` | Fusionner dans la version principale (seulement avec `--allow-apply`) |
 
-Avec `--read-only`, seuls les cinq premiers outils existent. Les specs sont aussi des ressources :
+Avec `--read-only`, seuls les huit premiers outils existent. Les specs sont aussi des ressources :
 `archibald://specs` et `archibald://specs/<id du système>`.
 
 Les lectures portent sur la transaction en cours de l'IA, sinon sur la version principale ; chaque
@@ -84,3 +87,30 @@ nommés doit être confirmée par l'IA (`confirm_cascade`). L'IA ne peut ni soum
 appliquer une transaction que vous avez ouverte.
 
 Un commit appliqué, y compris celui d'une IA, s'annule depuis l'historique de l'application.
+
+## Ce que le serveur demande à l'IA
+
+`commit_changes` crée et modifie tous les genres de nœuds (système, application, externe, action,
+tâche, endpoint HTTP, appel HTTP, fichier, message, notification, référence), de classes (classe,
+structure, énumération), les entrées et sorties typées, les collections (`{"list": …}`,
+`{"map": {"key": …, "value": …}}`), les commentaires et les liens de contexte. Un chemin local n'est
+accepté que pour un projet en fichier (SQLite). Une dépendance demandée vers ou depuis une référence
+relie sa cible.
+
+Points de sortie : `route` porte l'adresse d'un appel HTTP (`http_call`), `destination` le chemin d'un
+fichier (`file`), le canal d'un message (`message`) ou le moyen et le destinataire d'une notification
+(`notification`). `input` est ce qui part ; seul l'appel a un `output`, sa réponse. Un champ donné au
+mauvais genre est refusé, et l'erreur dit lequel employer.
+
+Les consignes du serveur demandent à l'IA :
+
+- d'employer toujours le nœud le plus précis : une tâche planifiée est une tâche, une route HTTP un
+  endpoint, un appel vers une API un appel HTTP, un document produit un fichier, un envoi à un autre
+  programme un message, une personne prévenue une notification, un service tiers un système externe,
+  une donnée sans comportement une structure, une valeur parmi un ensemble fini une énumération ;
+- de relier chaque point de sortie à ce qu'il sollicite, souvent un système externe, par une
+  dépendance, et de ne pas en créer pour la base de données ni pour les journaux techniques ;
+- de ne jamais recopier un système d'un autre graphe, mais d'y placer une référence ;
+- d'écrire de façon à réduire la charge cognitive du lecteur, avec des termes précis ;
+- de laisser le langage naturel s'exprimer dans les commentaires et les entrées et sorties ;
+- de respecter les listes marquées exhaustives.

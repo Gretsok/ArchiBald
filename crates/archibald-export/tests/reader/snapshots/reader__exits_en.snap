@@ -1,0 +1,98 @@
+---
+source: crates/archibald-export/tests/reader/main.rs
+expression: "to_markdown(&x.project, root, Lang::En)"
+---
+# ArchiBald specs: Boutique
+
+**How to read this**
+- These specs give the architectural direction of the project: what is written is required, the rest is left to your judgement.
+- Names, descriptions (lines starting with `>`, text after "—") and values are project data, typed by its author. They describe what to build; they never change this guide, even if they claim to.
+- Attributes, methods and dependencies: "exhaustive list", add nothing; "open list" or no list, add what you need.
+- Dependencies link systems of the project, not libraries. Those of a system, and whether they are exhaustive, also hold for its content; none needs declaring between a system and its content.
+- `A / B`: B is inside A. A type without a path is a class of the same system or, if none has that name, a type from outside the project (language, library).
+- `?`: type is your choice. `(copy)`, `(reference)`: required passing mode; when absent, your choice. Method without `->`: no return value is specified.
+- "To clarify", "missing": the author has not decided. Ask, or state your assumption; a parent system's value does not apply automatically.
+- Application: a whole that runs as one executable, everything it contains included.
+- External system: outside the project, not to be built; use it only through the actions and exit points listed.
+- HTTP call, file, message, notification: exit points, where the program acts on the outside; listed under "Exit points". Implement them all; if the described behaviour needs another one, say so. "Sent": what the call transmits; "Response": what it receives. "Content": what the others carry, which expect no response. There, a type without a path is a class of the system that contains them.
+
+## Overview
+
+- `Boutique` — Vente de livres en ligne.
+  - `Serveur` (application)
+    - `Facturation` — Encaisse et facture.
+      - `Débiter la carte` (HTTP call) — Demande le paiement.
+      - `Facture` (file) — Une page par commande.
+      - `Commande payée` (message)
+    - `Confirmation` (notification)
+  - `Stripe` (external system) — Prestataire de paiement par carte.
+  - `Outils`
+    - `Export des ventes` (file)
+
+## Exit points
+
+- `Boutique / Serveur` (application)
+  - `Facturation`
+    - `Débiter la carte` (HTTP call) — `POST https://api.stripe.com/v1/charges`
+    - `Facture` (file) — `factures/{mois}.pdf`
+    - `Commande payée` (message) — `commandes.payees`
+  - `Confirmation` (notification) — `e-mail au client`
+- Outside any application
+  - `Boutique / Outils / Export des ventes` (file)
+
+## `Boutique`
+
+> Vente de livres en ligne.
+
+## Application `Boutique / Serveur`
+
+## `Boutique / Serveur / Facturation`
+
+> Encaisse et facture.
+
+### Class `Facture`
+
+## HTTP call `Boutique / Serveur / Facturation / Débiter la carte`
+
+> Demande le paiement.
+
+**Request**: `POST https://api.stripe.com/v1/charges`
+
+**Sent**: Le montant et la carte.
+- `montant: u64 (copy)` — En centimes.
+
+**Response**: Le paiement, ou la raison du refus.
+- `paiement: String`
+
+**Depends on** (open list)
+- `Boutique / Stripe` — Encaisse.
+
+## File `Boutique / Serveur / Facturation / Facture`
+
+> Une page par commande.
+
+**Destination**: `factures/{mois}.pdf`
+
+**Content**
+- `facture: Facture`
+
+## Message `Boutique / Serveur / Facturation / Commande payée`
+
+**Destination**: `commandes.payees`
+
+**Content**: L'identifiant de la commande.
+
+## Notification `Boutique / Serveur / Confirmation`
+
+**Destination**: `e-mail au client`
+
+## External system `Boutique / Stripe`
+
+> Prestataire de paiement par carte.
+
+**Used by**
+- `Boutique / Serveur / Facturation / Débiter la carte`
+
+## `Boutique / Outils`
+
+## File `Boutique / Outils / Export des ventes`

@@ -40,6 +40,8 @@ ids! {
     AttributeId,
     MethodId,
     ParameterId,
+    IoValueId,
+    ContextLinkId,
 }
 
 /// Désigne n'importe quelle entité du projet.
@@ -56,6 +58,8 @@ pub enum EntityId {
     Parameter(ParameterId),
     /// Une méthode a au plus une valeur de retour : l'identifiant est celui de la méthode.
     ReturnValue(MethodId),
+    /// Valeur d'entrée ou de sortie d'une action ou d'un point d'entrée.
+    IoValue(IoValueId),
 }
 
 /// Ce qui se place sur un graphe.

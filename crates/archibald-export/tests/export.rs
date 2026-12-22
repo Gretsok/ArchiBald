@@ -1,7 +1,7 @@
 //! Tests de l'export : projet riche et projet vide, en français et en anglais, plus des cas ciblés.
 
 use archibald_core::*;
-use archibald_export::{describe, to_json, to_markdown};
+use archibald_export::{describe_diagnostic, to_json, to_markdown};
 use archibald_i18n::Lang;
 use uuid::Uuid;
 
@@ -25,6 +25,17 @@ fn system(
         description: description.into(),
         strict_dependencies: false,
         position: Position::new(x, y),
+        kind: archibald_core::SystemKind::Standard,
+        comment: String::new(),
+        links: Vec::new(),
+        target: None,
+        input: String::new(),
+        output: String::new(),
+        schedule: String::new(),
+        recurrence: String::new(),
+        http_method: archibald_core::HttpMethod::Unspecified,
+        route: String::new(),
+        destination: String::new(),
     }
 }
 
@@ -37,6 +48,9 @@ fn class(n: u128, system: SystemId, name: &str, x: f32, y: f32) -> Class {
         attributes_exhaustive: false,
         methods_exhaustive: false,
         position: Position::new(x, y),
+        kind: archibald_core::ClassKind::Class,
+        comment: String::new(),
+        links: Vec::new(),
     }
 }
 
@@ -48,6 +62,7 @@ fn attribute(n: u128, class: ClassId, name: &str, order: i32, spec: TypeSpec) ->
         description: String::new(),
         spec,
         order,
+        comment: String::new(),
     }
 }
 
@@ -214,6 +229,7 @@ fn rich() -> Rich {
         name: "calculer".into(),
         description: "Total du panier.".into(),
         order: 0,
+        comment: String::new(),
     };
     let rate = Parameter {
         id: ParameterId(uuid(401)),
@@ -222,6 +238,7 @@ fn rich() -> Rich {
         description: "TVA applicable.".into(),
         spec: spec(external("f32"), Passing::Copy),
         order: 1,
+        comment: String::new(),
     };
     let items = Parameter {
         id: ParameterId(uuid(402)),
@@ -230,11 +247,13 @@ fn rich() -> Rich {
         description: String::new(),
         spec: spec(TypeRef::Class(product.id), Passing::Reference),
         order: 0,
+        comment: String::new(),
     };
     let result = ReturnValue {
         method: compute.id,
         description: "Montant TTC.".into(),
         spec: spec(TypeRef::Class(money.id), Passing::Unspecified),
+        comment: String::new(),
     };
 
     let mut entities: Vec<Entity> = vec![
@@ -340,7 +359,7 @@ fn json_is_valid_versioned_and_language_independent() {
     let r = rich();
     let text = to_json(&r.project, r.root);
     let value: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-    assert_eq!(value["format_version"], 1);
+    assert_eq!(value["format_version"], 2);
     assert_eq!(
         value["system"]["children"].as_array().map(Vec::len),
         Some(4)
@@ -493,11 +512,11 @@ fn describe_gives_severity_path_and_message() {
         },
     };
     assert_eq!(
-        describe(&r.project, &diagnostic, Lang::Fr),
+        describe_diagnostic(&r.project, &diagnostic, Lang::Fr),
         "[erreur] Boutique / Catalogue / Recherche : métadonnée obligatoire « Équipe » non renseignée"
     );
     assert_eq!(
-        describe(&r.project, &diagnostic, Lang::En),
+        describe_diagnostic(&r.project, &diagnostic, Lang::En),
         "[error] Boutique / Catalogue / Recherche: required metadata \"Équipe\" is not filled in"
     );
 }
@@ -517,6 +536,22 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
         DiagnosticKind::DependencyCycle {
             systems: vec![r.catalog, r.payment],
         },
+        DiagnosticKind::MissingIo,
+        DiagnosticKind::MissingSchedule,
+        DiagnosticKind::MissingRoute,
+        DiagnosticKind::MissingDestination,
+        DiagnosticKind::ExitPointOutsideApplication,
+        DiagnosticKind::EmptyEnumeration,
+        DiagnosticKind::EntryPointOutsideApplication,
+        DiagnosticKind::LinkOutsideProject {
+            link: ContextLinkId(uuid(500)),
+        },
+        DiagnosticKind::LinkToLocalFile {
+            link: ContextLinkId(uuid(500)),
+        },
+        DiagnosticKind::LinkUnsupported {
+            link: ContextLinkId(uuid(500)),
+        },
     ];
     let targets = [
         EntityId::System(r.catalog),
@@ -529,6 +564,7 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
         EntityId::MetadataField(MetadataFieldId(uuid(110))),
         EntityId::MetadataValue(r.catalog, MetadataFieldId(uuid(110))),
         EntityId::System(SystemId(uuid(404))),
+        EntityId::IoValue(IoValueId(uuid(404))),
     ];
     for lang in Lang::ALL {
         for kind in &kinds {
@@ -538,7 +574,7 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
                     target,
                     kind: kind.clone(),
                 };
-                let text = describe(&r.project, &d, lang);
+                let text = describe_diagnostic(&r.project, &d, lang);
                 assert!(!text.contains('{') && !text.contains("export."), "{text}");
                 assert!(!text.contains('\n'), "{text}");
             }
@@ -550,7 +586,29 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
         kind: DiagnosticKind::MissingName,
     };
     assert_eq!(
-        describe(&r.project, &d, Lang::En),
+        describe_diagnostic(&r.project, &d, Lang::En),
         "[info] Boutique / Catalogue / Produit / prix: empty name"
     );
+}
+
+#[test]
+fn system_label_names_the_kind_and_follows_references() {
+    let root = system(1, None, "P", 0.0, 0.0, "");
+    let mut app = system(2, Some(root.id), "Serveur", 0.0, 0.0, "");
+    app.kind = SystemKind::Application;
+    let plain = system(3, Some(root.id), "Compta", 0.0, 0.0, "");
+    let mut reference = system(4, Some(app.id), "", 0.0, 0.0, "");
+    reference.kind = SystemKind::Reference;
+    reference.target = Some(plain.id);
+    let p = Project::from_entities([
+        root.into(),
+        app.clone().into(),
+        plain.clone().into(),
+        reference.clone().into(),
+    ])
+    .expect("root");
+    use archibald_export::system_label;
+    assert_eq!(system_label(&p, app.id, Lang::Fr), "Serveur (application)");
+    assert_eq!(system_label(&p, plain.id, Lang::Fr), "Compta");
+    assert_eq!(system_label(&p, reference.id, Lang::En), "→ P / Compta");
 }

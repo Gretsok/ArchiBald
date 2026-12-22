@@ -2,7 +2,8 @@
 //! polices ne changent.
 
 use crate::{
-    layout::{Face, Line, Measure, NodeLayout, Tone, wrap},
+    layout::{Face, LABEL_SPACING, Line, Measure, NodeLayout, wrap},
+    paint::tone_color,
     theme::{self, Palette},
 };
 use egui::{
@@ -26,8 +27,9 @@ pub fn step_zoom(step: i32) -> f32 {
 pub fn family(face: Face) -> FontFamily {
     match face {
         Face::Sans => FontFamily::Proportional,
-        Face::Medium => theme::medium(),
-        Face::Title => theme::display(),
+        Face::Medium => theme::medium_font(),
+        Face::Strong | Face::Label => theme::semibold_font(),
+        Face::Title => theme::title_font(),
         Face::Mono => FontFamily::Monospace,
     }
 }
@@ -55,10 +57,16 @@ impl NodeText {
     }
 
     /// De loin : le nom seul, à une taille lisible, centré dans `room` (en pixels d'écran).
+    /// Le nom de loin est déjà prêt pour ce palier.
+    pub fn named_at(&self, step: i32) -> bool {
+        self.step == Some((step, true))
+    }
+
     pub fn name(
         &mut self,
         m: &mut FontMeasure<'_>,
         name: &str,
+        face: Face,
         step: i32,
         room: Vec2,
         color: Color32,
@@ -69,23 +77,31 @@ impl NodeText {
         self.step = Some((step, true));
         self.galleys.clear();
         let size = (step_zoom(step) * 24.0).clamp(9.0, 15.0).round();
-        let Some((lines, size)) = fit_name(name, size, room, m) else {
+        let Some((lines, size, _)) = fit_name(name, face, size, room, m) else {
             return;
         };
-        let font = FontId::new(size, theme::display());
+        let font = FontId::new(size, family(face));
         let mut job = LayoutJob::simple(lines.join("\n"), font, color, f32::INFINITY);
         job.halign = Align::Center;
         self.galleys.push(m.ctx.fonts_mut(|f| f.layout_job(job)));
     }
 }
 
+/// Vrai si `name` s'écrit en entier dans `room` à ce palier, sans rien abréger.
+pub fn fits_whole(m: &mut dyn Measure, name: &str, face: Face, step: i32, room: Vec2) -> bool {
+    let size = (step_zoom(step) * 24.0).clamp(9.0, 15.0).round();
+    matches!(fit_name(name, face, size, room, m), Some((_, _, true)))
+}
+
 /// Le nom entier, quitte à l'écrire un peu plus petit ; abrégé seulement si rien d'autre ne tient.
+/// Le booléen dit si le nom est entier.
 fn fit_name(
     name: &str,
+    face: Face,
     wanted: f32,
     room: Vec2,
     m: &mut dyn Measure,
-) -> Option<(Vec<String>, f32)> {
+) -> Option<(Vec<String>, f32, bool)> {
     const SMALLEST: f32 = 7.0;
     let mut fallback = None;
     let mut size = wanted;
@@ -93,10 +109,10 @@ fn fit_name(
         // Le jambage peut mordre d'un pixel sur la marge.
         let rows = (((room.y + 2.0) / (size * 1.3)).floor() as usize).min(3);
         if rows > 0 && room.x >= size * 2.2 {
-            let (lines, cut) = wrap(name, Face::Title, size, room.x - 0.5, rows, m);
+            let (lines, cut) = wrap(name, face, size, room.x - 0.5, rows, m);
             let whole = !cut && !is_torn(name, &lines);
             if whole {
-                return Some((lines, size));
+                return Some((lines, size, true));
             }
             fallback.get_or_insert((lines, size));
         }
@@ -106,11 +122,11 @@ fn fit_name(
     // Un mot abrégé se lit mieux qu'un mot déchiré sur deux lignes.
     let rows = (((room.y + 2.0) / (size * 1.3)).floor() as usize).clamp(1, 3);
     let found = (1..=rows).rev().find_map(|rows| {
-        let (lines, _) = wrap(name, Face::Title, size, room.x - 0.5, rows, m);
+        let (lines, _) = wrap(name, face, size, room.x - 0.5, rows, m);
         let clean = rows == 1 || !is_torn(name, &lines);
         clean.then_some(lines)
     });
-    found.map(|lines| (lines, size))
+    found.map(|lines| (lines, size, false))
 }
 
 /// Vrai si un mot est coupé en plein milieu entre deux de ces lignes, tirées de `name`.
@@ -135,13 +151,13 @@ fn layout_line(ctx: &Context, line: &Line, zoom: f32, p: &Palette) -> Arc<Galley
         ..LayoutJob::default()
     };
     for span in &line.spans {
-        let color = match span.tone {
-            Tone::Ink => p.ink,
-            Tone::Soft => p.ink_soft,
-            Tone::Pencil => p.pencil,
-        };
+        let color = tone_color(p, span.tone);
         let font = FontId::new(line.size * zoom, family(span.face));
-        job.append(&span.text, 0.0, TextFormat::simple(font, color));
+        let mut format = TextFormat::simple(font, color);
+        if span.face == Face::Label {
+            format.extra_letter_spacing = LABEL_SPACING * line.size * zoom;
+        }
+        job.append(&span.text, 0.0, format);
     }
     ctx.fonts_mut(|f| f.layout_job(job))
 }
@@ -176,10 +192,16 @@ pub struct FontMeasure<'a> {
 impl Measure for FontMeasure<'_> {
     fn advance(&mut self, face: Face, c: char) -> f32 {
         const SIZE: f32 = 48.0;
-        *self.advances.0.entry((face, c)).or_insert_with(|| {
+        let spacing = if face == Face::Label {
+            LABEL_SPACING
+        } else {
+            0.0
+        };
+        let advance = *self.advances.0.entry((face, c)).or_insert_with(|| {
             let font = FontId::new(SIZE, family(face));
             self.ctx.fonts_mut(|f| f.glyph_width(&font, c)) / SIZE
-        })
+        });
+        advance + spacing
     }
 }
 
@@ -200,7 +222,16 @@ mod tests {
     #[test]
     fn far_names_shrink_before_they_are_cut() {
         use crate::layout::tests::Fixed;
-        let fit = |name, width, height| fit_name(name, 10.0, egui::vec2(width, height), &mut Fixed);
+        let fit = |name, width, height| {
+            fit_name(
+                name,
+                Face::Title,
+                10.0,
+                egui::vec2(width, height),
+                &mut Fixed,
+            )
+            .map(|(lines, size, _)| (lines, size))
+        };
         let lines = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(fit("Stock", 60.0, 14.0), Some((lines(&["Stock"]), 10.0)));
         assert_eq!(

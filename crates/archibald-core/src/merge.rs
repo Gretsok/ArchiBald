@@ -20,7 +20,7 @@ pub enum Field {
     Owner,
     Position,
     StrictDependencies,
-    /// Type et options d'un champ de métadonnées.
+    /// Genre d'un système ou d'une classe ; type et options d'un champ de métadonnées.
     Kind,
     Required,
     /// Portée d'un champ de métadonnées : transmis au contenu ou propre.
@@ -34,6 +34,22 @@ pub enum Field {
     MethodsExhaustive,
     Type,
     Passing,
+    /// Notes libres en langage naturel.
+    Comment,
+    /// Liens de contexte, fusionnés en bloc.
+    Links,
+    /// Cible d'une référence.
+    Target,
+    Input,
+    Output,
+    Schedule,
+    Recurrence,
+    HttpMethod,
+    Route,
+    /// Où va ce qui sort d'un point de sortie.
+    Destination,
+    /// Entrée ou sortie.
+    Direction,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,5 +102,5 @@ pub fn merge(
     changes: &ChangeSet,
     resolutions: &Resolutions,
 ) -> Result<ChangeSet, Vec<Conflict>> {
-    engine::run(target, changes, resolutions)
+    engine::compute_merge(target, changes, resolutions)
 }

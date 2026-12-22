@@ -1,12 +1,11 @@
 //! Description d'un conflit de fusion pour l'utilisateur.
 
-use crate::changes::{Ctx, diff, fields_of};
-use crate::view::fill;
+use crate::changes::{EntityDescriber, displayed_fields};
 use archibald_core::{CommandError, Conflict, ConflictKind, Entity, Field, Project};
 use archibald_i18n::Lang;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConflictText {
+pub struct ConflictDescription {
     /// Ce qui est en conflit, p. ex. « Classe Boutique / Panier ».
     pub title: String,
     pub reason: String,
@@ -16,32 +15,40 @@ pub struct ConflictText {
     pub incoming: String,
 }
 
-pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> ConflictText {
-    let ctx = Ctx {
+pub fn describe_conflict(
+    project: &Project,
+    conflict: &Conflict,
+    lang: Lang,
+) -> ConflictDescription {
+    let describer = EntityDescriber {
         projects: vec![project],
         lang,
     };
-    let any = conflict
+    let entity = conflict
         .target
         .as_ref()
         .or(conflict.incoming.as_ref())
         .or(conflict.base.as_ref());
-    let title = any.map_or_else(|| "?".to_owned(), |e| ctx.title_of(e));
+    let title = entity.map_or_else(|| "?".to_owned(), |e| describer.entity_title(e));
     let label = |fields: &[Field]| {
         fields
             .iter()
-            .map(|f| ctx.label_of(*f))
+            .map(|f| {
+                entity.map_or_else(
+                    || describer.usual_field_label(*f),
+                    |e| describer.field_label(e, *f),
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
     let reason = match &conflict.kind {
         ConflictKind::BothChanged(fields) => {
-            fill(lang, "export.conflict_both", &[("fields", &label(fields))])
+            lang.tr_with("export.conflict_both", &[("fields", &label(fields))])
         }
         ConflictKind::DeletedInTarget => lang.tr("export.conflict_deleted_main").to_owned(),
         ConflictKind::DeletedInChanges => lang.tr("export.conflict_deleted_incoming").to_owned(),
-        ConflictKind::Invalid(e) => fill(
-            lang,
+        ConflictKind::Invalid(e) => lang.tr_with(
             "export.conflict_invalid",
             &[("reason", error_text(e, lang))],
         ),
@@ -54,15 +61,14 @@ pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> 
         let fields: Vec<Field> = match &conflict.kind {
             ConflictKind::BothChanged(f) => f.clone(),
             _ => match &conflict.base {
-                Some(base) => {
-                    let changed = diff(&ctx, base, entity);
-                    fields_of(entity)
-                        .iter()
-                        .copied()
-                        .filter(|f| changed.iter().any(|c| c.label == ctx.label_of(*f)))
-                        .collect()
-                }
-                None => fields_of(entity).to_vec(),
+                Some(base) => displayed_fields(entity)
+                    .iter()
+                    .copied()
+                    .filter(|f| {
+                        describer.field_value(base, *f) != describer.field_value(entity, *f)
+                    })
+                    .collect(),
+                None => displayed_fields(entity).to_vec(),
             },
         };
         if fields.is_empty() {
@@ -71,19 +77,21 @@ pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> 
         fields
             .iter()
             .map(|f| {
-                let value = ctx
-                    .value_of(entity, *f)
+                let value = describer
+                    .field_value(entity, *f)
                     .unwrap_or_else(|| lang.tr("export.empty_value").to_owned());
-                fill(
-                    lang,
+                lang.tr_with(
                     "export.labeled",
-                    &[("label", ctx.label_of(*f)), ("value", &value)],
+                    &[
+                        ("label", describer.field_label(entity, *f)),
+                        ("value", &value),
+                    ],
                 )
             })
             .collect::<Vec<_>>()
             .join(lang.tr("export.join_groups"))
     };
-    ConflictText {
+    ConflictDescription {
         title,
         reason,
         main: shown(&conflict.target),
@@ -104,6 +112,11 @@ fn error_text(e: &CommandError, lang: Lang) -> &'static str {
         CommandError::MetadataNotApplicable => "export.err_metadata_not_applicable",
         CommandError::MetadataTypeMismatch => "export.err_metadata_mismatch",
         CommandError::OwnerIsFixed => "export.err_owner_fixed",
+        CommandError::KindNotAllowedHere => "export.err_kind_not_allowed",
+        CommandError::InvalidReference => "export.err_invalid_reference",
+        CommandError::ReferenceAboveTarget => "export.err_reference_above_target",
+        CommandError::ReferenceNotAnEndpoint => "export.err_reference_endpoint",
+        CommandError::TypeTooDeep => "export.err_type_too_deep",
     };
     lang.tr(key)
 }

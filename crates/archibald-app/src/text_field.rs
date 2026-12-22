@@ -11,7 +11,7 @@ use egui::{
 };
 
 /// Ce dont un champ a besoin pour vivre : les saisies en cours et le champ qui attend le focus.
-pub struct FieldState<'a> {
+pub struct FieldEditing<'a> {
     pub drafts: &'a mut Drafts,
     pub focus: &'a mut Option<FieldKey>,
 }
@@ -33,6 +33,7 @@ pub struct Field<'a> {
     /// Garder le focus après Entrée, pour enchaîner les ajouts.
     repeat: bool,
     strong: bool,
+    font: Option<egui::FontSelection>,
 }
 
 impl<'a> Field<'a> {
@@ -45,6 +46,7 @@ impl<'a> Field<'a> {
             multiline: false,
             repeat: false,
             strong: false,
+            font: None,
         }
     }
 
@@ -70,7 +72,13 @@ impl<'a> Field<'a> {
         self
     }
 
-    pub fn show(self, ui: &mut Ui, state: &mut FieldState<'_>) -> Response {
+    /// Police du texte saisi (chasse fixe pour une route, un type).
+    pub fn font(mut self, font: impl Into<egui::FontSelection>) -> Self {
+        self.font = Some(font.into());
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui, state: &mut FieldEditing<'_>) -> Response {
         let key = self.key;
         let id = key.id();
         let mut text = state.drafts.text(key).unwrap_or(self.value).to_owned();
@@ -95,8 +103,14 @@ impl<'a> Field<'a> {
         } else {
             TextEdit::singleline(&mut text)
         };
+        if let Some(font) = self.font {
+            edit = edit.font(font);
+        }
         let margin = if self.strong {
-            edit = edit.font(egui::FontId::new(18.0, archibald_canvas::theme::display()));
+            edit = edit.font(egui::FontId::new(
+                18.0,
+                archibald_canvas::theme::title_font(),
+            ));
             egui::Margin::symmetric(10, 6)
         } else {
             widgets::field_margin()
@@ -115,7 +129,7 @@ impl<'a> Field<'a> {
         if wanted {
             response.scroll_to_me(Some(Align::Center));
         }
-        settle(ui, &response, key, text, state.drafts);
+        update_draft(ui, &response, key, text, state.drafts);
         if self.repeat && enter && response.lost_focus() {
             response.request_focus();
         }
@@ -124,7 +138,13 @@ impl<'a> Field<'a> {
 }
 
 /// Met à jour le brouillon d'après ce qui vient de se passer dans le champ.
-pub fn settle(ui: &Ui, response: &Response, key: FieldKey, text: String, drafts: &mut Drafts) {
+pub fn update_draft(
+    ui: &Ui,
+    response: &Response,
+    key: FieldKey,
+    text: String,
+    drafts: &mut Drafts,
+) {
     if response.changed() {
         drafts.edit(key, text);
     }
@@ -147,7 +167,7 @@ pub fn focus_and_select(ui: &Ui, id: Id, text: &str) {
 }
 
 /// Valide le brouillon dont le champ n'est plus affiché ou n'a plus le focus.
-pub fn validate_orphans(ctx: &egui::Context, drafts: &mut Drafts) {
+pub fn validate_unfocused_draft(ctx: &egui::Context, drafts: &mut Drafts) {
     let orphan = drafts
         .active()
         .is_some_and(|d| !ctx.memory(|m| m.has_focus(d.key.id())));
