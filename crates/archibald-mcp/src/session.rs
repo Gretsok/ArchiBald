@@ -794,7 +794,9 @@ fn report(
         .filter(|(user, _, class)| after.class(*class).is_none() && after.get(*user).is_some())
         .map(|(user, ..)| user)
         .collect();
-    let unlinked = unlinked.into_iter().map(|user| view::named(after, user).into());
+    let unlinked = unlinked
+        .into_iter()
+        .map(|user| view::named(after, user).into());
     add("types_turned_into_text", unlinked.collect());
 
     // Déplacer ou retyper peut priver une dépendance de sa raison d'être ; elle a pu en avoir

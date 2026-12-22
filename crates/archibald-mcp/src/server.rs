@@ -404,12 +404,7 @@ fn tools(access: Access) -> Result<Vec<Tool>, String> {
         tool::<OverviewArgs>("get_overview", "Project overview", OVERVIEW, read())?,
         tool::<SpecsArgs>("get_specs", "Read specs", SPECS, read())?,
         tool::<SearchArgs>("search", "Search the project", SEARCH, read())?,
-        tool::<EntryPointsArgs>(
-            "get_entry_points",
-            "Entry points",
-            ENTRY_POINTS,
-            read(),
-        )?,
+        tool::<EntryPointsArgs>("get_entry_points", "Entry points", ENTRY_POINTS, read())?,
         tool::<ReferencesArgs>("get_references", "References", REFERENCES, read())?,
         tool::<DiagnosticsArgs>("get_diagnostics", "Check the specs", DIAGNOSTICS, read())?,
         tool::<HistoryArgs>("get_history", "History", HISTORY, read())?,

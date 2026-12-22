@@ -153,16 +153,16 @@ pub enum LinkKindInput {
     LocalPath,
 }
 
-/// Where to learn more about the node.
+// Où en savoir plus sur le nœud.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LinkInput {
-    /// A URL, or a path relative to the folder of the project file.
+    /// URL, or path relative to the folder of the project file.
     pub target: String,
     /// Optional text shown instead of the target.
     #[serde(default)]
     pub label: String,
-    /// Default: "url" if the target has a scheme ("https://…"), else "local_path".
+    /// Default: url if the target has a scheme, else local_path.
     #[serde(default)]
     pub kind: Option<LinkKindInput>,
 }
@@ -184,7 +184,7 @@ pub struct NewAttribute {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// Free notes in natural language: details, constraints, rationale.
+    /// Free notes in natural language.
     #[serde(default)]
     pub comment: String,
     #[serde(default, rename = "type")]
@@ -267,7 +267,7 @@ pub enum Operation {
         /// Its responsibility, in a few words.
         #[serde(default)]
         description: String,
-        /// Free notes in natural language for the implementer: details, constraints, rationale.
+        /// Free notes in natural language: details, constraints, rationale.
         #[serde(default)]
         comment: String,
         #[serde(default)]
@@ -278,13 +278,13 @@ pub enum Operation {
         /// Reference only: the system it stands for.
         #[serde(default)]
         target: Option<String>,
-        /// Action, task or HTTP endpoint: what it receives, in natural language.
+        /// Action, task, HTTP endpoint: what it receives, in natural language.
         #[serde(default)]
         input: String,
-        /// Action, task or HTTP endpoint: what it produces, in natural language.
+        /// Same, what it produces.
         #[serde(default)]
         output: String,
-        /// Action, task or HTTP endpoint: typed input values, in order.
+        /// Typed input values, in order.
         #[serde(default)]
         inputs: Vec<NewIoValue>,
         /// Typed output values, in order.
@@ -303,8 +303,8 @@ pub enum Operation {
         #[serde(default)]
         route: String,
     },
-    /// Change a system; same fields as create_system. The root can be renamed (it is the project
-    /// name) but not moved. Changing the kind clears what the new kind does not have.
+    /// Change a system; same fields as create_system. The root can only be renamed. Changing the
+    /// kind clears what the new kind does not have.
     UpdateSystem {
         target: String,
         /// Move the system, with its content, into this one.
@@ -323,8 +323,7 @@ pub enum Operation {
         links: Option<Vec<LinkInput>>,
         #[serde(default)]
         strict_dependencies: Option<bool>,
-        /// New target of the reference. Named `reference_target` because `target` names the
-        /// system to change.
+        /// New target of a reference.
         #[serde(default)]
         reference_target: Option<String>,
         #[serde(default)]

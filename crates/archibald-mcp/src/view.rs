@@ -81,12 +81,18 @@ fn particulars(project: &Project, system: &System) -> String {
         SystemKind::Reference => {
             let target = system.target.map(|t| {
                 let kind = precise_label(project, EntityId::System(t));
-                format!("to {kind} \"{}\" ({t})", path_of(project, EntityId::System(t)))
+                format!(
+                    "to {kind} \"{}\" ({t})",
+                    path_of(project, EntityId::System(t))
+                )
             });
             parts.push(target.unwrap_or_else(|| "without target".into()));
         }
         SystemKind::Task => {
-            for (label, text) in [("starts", &system.schedule), ("repeats", &system.recurrence)] {
+            for (label, text) in [
+                ("starts", &system.schedule),
+                ("repeats", &system.recurrence),
+            ] {
                 if !text.trim().is_empty() {
                     parts.push(format!("{label}: {}", summary(text)));
                 }
@@ -194,7 +200,11 @@ fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize,
 
 /// « genre "chemin" », là où l'identifiant ne servirait à rien.
 pub fn named(project: &Project, id: EntityId) -> String {
-    format!("{} \"{}\"", precise_label(project, id), path_of(project, id))
+    format!(
+        "{} \"{}\"",
+        precise_label(project, id),
+        path_of(project, id)
+    )
 }
 
 pub fn entity_json(project: &Project, id: EntityId) -> Value {
@@ -248,7 +258,11 @@ pub fn search(project: &Project, query: &str, limit: usize) -> Value {
             continue;
         };
         let name = fold(name);
-        let all = format!("{name} {} {}", fold(description), fold(&more_texts(&entity)));
+        let all = format!(
+            "{name} {} {}",
+            fold(description),
+            fold(&more_texts(&entity))
+        );
         if !words.is_empty() && words.iter().all(|w| all.contains(w)) {
             let rank = if name == fold(query.trim()) {
                 0
@@ -413,7 +427,11 @@ pub fn entry_points(project: &Project, scope: SystemId) -> String {
             .take_while(|&s| s != scope)
             .collect();
         chain.reverse();
-        let shared = written.iter().zip(&chain).take_while(|(a, b)| a == b).count();
+        let shared = written
+            .iter()
+            .zip(&chain)
+            .take_while(|(a, b)| a == b)
+            .count();
         written.truncate(shared);
         for (level, &id) in chain.iter().enumerate().skip(shared) {
             write_entry(&mut out, project, id, level);
@@ -452,7 +470,11 @@ pub fn references(project: &Project, system: SystemId) -> Value {
         }
         entry
     };
-    let all: Vec<_> = project.references_to(target).into_iter().map(place).collect();
+    let all: Vec<_> = project
+        .references_to(target)
+        .into_iter()
+        .map(place)
+        .collect();
     let mut out = json!({ "system": entity_json(project, EntityId::System(target)) });
     if target != system {
         out["asked"] = entity_json(project, EntityId::System(system));
@@ -570,7 +592,10 @@ mod tests {
         let lines: Vec<_> = text.lines().skip(2).collect();
         let starts = |line: &str, start: &str| line.trim_start().starts_with(start);
         assert!(starts(lines[0], "- Backend [application"), "{text}");
-        assert!(lines[1].starts_with("  - Get invoice [HTTP endpoint"), "{text}");
+        assert!(
+            lines[1].starts_with("  - Get invoice [HTTP endpoint"),
+            "{text}"
+        );
         assert!(lines[2].starts_with("  - Purge [task"), "{text}");
         assert!(lines[3].starts_with("- Billing [system"), "{text}");
         assert!(lines[4].starts_with("  - Common [system"), "{text}");
@@ -610,6 +635,9 @@ mod tests {
     fn search_reads_comments_and_routes() {
         let p = crate::plan::tests::with_kinds();
         assert_eq!(search(&p, "cluster", 10)["results"][0]["path"], "Backend");
-        assert_eq!(search(&p, "/invoices", 10)["results"][0]["kind"], "HTTP endpoint");
+        assert_eq!(
+            search(&p, "/invoices", 10)["results"][0]["kind"],
+            "HTTP endpoint"
+        );
     }
 }

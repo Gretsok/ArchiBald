@@ -285,18 +285,20 @@ pub fn changes(names: Names, changes: &ChangeSet) -> Value {
                 let shown = fields(names, after).into_iter();
                 let shown = shown.filter(|(f, v)| {
                     // Le genre le plus simple va sans dire.
-                    let plain = *f == Field::Kind
-                        && matches!(v.as_str(), Some("standard" | "class"));
+                    let plain =
+                        *f == Field::Kind && matches!(v.as_str(), Some("standard" | "class"));
                     // Le chemin dit déjà le nom, le propriétaire et les deux bouts d'un lien.
-                    !plain && !matches!(
-                        f,
-                        Field::Position
-                            | Field::Order
-                            | Field::Name
-                            | Field::Owner
-                            | Field::From
-                            | Field::To
-                    ) && !is_default(v)
+                    !plain
+                        && !matches!(
+                            f,
+                            Field::Position
+                                | Field::Order
+                                | Field::Name
+                                | Field::Owner
+                                | Field::From
+                                | Field::To
+                        )
+                        && !is_default(v)
                 });
                 let shown: Map<_, _> = shown
                     .map(|(f, v)| (field_name(id, f).to_owned(), v))
@@ -507,21 +509,28 @@ mod tests {
         assert_eq!(endpoint["fields"]["kind"], "http_endpoint");
         assert_eq!(endpoint["fields"]["http_method"], "GET");
         assert_eq!(endpoint["fields"]["route"], "/invoices/{id}");
-        assert_eq!(at("Catalog/Billing")["fields"]["reference_target"], "Billing");
+        assert_eq!(
+            at("Catalog/Billing")["fields"]["reference_target"],
+            "Billing"
+        );
         assert_eq!(at("Backend")["fields"]["links"][1]["kind"], "local_path");
         let output = at("Backend/Get invoice/invoice");
         assert_eq!(output["kind"], "output");
         assert_eq!(output["fields"]["direction"], "output");
-        assert_eq!(output["fields"]["type"], json!({"class": "Billing/Invoice"}));
-        // Le genre le plus simple va sans dire.
-        let plain = crate::plan::tests::after(
-            &before,
-            json!([{"op": "create_system", "name": "Plain"}]),
+        assert_eq!(
+            output["fields"]["type"],
+            json!({"class": "Billing/Invoice"})
         );
+        // Le genre le plus simple va sans dire.
+        let plain =
+            crate::plan::tests::after(&before, json!([{"op": "create_system", "name": "Plain"}]));
         let id = plain.systems().find(|s| s.name == "Plain").unwrap().clone();
         let json = changes(&[&plain], &ChangeSet(vec![Change::created(id.clone())]));
         assert!(json["added"][0].get("fields").is_none(), "{json}");
         let key = key(EntityId::IoValue(IoValueId::new()));
-        assert!(matches!(parse_key(&key), Some(EntityId::IoValue(_))), "{key}");
+        assert!(
+            matches!(parse_key(&key), Some(EntityId::IoValue(_))),
+            "{key}"
+        );
     }
 }

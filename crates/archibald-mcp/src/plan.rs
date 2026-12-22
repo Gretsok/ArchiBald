@@ -264,7 +264,12 @@ impl Planner {
         self.create(&new.alias, attribute.into())
     }
 
-    fn add_io_value(&mut self, owner: SystemId, direction: IoDirection, new: &NewIoValue) -> Outcome {
+    fn add_io_value(
+        &mut self,
+        owner: SystemId,
+        direction: IoDirection,
+        new: &NewIoValue,
+    ) -> Outcome {
         let id = IoValueId::new();
         let siblings = self.project().io_values(owner, direction);
         let order = next_order(siblings.iter().map(|v| v.order));
@@ -275,7 +280,12 @@ impl Planner {
             name: new.name.clone(),
             description: new.description.clone(),
             comment: new.comment.clone(),
-            spec: self.spec(EntityId::IoValue(id), &new.ty, new.passing, TypeSpec::default()),
+            spec: self.spec(
+                EntityId::IoValue(id),
+                &new.ty,
+                new.passing,
+                TypeSpec::default(),
+            ),
             order,
         };
         self.create(&new.alias, value.into())
@@ -825,15 +835,30 @@ impl Planner {
         let checks = [
             ("input", text(&fields.input), kind.has_io(), IO_OWNERS),
             ("output", text(&fields.output), kind.has_io(), IO_OWNERS),
-            ("schedule", text(&fields.schedule), kind == SystemKind::Task, "a task"),
-            ("recurrence", text(&fields.recurrence), kind == SystemKind::Task, "a task"),
+            (
+                "schedule",
+                text(&fields.schedule),
+                kind == SystemKind::Task,
+                "a task",
+            ),
+            (
+                "recurrence",
+                text(&fields.recurrence),
+                kind == SystemKind::Task,
+                "a task",
+            ),
             (
                 "http_method",
                 method.is_some_and(|m| m != HttpMethodInput::Unspecified),
                 kind == SystemKind::HttpEndpoint,
                 "an HTTP endpoint",
             ),
-            ("route", text(&fields.route), kind == SystemKind::HttpEndpoint, "an HTTP endpoint"),
+            (
+                "route",
+                text(&fields.route),
+                kind == SystemKind::HttpEndpoint,
+                "an HTTP endpoint",
+            ),
             (
                 "target",
                 fields.target.is_some(),
@@ -886,7 +911,9 @@ impl Planner {
             if out.iter().any(|l| l.target == target) {
                 return Err(format!("the link {} is listed twice.", quoted(target)));
             }
-            let same = current.iter().find(|c| c.target == target && c.kind == kind);
+            let same = current
+                .iter()
+                .find(|c| c.target == target && c.kind == kind);
             out.push(ContextLink {
                 id: same.map_or_else(ContextLinkId::new, |c| c.id),
                 kind,
@@ -904,9 +931,18 @@ impl Planner {
         };
         let lost = [
             ("input", before.input.is_empty() || !after.input.is_empty()),
-            ("output", before.output.is_empty() || !after.output.is_empty()),
-            ("schedule", before.schedule.is_empty() || !after.schedule.is_empty()),
-            ("recurrence", before.recurrence.is_empty() || !after.recurrence.is_empty()),
+            (
+                "output",
+                before.output.is_empty() || !after.output.is_empty(),
+            ),
+            (
+                "schedule",
+                before.schedule.is_empty() || !after.schedule.is_empty(),
+            ),
+            (
+                "recurrence",
+                before.recurrence.is_empty() || !after.recurrence.is_empty(),
+            ),
             (
                 "http_method",
                 before.http_method == HttpMethod::Unspecified
@@ -1564,7 +1600,10 @@ pub mod tests {
         assert_eq!(links[1].kind, LinkKind::LocalPath);
         let endpoint = system(&p, "Backend/Get invoice");
         assert_eq!(endpoint.kind, SystemKind::HttpEndpoint);
-        assert_eq!((endpoint.http_method, &endpoint.route[..]), (HttpMethod::Get, "/invoices/{id}"));
+        assert_eq!(
+            (endpoint.http_method, &endpoint.route[..]),
+            (HttpMethod::Get, "/invoices/{id}")
+        );
         assert_eq!(endpoint.input, "The invoice id");
         let outputs = p.io_values(endpoint.id, IoDirection::Output);
         let EntityId::Class(invoice) = get(&p, "Billing/Invoice") else {
@@ -1582,7 +1621,11 @@ pub mod tests {
         let reference = system(&p, "Catalog/Billing");
         assert_eq!(reference.kind, SystemKind::Reference);
         assert_eq!(reference.target, Some(system(&p, "/Billing").id));
-        assert!(plan.created.iter().any(|c| c.alias.as_deref() == Some("out")));
+        assert!(
+            plan.created
+                .iter()
+                .any(|c| c.alias.as_deref() == Some("out"))
+        );
         // Une entrée ou sortie se désigne par son chemin.
         let path = path_of(&p, get(&p, "Get invoice/invoice"));
         assert_eq!(path, "Backend/Get invoice/invoice");
@@ -1592,16 +1635,32 @@ pub mod tests {
     fn fields_of_another_kind_are_refused_not_dropped() {
         let p = shop();
         for (op, field) in [
-            (json!({"op": "create_system", "name": "A", "schedule": "daily"}), "\"schedule\""),
-            (json!({"op": "create_system", "name": "A", "kind": "task", "route": "/a"}), "\"route\""),
-            (json!({"op": "create_system", "name": "A", "kind": "application",
-                    "inputs": [{"name": "x"}]}), "\"inputs\""),
-            (json!({"op": "create_system", "name": "A", "kind": "action", "target": "Billing"}),
-             "\"target\""),
-            (json!({"op": "update_system", "target": "Billing", "http_method": "POST"}),
-             "\"http_method\""),
-            (json!({"op": "create_io_value", "owner": "Billing", "direction": "input",
-                    "name": "x"}), "inputs and outputs"),
+            (
+                json!({"op": "create_system", "name": "A", "schedule": "daily"}),
+                "\"schedule\"",
+            ),
+            (
+                json!({"op": "create_system", "name": "A", "kind": "task", "route": "/a"}),
+                "\"route\"",
+            ),
+            (
+                json!({"op": "create_system", "name": "A", "kind": "application",
+                    "inputs": [{"name": "x"}]}),
+                "\"inputs\"",
+            ),
+            (
+                json!({"op": "create_system", "name": "A", "kind": "action", "target": "Billing"}),
+                "\"target\"",
+            ),
+            (
+                json!({"op": "update_system", "target": "Billing", "http_method": "POST"}),
+                "\"http_method\"",
+            ),
+            (
+                json!({"op": "create_io_value", "owner": "Billing", "direction": "input",
+                    "name": "x"}),
+                "inputs and outputs",
+            ),
         ] {
             let e = error(&p, json!([op]));
             assert!(e.contains(field) && e.contains("only applies"), "{e}");
@@ -1612,11 +1671,26 @@ pub mod tests {
     fn new_rules_of_the_core_are_explained() {
         let (p, _) = kinds();
         let cases = [
-            (json!({"op": "create_system", "parent": "Stripe", "name": "Sub"}), "external system contains only"),
-            (json!({"op": "create_class", "system": "Purge", "name": "C"}), "Classes only go"),
-            (json!({"op": "create_system", "name": "R", "kind": "reference"}), "needs a \"target\""),
-            (json!({"op": "create_system", "name": "R", "target": "Billing"}), "nor in one of that"),
-            (json!({"op": "update_system", "target": "/", "kind": "application"}), "\"standard\""),
+            (
+                json!({"op": "create_system", "parent": "Stripe", "name": "Sub"}),
+                "external system contains only",
+            ),
+            (
+                json!({"op": "create_class", "system": "Purge", "name": "C"}),
+                "Classes only go",
+            ),
+            (
+                json!({"op": "create_system", "name": "R", "kind": "reference"}),
+                "needs a \"target\"",
+            ),
+            (
+                json!({"op": "create_system", "name": "R", "target": "Billing"}),
+                "nor in one of that",
+            ),
+            (
+                json!({"op": "update_system", "target": "/", "kind": "application"}),
+                "\"standard\"",
+            ),
         ];
         for (op, expected) in cases {
             let e = error(&p, json!([op]));
@@ -1640,7 +1714,10 @@ pub mod tests {
         );
         let billing = system(&p, "/Billing").id;
         let backend = system(&p, "Backend").id;
-        assert!(p.dependencies().any(|d| (d.from, d.to) == (backend, billing)));
+        assert!(
+            p.dependencies()
+                .any(|d| (d.from, d.to) == (backend, billing))
+        );
         // Le chemin par la référence la retrouve aussi.
         assert!(matches!(
             get(&p, "Backend -> Catalog/Billing"),
@@ -1706,7 +1783,10 @@ pub mod tests {
             panic!()
         };
         let invoice = p.class(invoice).unwrap();
-        assert_eq!((invoice.kind, &invoice.comment[..]), (ClassKind::Struct, "c"));
+        assert_eq!(
+            (invoice.kind, &invoice.comment[..]),
+            (ClassKind::Struct, "c")
+        );
         assert_eq!(attribute(&p, "Invoice/total").comment, "cents");
         let EntityId::Method(pay) = get(&p, "Invoice/pay") else {
             panic!()
@@ -1741,7 +1821,11 @@ pub mod tests {
             ]),
         );
         let endpoint = system(&p, "Get invoice").id;
-        let names: Vec<_> = p.io_values(endpoint, IoDirection::Input).iter().map(|v| &v.name[..]).collect();
+        let names: Vec<_> = p
+            .io_values(endpoint, IoDirection::Input)
+            .iter()
+            .map(|v| &v.name[..])
+            .collect();
         assert_eq!(names, ["lang", "id", "invoice"]);
         assert!(p.io_values(endpoint, IoDirection::Output).is_empty());
     }
@@ -1753,6 +1837,10 @@ pub mod tests {
             &p,
             json!([{"op": "update_system", "target": "Purge", "kind": "action"}]),
         );
-        assert!(plan.warnings[0].contains("schedule, recurrence"), "{:?}", plan.warnings);
+        assert!(
+            plan.warnings[0].contains("schedule, recurrence"),
+            "{:?}",
+            plan.warnings
+        );
     }
 }
