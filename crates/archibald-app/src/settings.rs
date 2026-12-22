@@ -131,6 +131,14 @@ impl Effects {
 /// Volumes proposés, en pour cent.
 pub const VOLUMES: [u8; 4] = [25, 50, 75, 100];
 
+pub fn timbre_key(timbre: Timbre) -> &'static str {
+    match timbre {
+        Timbre::Wood => "app.timbre_wood",
+        Timbre::Bubble => "app.timbre_bubble",
+        Timbre::Glass => "app.timbre_glass",
+    }
+}
+
 /// Emplacement d'un projet récent. Le mot de passe d'une base distante n'y figure jamais : le type
 /// ne peut pas le contenir.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

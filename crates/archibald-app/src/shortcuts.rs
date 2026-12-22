@@ -29,6 +29,17 @@ pub enum Place {
 pub fn read(ctx: &Context, place: Place) -> Vec<Action> {
     let mut out = Vec::new();
     ctx.input_mut(|i| {
+        // Touche tenue : le son ne doit pas se couper et revenir sans fin.
+        let held = i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: Key::M,
+                    repeat: true,
+                    ..
+                }
+            )
+        });
         let mut on = |modifiers, key, action: Action| {
             if i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)) {
                 out.push(action);
@@ -53,7 +64,11 @@ pub fn read(ctx: &Context, place: Place) -> Vec<Action> {
                 on(Modifiers::NONE, Key::F5, Action::Refresh);
                 on(CTRL, Key::P, Action::Pick(PickerPurpose::Search));
                 on(CTRL, Key::F, Action::Pick(PickerPurpose::Search));
+                on(CTRL_SHIFT, Key::M, Action::ToggleSound);
             }
+        }
+        if held {
+            out.retain(|action| *action != Action::ToggleSound);
         }
     });
     out
@@ -64,7 +79,7 @@ pub fn keys(ctx: &egui::Context, lang: Lang, key: &'static str) -> String {
     archibald_canvas::command_key(ctx.os(), lang.tr(key))
 }
 
-const PROJECT: [(&str, &str); 11] = [
+const PROJECT: [(&str, &str); 12] = [
     ("keys.new_system", "bar.new_system"),
     ("keys.new_class", "bar.new_class"),
     ("keys.undo", "bar.undo"),
@@ -75,6 +90,7 @@ const PROJECT: [(&str, &str); 11] = [
     ("refresh.keys", "refresh.button"),
     ("keys.open", "home.open"),
     ("keys.new_project", "shortcuts.new_project"),
+    ("keys.sound", "shortcuts.sound"),
     ("keys.help", "shortcuts.title"),
 ];
 
@@ -212,6 +228,16 @@ mod tests {
         assert_eq!(press(typing, CTRL, Key::Z), []);
         assert_eq!(press(typing, Modifiers::NONE, Key::N), []);
         assert_eq!(press(typing, CTRL, Key::E), [Action::ShowExport]);
+    }
+
+    #[test]
+    fn the_sound_is_cut_at_any_time_in_a_project() {
+        for typing in [false, true] {
+            let editor = Place::Editor { typing };
+            assert_eq!(press(editor, CTRL_SHIFT, Key::M), [Action::ToggleSound]);
+            assert_eq!(press(editor, CTRL, Key::M), []);
+        }
+        assert_eq!(press(Place::Home, CTRL_SHIFT, Key::M), []);
     }
 
     #[test]

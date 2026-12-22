@@ -5,7 +5,9 @@ use crate::{
     action::{Action, PickerPurpose},
     icons::Icon,
     session::Session,
-    settings::{Motion, Settings, ThemeChoice, UI_SCALES, Wheel, system_lang},
+    settings::{
+        Effects, Motion, Settings, ThemeChoice, UI_SCALES, VOLUMES, Wheel, system_lang, timbre_key,
+    },
     shortcuts::keys,
     widgets::{self, Look},
 };
@@ -16,6 +18,7 @@ use archibald_canvas::{
 use archibald_core::{ClassKind, EntityId, SystemId, SystemKind};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
+use archibald_sound::Timbre;
 use egui::{
     Align, FontId, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, WidgetText, pos2,
     vec2,
@@ -478,7 +481,7 @@ fn separator(ui: &mut Ui, palette: &Palette) {
     ui.painter().vline(rect.center().x, rect.y_range(), stroke);
 }
 
-/// Thème, langue, taille de l'interface et animations.
+/// Thème, langue, taille de l'interface, animations, effets, sons et molette.
 pub fn preferences_menu(
     ui: &mut Ui,
     lang: Lang,
@@ -521,6 +524,44 @@ pub fn preferences_menu(
                 out.push(Action::SetMotion(motion));
             }
         }
+    });
+    ui.menu_button(lang.tr("app.effects"), |ui| {
+        let on = settings.motion.is_on();
+        if !on {
+            // Sinon, choisir « Généreux » sans rien voir changer passerait pour une panne.
+            widgets::menu_heading(ui, lang.tr("app.effects_reduced"));
+        }
+        ui.add_enabled_ui(on, |ui| {
+            for effects in Effects::ALL {
+                let selected = settings.effects == effects;
+                if widgets::menu_choice(ui, lang.tr(effects.label_key()), selected) {
+                    out.push(Action::SetEffects(effects));
+                }
+            }
+        });
+    });
+    ui.menu_button(lang.tr("app.sounds"), |ui| {
+        if widgets::menu_choice(ui, lang.tr("app.sounds_off"), !settings.sound) {
+            out.push(Action::SetVolume(None));
+        }
+        for volume in VOLUMES {
+            let text = lang.tr_with("block.percent", &[("n", &volume.to_string())]);
+            let selected = settings.sound && settings.volume == volume;
+            if widgets::menu_choice(ui, &text, selected) {
+                out.push(Action::SetVolume(Some(volume)));
+            }
+        }
+        ui.separator();
+        widgets::menu_heading(ui, lang.tr("app.timbre"));
+        // Son coupé, un timbre ne se jugerait pas.
+        ui.add_enabled_ui(settings.sound, |ui| {
+            for timbre in Timbre::ALL {
+                let selected = settings.timbre == timbre;
+                if widgets::menu_choice(ui, lang.tr(timbre_key(timbre)), selected) {
+                    out.push(Action::SetTimbre(timbre));
+                }
+            }
+        });
     });
     ui.menu_button(lang.tr("app.wheel"), |ui| {
         for wheel in Wheel::ALL {

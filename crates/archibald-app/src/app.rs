@@ -23,7 +23,7 @@ use crate::{
 use archibald_canvas::theme;
 use archibald_core::Project;
 use archibald_i18n::Lang;
-use archibald_sound::{Output, Speaker};
+use archibald_sound::{Cue, Output, Sound, Speaker};
 use archibald_store::Location;
 use egui::{Context, Id, Popup, Ui, ViewportCommand};
 use std::{
@@ -34,6 +34,8 @@ use std::{
 
 /// Attente maximale des dernières écritures avant de demander quoi faire.
 const CLOSING_PATIENCE: Duration = Duration::from_secs(3);
+/// Entre les deux sons de l'exemple d'un réglage, en secondes.
+const SAMPLE_GAP: f64 = 0.24;
 
 /// Ce que l'application reçoit de l'extérieur ; remplacé dans les tests.
 pub struct Services {
@@ -102,6 +104,8 @@ pub struct ArchiBald {
     had_dialog: bool,
     updates: crate::versions::Updates,
     versions_open: bool,
+    /// Second son de l'exemple d'un réglage, et quand le jouer.
+    sample: Option<f64>,
 }
 
 impl ArchiBald {
@@ -137,6 +141,7 @@ impl ArchiBald {
             focus_before: None,
             restore_focus: None,
             had_dialog: false,
+            sample: None,
         };
         app.apply_settings(ctx);
         if let Some(path) = project {
@@ -168,6 +173,48 @@ impl ArchiBald {
         ctx.set_zoom_factor(f32::from(self.settings.ui_scale) / 100.0);
         motion::set_enabled(ctx, self.settings.motion.is_on());
         self.services.sound.tune(self.settings.tuning());
+    }
+
+    fn play(&self, sound: Sound) {
+        if self.settings.sound {
+            self.services.sound.play(sound);
+        }
+    }
+
+    /// Fait entendre le réglage choisi : un bloc créé, puis posé.
+    fn play_sample(&mut self, ctx: &Context) {
+        self.play(Sound::new(Cue::Create));
+        self.sample = Some(ctx.input(|i| i.time) + SAMPLE_GAP);
+    }
+
+    /// Le son de cette image, une fois tout traité.
+    fn play_heard(&mut self, ctx: &Context) {
+        let now = ctx.input(|i| i.time);
+        if let Some(sound) = self.editor.as_mut().and_then(|e| e.take_sound(now)) {
+            self.play(sound);
+        }
+        if let Some(at) = self.sample {
+            if now >= at {
+                self.sample = None;
+                self.play(Sound::new(Cue::Drop));
+            } else {
+                ctx.request_repaint_after(Duration::from_secs_f64(at - now));
+            }
+        }
+    }
+
+    fn toggle_sound(&mut self) {
+        self.settings.sound = !self.settings.sound;
+        let lang = self.settings.lang();
+        let (off, on) = (lang.tr("notice.sound_off"), lang.tr("notice.sound_on"));
+        let (old, new) = if self.settings.sound {
+            (off, on)
+        } else {
+            (on, off)
+        };
+        if let Some(editor) = &mut self.editor {
+            editor.notices().instead_of(old, new);
+        }
     }
 
     /// Un réglage perdu n'empêche pas de travailler : l'échec n'est pas signalé.
@@ -270,6 +317,10 @@ impl ArchiBald {
             },
             None => action,
         };
+        let sample = matches!(
+            action,
+            Action::SetVolume(Some(_)) | Action::SetTimbre(_) | Action::ToggleSound
+        );
         match action {
             Action::ShowShortcuts => self.shortcuts = true,
             Action::SetTheme(theme) => self.settings.theme = theme,
@@ -277,6 +328,13 @@ impl ArchiBald {
             Action::SetUiScale(scale) => self.settings.ui_scale = scale,
             Action::SetMotion(motion) => self.settings.motion = motion,
             Action::SetWheel(wheel) => self.settings.wheel = wheel,
+            Action::SetEffects(effects) => self.settings.effects = effects,
+            Action::SetVolume(volume) => {
+                self.settings.sound = volume.is_some();
+                self.settings.volume = volume.unwrap_or(self.settings.volume);
+            }
+            Action::SetTimbre(timbre) => self.settings.timbre = timbre,
+            Action::ToggleSound => self.toggle_sound(),
             Action::CloseProject => self.leave(ctx, Destination::Home),
             Action::AskNewProject => self.home.ask_new_project(),
             Action::AskRemote(location) => self.home.ask_remote(match location {
@@ -367,6 +425,9 @@ impl ArchiBald {
         }
         self.apply_settings(ctx);
         self.save_settings();
+        if sample && self.settings.sound {
+            self.play_sample(ctx);
+        }
     }
 
     /// Le projet a été mis à jour par une version plus récente : le lanceur sait laquelle l'ouvre.
@@ -574,6 +635,7 @@ impl eframe::App for ArchiBald {
         if let Some(editor) = &mut self.editor {
             editor.end_frame(&ctx, lang);
         }
+        self.play_heard(&ctx);
         self.track_focus(&ctx);
     }
 

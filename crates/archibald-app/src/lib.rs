@@ -31,6 +31,7 @@ pub mod search;
 pub mod session;
 pub mod settings;
 mod shortcuts;
+pub mod sounds;
 mod text_field;
 mod time_text;
 mod title_block;

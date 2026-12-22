@@ -24,6 +24,7 @@ use crate::{
         worker::{Asked, Waker},
     },
     settings::Settings,
+    sounds::{self, Ear},
     text_field::{FieldState, validate_orphans},
     title_block::{self, TitleBlock},
     top_bar::{self, TopBar},
@@ -40,6 +41,7 @@ use archibald_core::{
 };
 use archibald_export::display_name;
 use archibald_i18n::Lang;
+use archibald_sound::{Cue, Sound};
 use archibald_store::{Location, TransactionId, TransactionStatus};
 use egui::{Context, Key, Label, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, vec2};
 use std::{
@@ -115,9 +117,11 @@ pub struct Editor {
     reveal_after_move: Option<EntityId>,
     /// Animations du graphe, d'après les réglages.
     motion: bool,
-    /// Ce que fait la molette, d'après les réglages.
+    /// Petits effets autour des gestes, d'après les réglages.
     effects: archibald_canvas::Effects,
+    /// Ce que fait la molette, d'après les réglages.
     wheel: WheelMode,
+    ear: Ear,
 }
 
 impl Editor {
@@ -153,6 +157,7 @@ impl Editor {
             motion: true,
             effects: archibald_canvas::Effects::default(),
             wheel: WheelMode::Auto,
+            ear: Ear::default(),
         }
     }
 
@@ -177,6 +182,14 @@ impl Editor {
 
     pub fn notices(&mut self) -> &mut Notices {
         &mut self.notices
+    }
+
+    /// Le son de l'image qui se termine, à l'instant `now` (en secondes).
+    pub fn take_sound(&mut self, now: f64) -> Option<Sound> {
+        if self.notices.take_refused() {
+            self.ear.hear(Sound::new(Cue::Refuse));
+        }
+        self.ear.take(now)
     }
 
     /// Réponses de la base. Le projet n'est jamais remplacé pendant une saisie ou un geste.
@@ -272,7 +285,13 @@ impl Editor {
                     "notice.applied"
                 };
                 self.history = None;
-                self.notices.info(lang.tr(key));
+                if reverted {
+                    self.ear.hear(Sound::new(Cue::Undo));
+                    self.notices.info(lang.tr(key));
+                } else {
+                    self.ear.hear(Sound::new(Cue::Done));
+                    self.notices.success(lang.tr(key));
+                }
             }
             Event::Discarded => {
                 self.review = None;
@@ -294,11 +313,11 @@ impl Editor {
                     "notice.discarded_elsewhere"
                 };
                 self.review = None;
-                self.notices.error(lang.tr(key));
+                self.notices.elsewhere(lang.tr(key));
             }
             Event::UpToDate => self.notices.info(lang.tr("refresh.up_to_date")),
             Event::RefreshFailed(failure) => self.notices.error(lang.tr(failure.message_key())),
-            Event::Continued => self.notices.error(lang.tr("notice.continued")),
+            Event::Continued => self.notices.elsewhere(lang.tr("notice.continued")),
             Event::Dropped => self.notices.error(lang.tr("notice.dropped")),
             Event::Refused(asked, failure) => {
                 if asked == Asked::Move {
@@ -509,6 +528,9 @@ impl Editor {
                 self.canvas.show(ui, &input)
             })
             .inner;
+        for felt in self.canvas.take_felt() {
+            self.ear.hear(sounds::of_feel(felt));
+        }
         out.extend(events.into_iter().filter_map(|e| self.action_of(e)));
     }
 
@@ -992,7 +1014,7 @@ impl Editor {
     /// Traite la demande, ou la rend si elle concerne l'application entière.
     pub fn handle(&mut self, action: Action, lang: Lang) -> Option<Action> {
         if self.session.read_only().is_some() && modifies(&action) {
-            self.notices.info(lang.tr("notice.read_only"));
+            self.notices.refuse(lang.tr("notice.read_only"));
             return None;
         }
         if let Action::Execute(command) = action {
@@ -1016,9 +1038,16 @@ impl Editor {
             | Action::NewReference(_)
             | Action::Refresh
                 if self.session.is_moving() => {}
-            Action::ExplainRemoved => self.notices.info(lang.tr("notice.removed_element")),
+            Action::ExplainRemoved => self.notices.refuse(lang.tr("notice.removed_element")),
             Action::Undo | Action::Redo => {
                 let path = path_to_root(self.session.project(), self.graph);
+                let (possible, cue) = if action == Action::Undo {
+                    (self.session.can_undo(), Cue::Undo)
+                } else {
+                    (self.session.can_redo(), Cue::Redo)
+                };
+                self.ear
+                    .hear(Sound::new(if possible { cue } else { Cue::Refuse }));
                 if action == Action::Undo {
                     self.session.undo();
                 } else {
@@ -1169,11 +1198,11 @@ impl Editor {
 
     fn execute(&mut self, command: Command, lang: Lang) {
         if self.session.read_only().is_some() {
-            self.notices.info(lang.tr("notice.read_only"));
+            self.notices.refuse(lang.tr("notice.read_only"));
             return;
         }
         let Some(command) = without_removed(&self.session, command) else {
-            self.notices.info(lang.tr("notice.removed_element"));
+            self.notices.refuse(lang.tr("notice.removed_element"));
             return;
         };
         let path = path_to_root(self.session.project(), self.graph);
@@ -1181,6 +1210,9 @@ impl Editor {
         match self.session.execute(command) {
             Ok(changes) => {
                 self.keep_valid(&path);
+                if let Some(cue) = sounds::of_changes(&changes) {
+                    self.ear.hear(Sound::new(cue));
+                }
                 if !explicit {
                     self.announce_dependencies(&changes, lang);
                 }
@@ -1194,7 +1226,7 @@ impl Editor {
                 }
             }
             Err(CommandError::NotFound(id)) if self.session.is_removed(id) => {
-                self.notices.info(lang.tr("notice.removed_element"));
+                self.notices.refuse(lang.tr("notice.removed_element"));
             }
             Err(error) => self.notices.error(lang.tr(error_key(&error))),
         }
@@ -1281,7 +1313,7 @@ impl Editor {
         let project = self.session.shown();
         let target = project.resolve(reference);
         if target == reference || project.system(target).is_none() {
-            self.notices.info(lang.tr("references.broken"));
+            self.notices.refuse(lang.tr("references.broken"));
             return;
         }
         self.reveal(EntityId::System(target), lang);
@@ -1300,6 +1332,9 @@ impl Editor {
         {
             let from = NodeId::System(previous[at - 1]);
             self.canvas.selection.nodes = BTreeSet::from([from]);
+            self.ear.hear(Sound::new(Cue::Leave));
+        } else {
+            self.ear.hear(Sound::new(Cue::Enter));
         }
     }
 
@@ -1314,7 +1349,7 @@ impl Editor {
         let project = self.session.shown();
         if project.get(target).is_none() {
             // Par exemple un élément de l'historique, supprimé depuis.
-            self.notices.info(lang.tr("command.not_found"));
+            self.notices.refuse(lang.tr("command.not_found"));
             return;
         }
         self.focus = match target {

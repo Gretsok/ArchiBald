@@ -3,11 +3,12 @@
 
 use crate::{
     draft::FieldKey,
-    settings::{Motion, ThemeChoice, Wheel},
+    settings::{Effects, Motion, ThemeChoice, Wheel},
 };
 use archibald_canvas::{NewNode, Selection};
 use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
 use archibald_i18n::Lang;
+use archibald_sound::Timbre;
 use archibald_store::{Location, LoggedCommit, TransactionId};
 use std::path::PathBuf;
 
@@ -90,6 +91,12 @@ pub enum Action {
     SetUiScale(u16),
     SetMotion(Motion),
     SetWheel(Wheel),
+    SetEffects(Effects),
+    /// Volume des sons, en pour cent ; `None` les coupe.
+    SetVolume(Option<u8>),
+    SetTimbre(Timbre),
+    /// Coupe le son, ou le remet comme il était.
+    ToggleSound,
     CloseProject,
     AskNewProject,
     AskOpenProject,
