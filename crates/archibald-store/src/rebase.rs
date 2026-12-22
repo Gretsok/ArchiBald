@@ -13,9 +13,10 @@ use archibald_core::{
 };
 use std::collections::HashMap;
 
+/// Rejoue `changes`, faits sur une version peut-être ancienne, sur la version principale actuelle.
 /// Ce qu'il faut écrire sur `main` à la place de `changes` ; `None` si personne d'autre n'est passé
 /// par là et qu'ils conviennent tels quels.
-pub(crate) fn onto(main: &Project, changes: &ChangeSet) -> Result<Option<ChangeSet>> {
+pub(crate) fn rebase_changes(main: &Project, changes: &ChangeSet) -> Result<Option<ChangeSet>> {
     let mut resolutions = Resolutions::new();
     let merged = loop {
         let conflicts = match merge(main, changes, &resolutions) {
@@ -34,12 +35,13 @@ pub(crate) fn onto(main: &Project, changes: &ChangeSet) -> Result<Option<ChangeS
             }
         }
     };
-    let faithful = describes(main, changes) && merged.net() == changes.net();
+    let faithful = starts_from(main, changes) && merged.net() == changes.net();
     Ok((!faithful).then_some(merged))
 }
 
-/// Chaque `before` est l'état réel au moment du changement.
-fn describes(main: &Project, changes: &ChangeSet) -> bool {
+/// Chaque `before` est-il l'état réel de l'entité au moment du changement ? Sinon l'historique
+/// garderait un état que personne n'a vu, et annuler ce commit le ferait apparaître.
+fn starts_from(main: &Project, changes: &ChangeSet) -> bool {
     let mut seen: HashMap<EntityId, Option<&Entity>> = HashMap::new();
     changes.0.iter().all(|change @ Change { before, after }| {
         let Some(id) = change.entity_id() else {

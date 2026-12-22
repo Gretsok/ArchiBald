@@ -7,11 +7,12 @@ pub struct Version {
     pub major: u64,
     pub minor: u64,
     pub patch: u64,
-    pre: Vec<Ident>,
+    pre: Vec<PrereleaseIdentifier>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Ident {
+/// Dans cet ordre : SemVer place un nombre avant un texte.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PrereleaseIdentifier {
     Number(u64),
     Text(String),
 }
@@ -19,7 +20,7 @@ enum Ident {
 /// Partie à monter : `patch` pour des corrections, `minor` pour des nouveautés, `major` pour une
 /// rupture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
+pub enum VersionPart {
     Major,
     Minor,
     Patch,
@@ -30,13 +31,13 @@ impl Version {
         !self.pre.is_empty()
     }
 
-    pub fn bump(&self, part: Part) -> Version {
+    pub fn next(&self, part: VersionPart) -> Version {
         let (major, minor, patch) = match part {
-            Part::Major => (self.major + 1, 0, 0),
-            Part::Minor => (self.major, self.minor + 1, 0),
+            VersionPart::Major => (self.major + 1, 0, 0),
+            VersionPart::Minor => (self.major, self.minor + 1, 0),
             // Une préversion de 1.2.3 se termine en 1.2.3, pas en 1.2.4.
-            Part::Patch if self.is_prerelease() => (self.major, self.minor, self.patch),
-            Part::Patch => (self.major, self.minor, self.patch + 1),
+            VersionPart::Patch if self.is_prerelease() => (self.major, self.minor, self.patch),
+            VersionPart::Patch => (self.major, self.minor, self.patch + 1),
         };
         Version {
             major,
@@ -56,7 +57,7 @@ impl FromStr for Version {
             Some((core, pre)) => (core, Some(pre)),
             None => (text, None),
         };
-        let mut numbers = core.split('.').map(number);
+        let mut numbers = core.split('.').map(parse_number);
         let (Some(Some(major)), Some(Some(minor)), Some(Some(patch)), None) = (
             numbers.next(),
             numbers.next(),
@@ -69,12 +70,12 @@ impl FromStr for Version {
             None => Vec::new(),
             Some(pre) => pre
                 .split('.')
-                .map(|ident| match number(ident) {
-                    Some(n) => Some(Ident::Number(n)),
+                .map(|ident| match parse_number(ident) {
+                    Some(n) => Some(PrereleaseIdentifier::Number(n)),
                     None if !ident.is_empty()
                         && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
                     {
-                        Some(Ident::Text(ident.to_owned()))
+                        Some(PrereleaseIdentifier::Text(ident.to_owned()))
                     }
                     None => None,
                 })
@@ -91,7 +92,7 @@ impl FromStr for Version {
 }
 
 /// Un nombre sans zéro de tête, comme SemVer l'exige.
-fn number(text: &str) -> Option<u64> {
+fn parse_number(text: &str) -> Option<u64> {
     let digits = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     if !digits || (text.len() > 1 && text.starts_with('0')) {
         return None;
@@ -105,8 +106,8 @@ impl fmt::Display for Version {
         for (i, ident) in self.pre.iter().enumerate() {
             f.write_str(if i == 0 { "-" } else { "." })?;
             match ident {
-                Ident::Number(n) => write!(f, "{n}")?,
-                Ident::Text(t) => f.write_str(t)?,
+                PrereleaseIdentifier::Number(n) => write!(f, "{n}")?,
+                PrereleaseIdentifier::Text(t) => f.write_str(t)?,
             }
         }
         Ok(())
@@ -115,36 +116,15 @@ impl fmt::Display for Version {
 
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> Ordering {
-        (self.major, self.minor, self.patch)
-            .cmp(&(other.major, other.minor, other.patch))
-            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
-                (true, true) => Ordering::Equal,
-                // Une préversion précède la version qu'elle prépare.
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => self.pre.cmp(&other.pre),
-            })
+        // À numéros égaux, une préversion précède la version qu'elle prépare.
+        let key = |v: &Self| (v.major, v.minor, v.patch, !v.is_prerelease());
+        key(self)
+            .cmp(&key(other))
+            .then_with(|| self.pre.cmp(&other.pre))
     }
 }
 
 impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Ident {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Ident::Number(a), Ident::Number(b)) => a.cmp(b),
-            (Ident::Number(_), Ident::Text(_)) => Ordering::Less,
-            (Ident::Text(_), Ident::Number(_)) => Ordering::Greater,
-            (Ident::Text(a), Ident::Text(b)) => a.cmp(b),
-        }
-    }
-}
-
-impl PartialOrd for Ident {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
@@ -204,11 +184,11 @@ mod tests {
 
     #[test]
     fn bumps_each_part() {
-        assert_eq!(v("0.1.3").bump(Part::Patch), v("0.1.4"));
-        assert_eq!(v("0.1.3").bump(Part::Minor), v("0.2.0"));
-        assert_eq!(v("0.1.3").bump(Part::Major), v("1.0.0"));
-        assert_eq!(v("1.0.0-rc.1").bump(Part::Patch), v("1.0.0"));
-        assert_eq!(v("1.0.0-rc.1").bump(Part::Minor), v("1.1.0"));
+        assert_eq!(v("0.1.3").next(VersionPart::Patch), v("0.1.4"));
+        assert_eq!(v("0.1.3").next(VersionPart::Minor), v("0.2.0"));
+        assert_eq!(v("0.1.3").next(VersionPart::Major), v("1.0.0"));
+        assert_eq!(v("1.0.0-rc.1").next(VersionPart::Patch), v("1.0.0"));
+        assert_eq!(v("1.0.0-rc.1").next(VersionPart::Minor), v("1.1.0"));
     }
 
     #[test]

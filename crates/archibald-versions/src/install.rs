@@ -28,7 +28,7 @@ pub const MANIFEST: &str = "version.toml";
 const ARCHIVE_ROOT: &str = "ArchiBald";
 /// Taille maximale du contenu extrait d'une archive : rien de légitime n'en approche, une bombe
 /// de décompression si.
-const MAX_EXTRACTED: u64 = 1024 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Ce que chaque version de l'application dit d'elle-même.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,7 +124,7 @@ impl Layout {
         Ok(found)
     }
 
-    /// Installe une archive publiée (déjà vérifiée par [`verify_sha256`]). Si `expected` est donné,
+    /// Installe une archive publiée (déjà vérifiée par [`matches_sha256`]). Si `expected` est donné,
     /// l'archive doit contenir cette version-là.
     pub fn install_archive(
         &self,
@@ -134,15 +134,20 @@ impl Layout {
     ) -> Result<Manifest, Error> {
         let versions = self.versions_dir();
         fs::create_dir_all(&versions)?;
-        let staging = versions.join(format!(".install-{}-{}", std::process::id(), unique()));
-        let result = self.install_from(&staging, archive, kind, expected);
+        let staging = versions.join(format!(
+            ".install-{}-{}",
+            std::process::id(),
+            unique_number()
+        ));
+        let result = self.install_through(&staging, archive, kind, expected);
         // Le dossier temporaire disparaît dans tous les cas ; une erreur ici n'en est pas une
         // pour l'utilisateur.
         let _ = fs::remove_dir_all(&staging);
         result
     }
 
-    fn install_from(
+    /// Extrait dans `staging`, contrôle, puis met en place d'un seul renommage.
+    fn install_through(
         &self,
         staging: &Path,
         archive: &[u8],
@@ -178,7 +183,7 @@ impl Layout {
         // comme une version installée.
         let trash = self
             .versions_dir()
-            .join(format!(".remove-{version}-{}", unique()));
+            .join(format!(".remove-{version}-{}", unique_number()));
         fs::rename(&dir, &trash)?;
         fs::remove_dir_all(&trash)?;
         Ok(())
@@ -186,21 +191,21 @@ impl Layout {
 }
 
 /// Assez pour distinguer deux installations lancées en même temps par le même processus.
-fn unique() -> u128 {
+fn unique_number() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos())
 }
 
 /// Vrai si `bytes` a pour somme SHA-256 `expected_hex` (casse indifférente).
-pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> bool {
+pub fn matches_sha256(bytes: &[u8], expected_hex: &str) -> bool {
     let digest = Sha256::digest(bytes);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     hex.eq_ignore_ascii_case(expected_hex)
 }
 
 /// Chemin relatif sûr : rien que des noms ordinaires, ni `..`, ni racine, ni lecteur.
-fn safe_relative(path: &Path) -> Result<PathBuf, Error> {
+fn to_safe_relative_path(path: &Path) -> Result<PathBuf, Error> {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
@@ -216,7 +221,7 @@ fn safe_relative(path: &Path) -> Result<PathBuf, Error> {
 }
 
 /// Copie au plus ce qui reste du budget d'extraction.
-fn copy_limited(reader: &mut dyn Read, dest: &Path, budget: &mut u64) -> Result<(), Error> {
+fn copy_within_budget(reader: &mut dyn Read, dest: &Path, budget: &mut u64) -> Result<(), Error> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -230,7 +235,7 @@ fn copy_limited(reader: &mut dyn Read, dest: &Path, budget: &mut u64) -> Result<
 }
 
 #[cfg(unix)]
-fn set_mode(path: &Path, mode: Option<u32>) -> Result<(), Error> {
+fn apply_unix_mode(path: &Path, mode: Option<u32>) -> Result<(), Error> {
     use std::os::unix::fs::PermissionsExt;
     if let Some(mode) = mode {
         // Seuls les droits ordinaires : jamais setuid, setgid ni sticky depuis une archive.
@@ -240,7 +245,7 @@ fn set_mode(path: &Path, mode: Option<u32>) -> Result<(), Error> {
 }
 
 #[cfg(not(unix))]
-fn set_mode(_path: &Path, _mode: Option<u32>) -> Result<(), Error> {
+fn apply_unix_mode(_path: &Path, _mode: Option<u32>) -> Result<(), Error> {
     Ok(())
 }
 
@@ -256,11 +261,11 @@ pub fn extract_archive(archive: &[u8], kind: ArchiveKind, dest: &Path) -> Result
 fn extract_zip(archive: &[u8], dest: &Path) -> Result<(), Error> {
     let bad = |e: zip::result::ZipError| Error::Archive(e.to_string());
     let mut zip = zip::ZipArchive::new(io::Cursor::new(archive)).map_err(bad)?;
-    let mut budget = MAX_EXTRACTED;
+    let mut budget = MAX_EXTRACTED_BYTES;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(bad)?;
         let name = entry.name().map_err(bad)?.into_owned();
-        let relative = safe_relative(Path::new(&name))?;
+        let relative = to_safe_relative_path(Path::new(&name))?;
         let target = dest.join(relative);
         if entry.is_symlink() {
             return Err(Error::Archive(format!("link in archive: {name}")));
@@ -269,27 +274,27 @@ fn extract_zip(archive: &[u8], dest: &Path) -> Result<(), Error> {
             fs::create_dir_all(&target)?;
             continue;
         }
-        copy_limited(&mut entry, &target, &mut budget)?;
-        set_mode(&target, entry.unix_mode())?;
+        copy_within_budget(&mut entry, &target, &mut budget)?;
+        apply_unix_mode(&target, entry.unix_mode())?;
     }
     Ok(())
 }
 
 fn extract_tar_gz(archive: &[u8], dest: &Path) -> Result<(), Error> {
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
-    let mut budget = MAX_EXTRACTED;
+    let mut budget = MAX_EXTRACTED_BYTES;
     for entry in tar.entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
-        let relative = safe_relative(&path)?;
+        let relative = to_safe_relative_path(&path)?;
         let target = dest.join(relative);
         let kind = entry.header().entry_type();
         if kind.is_dir() {
             fs::create_dir_all(&target)?;
         } else if kind.is_file() {
             let mode = entry.header().mode().ok();
-            copy_limited(&mut entry, &target, &mut budget)?;
-            set_mode(&target, mode)?;
+            copy_within_budget(&mut entry, &target, &mut budget)?;
+            apply_unix_mode(&target, mode)?;
         } else if kind.is_pax_global_extensions() || kind.is_pax_local_extensions() {
             // Métadonnées étendues, déjà lues par `tar`.
         } else {
@@ -478,8 +483,8 @@ pub(crate) mod tests {
     fn checks_sha256() {
         // printf 'abc' | sha256sum
         let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        assert!(verify_sha256(b"abc", abc));
-        assert!(verify_sha256(b"abc", &abc.to_ascii_uppercase()));
-        assert!(!verify_sha256(b"abd", abc));
+        assert!(matches_sha256(b"abc", abc));
+        assert!(matches_sha256(b"abc", &abc.to_ascii_uppercase()));
+        assert!(!matches_sha256(b"abd", abc));
     }
 }

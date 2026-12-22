@@ -7,13 +7,13 @@ pub fn today() -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let days = i64::try_from(seconds / 86_400).unwrap_or(0);
-    let (year, month, day) = civil(days);
+    let (year, month, day) = date_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// Jour du calendrier grégorien à partir du nombre de jours depuis le 1er janvier 1970
 /// (algorithme « civil_from_days » de Howard Hinnant).
-fn civil(days: i64) -> (i64, u32, u32) {
+fn date_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -23,12 +23,7 @@ fn civil(days: i64) -> (i64, u32, u32) {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    // Bornés par construction : 1 ≤ jour ≤ 31, 1 ≤ mois ≤ 12.
-    (year, day_or_month(month), day_or_month(day))
-}
-
-fn day_or_month(value: i64) -> u32 {
-    u32::try_from(value).unwrap_or(1)
+    (year, month, day)
 }
 
 #[cfg(test)]
@@ -37,12 +32,12 @@ mod tests {
 
     #[test]
     fn known_days() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(31), (1970, 2, 1));
-        assert_eq!(civil(11_016), (2000, 2, 29));
-        assert_eq!(civil(20_805), (2026, 12, 18));
-        assert_eq!(civil(20_818), (2026, 12, 31));
-        assert_eq!(civil(20_819), (2027, 1, 1));
+        assert_eq!(date_from_days(0), (1970, 1, 1));
+        assert_eq!(date_from_days(31), (1970, 2, 1));
+        assert_eq!(date_from_days(11_016), (2000, 2, 29));
+        assert_eq!(date_from_days(20_805), (2026, 12, 18));
+        assert_eq!(date_from_days(20_818), (2026, 12, 31));
+        assert_eq!(date_from_days(20_819), (2027, 1, 1));
     }
 
     #[test]
