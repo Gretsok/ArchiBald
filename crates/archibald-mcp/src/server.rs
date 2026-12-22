@@ -491,6 +491,10 @@ fn parse_arguments<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
     serde_json::from_value(arguments).map_err(|e| format!("Invalid arguments: {e}."))
 }
 
+fn transaction_argument(arguments: Value) -> ResultForAi<Option<String>> {
+    Ok(parse_arguments::<TransactionArgs>(arguments)?.transaction)
+}
+
 /// Lit les arguments puis répond ; une erreur de forme n'atteint pas la session.
 fn answer_tool_call(
     session: &mut Session,
@@ -563,21 +567,13 @@ fn answer_tool_call(
                 .transaction
                 .as_deref(),
         ),
-        "get_diff" => session.diff_transaction(
-            parse_arguments::<TransactionArgs>(arguments)?
-                .transaction
-                .as_deref(),
-        ),
-        "submit_transaction" => session.submit_transaction(
-            parse_arguments::<TransactionArgs>(arguments)?
-                .transaction
-                .as_deref(),
-        ),
-        "discard_transaction" => session.discard_transaction(
-            parse_arguments::<TransactionArgs>(arguments)?
-                .transaction
-                .as_deref(),
-        ),
+        "get_diff" => session.diff_transaction(transaction_argument(arguments)?.as_deref()),
+        "submit_transaction" => {
+            session.submit_transaction(transaction_argument(arguments)?.as_deref())
+        }
+        "discard_transaction" => {
+            session.discard_transaction(transaction_argument(arguments)?.as_deref())
+        }
         "apply_transaction" => {
             let args: ApplyArgs = parse_arguments(arguments)?;
             let choices = args.resolutions.into_iter().map(|c| {

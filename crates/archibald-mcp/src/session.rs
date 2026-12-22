@@ -48,8 +48,6 @@ pub struct Session {
     closed_by_someone_else: bool,
     lang: Lang,
     read_only: bool,
-    /// Faux pour un projet en base de données : un chemin local n'y mène nulle part.
-    local_paths: bool,
     author: String,
     /// Simule un autre poste qui écrit entre la lecture et l'écriture.
     #[cfg(test)]
@@ -58,8 +56,9 @@ pub struct Session {
 
 /// Essais quand un autre poste écrit au même moment.
 const MAX_ATTEMPTS: usize = 3;
-const TOO_MANY_CONCURRENT_WRITES: &str = "Someone else keeps modifying the project at the same time and this call could \
-                    not go through. Nothing was written; send it again.";
+const TOO_MANY_CONCURRENT_WRITES: &str = "\
+Someone else keeps modifying the project at the same time and this call could not go through. \
+Nothing was written; send it again.";
 
 fn explain_store_error(error: StoreError) -> String {
     match error {
@@ -114,16 +113,10 @@ impl Session {
             closed_by_someone_else: false,
             lang,
             read_only,
-            local_paths: true,
             author: "AI".into(),
             #[cfg(test)]
             concurrent_writer: None,
         }
-    }
-
-    /// Un projet sans fichier (PostgreSQL) n'admet pas de lien vers un chemin local.
-    pub fn allow_local_paths(&mut self, allowed: bool) {
-        self.local_paths = allowed;
     }
 
     /// Nom annoncé par le client, qui signera les écritures.
@@ -609,7 +602,7 @@ impl Session {
         args: &CommitArgs,
     ) -> ResultForAi<Option<Value>> {
         let before = self.project();
-        let plan = plan_operations(before, operations, self.local_paths);
+        let plan = plan_operations(before, operations, self.store.supports_local_paths());
         let plan = plan.map_err(|e| e.to_string())?;
         let cascade = unnamed_deletions(before, &plan.after, &plan);
         if !cascade.is_empty() && !args.confirm_cascade && !args.dry_run {

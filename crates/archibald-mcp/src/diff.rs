@@ -16,13 +16,13 @@ use uuid::Uuid;
 
 /// Projets où chercher le nom d'une entité citée, par ordre de préférence : elle peut n'exister
 /// que d'un côté.
-pub type Names<'a> = &'a [&'a Project];
+pub type NameSources<'a> = &'a [&'a Project];
 
-fn project_with<'a>(names: Names<'a>, id: EntityId) -> Option<&'a Project> {
+fn project_with<'a>(names: NameSources<'a>, id: EntityId) -> Option<&'a Project> {
     names.iter().copied().find(|p| p.get(id).is_some())
 }
 
-fn path(names: Names, id: EntityId) -> String {
+fn path_in(names: NameSources, id: EntityId) -> String {
     project_with(names, id).map_or_else(|| "(unknown)".into(), |p| path_of(p, id))
 }
 
@@ -61,8 +61,8 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
 }
 
 /// Champs d'une entité, hormis ceux qui ne changent jamais.
-fn field_values(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
-    let system = |id: SystemId| json!(path(names, EntityId::System(id)));
+fn field_values(names: NameSources, entity: &Entity) -> Vec<(Field, Value)> {
+    let system = |id: SystemId| json!(path_in(names, EntityId::System(id)));
     let position = |p: Position| json!({ "x": p.x, "y": p.y });
     // Toujours les mêmes champs pour un genre d'entité : avant et après se comparent rang à rang.
     let mut out = match entity {
@@ -182,11 +182,11 @@ fn links_json(links: &[ContextLink]) -> Value {
 }
 
 /// Récursif : la profondeur d'un type est bornée ([`archibald_core::MAX_TYPE_DEPTH`]).
-fn type_json(names: Names, ty: &TypeRef) -> Value {
+fn type_json(names: NameSources, ty: &TypeRef) -> Value {
     match ty {
         TypeRef::Unspecified => json!(""),
         TypeRef::External(text) => json!(text),
-        TypeRef::Class(id) => json!({ "class": path(names, EntityId::Class(*id)) }),
+        TypeRef::Class(id) => json!({ "class": path_in(names, EntityId::Class(*id)) }),
         TypeRef::List(item) => json!({ "list": type_json(names, item) }),
         TypeRef::Map(key, value) => {
             json!({ "map": { "key": type_json(names, key), "value": type_json(names, value) } })
@@ -194,7 +194,7 @@ fn type_json(names: Names, ty: &TypeRef) -> Value {
     }
 }
 
-fn option_label(names: Names, field: MetadataFieldId, option: MetadataOptionId) -> String {
+fn option_label(names: NameSources, field: MetadataFieldId, option: MetadataOptionId) -> String {
     let label = names
         .iter()
         .find_map(|p| match &p.metadata_field(field)?.kind {
@@ -206,11 +206,11 @@ fn option_label(names: Names, field: MetadataFieldId, option: MetadataOptionId) 
     label.unwrap_or_else(|| "(unknown choice)".into())
 }
 
-fn element_json(names: Names, id: EntityId) -> Value {
+fn element_json(names: NameSources, id: EntityId) -> Value {
     if let Some(project) = project_with(names, id) {
         return entity_json(project, id);
     }
-    let mut value = json!({ "kind": kind_label(id), "path": path(names, id) });
+    let mut value = json!({ "kind": kind_label(id), "path": path_in(names, id) });
     if let Some(uuid) = uuid_of(id) {
         value["id"] = uuid.to_string().into();
     }
@@ -218,7 +218,7 @@ fn element_json(names: Names, id: EntityId) -> Value {
 }
 
 /// Un objet par entité touchée. Les simples déplacements à l'écran sont comptés, pas listés.
-pub fn changes_json(names: Names, changes: &ChangeSet) -> Value {
+pub fn changes_json(names: NameSources, changes: &ChangeSet) -> Value {
     let (mut added, mut modified, mut deleted) = (Vec::new(), Vec::new(), Vec::new());
     let mut moved = 0;
     let created = changes.0.iter().filter(|c| c.before.is_none());
@@ -262,7 +262,7 @@ pub fn changes_json(names: Names, changes: &ChangeSet) -> Value {
 }
 
 /// Champs dont la valeur a changé, avant et après, sans la position à l'écran.
-fn modified_fields(names: Names, before: &Entity, after: &Entity) -> Map<String, Value> {
+fn modified_fields(names: NameSources, before: &Entity, after: &Entity) -> Map<String, Value> {
     let id = after.id();
     let before = field_values(names, before).into_iter();
     before
@@ -276,7 +276,7 @@ fn modified_fields(names: Names, before: &Entity, after: &Entity) -> Map<String,
 }
 
 /// Champs d'un élément ajouté qui apprennent quelque chose à l'IA.
-fn fields_worth_showing(names: Names, added: &Entity) -> Map<String, Value> {
+fn fields_worth_showing(names: NameSources, added: &Entity) -> Map<String, Value> {
     let id = added.id();
     let is_worth_showing = |field: Field, value: &Value| match field {
         // Le chemin dit déjà le nom, le propriétaire et les deux bouts d'un lien.
@@ -334,7 +334,7 @@ pub fn parse_conflict_key(text: &str) -> Option<EntityId> {
     }
 }
 
-pub fn conflicts_json(names: Names, conflicts: &[Conflict]) -> Value {
+pub fn conflicts_json(names: NameSources, conflicts: &[Conflict]) -> Value {
     conflicts
         .iter()
         .map(|conflict| {
@@ -366,7 +366,7 @@ pub fn conflicts_json(names: Names, conflicts: &[Conflict]) -> Value {
                     "it needs the {} \"{}\", which no longer exists in the main version. Only \
                      \"main\" can be kept.",
                     kind_label(*missing),
-                    path(names, *missing)
+                    path_in(names, *missing)
                 ),
                 ConflictKind::Invalid(error) => {
                     let main = names.first();

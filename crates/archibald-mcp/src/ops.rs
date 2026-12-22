@@ -257,7 +257,7 @@ pub struct NewMethod {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
-    expecting = "struct variant Operation::CreateSystem"
+    expecting = "struct variant Operation::CreateSystem with 18 elements"
 )]
 pub struct NewSystem {
     #[serde(default, rename = "ref")]
@@ -318,7 +318,7 @@ pub struct NewSystem {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
-    expecting = "struct variant Operation::UpdateSystem"
+    expecting = "struct variant Operation::UpdateSystem with 16 elements"
 )]
 pub struct SystemChanges {
     pub target: String,
@@ -360,7 +360,7 @@ pub struct SystemChanges {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
-    expecting = "struct variant Operation::CreateClass"
+    expecting = "struct variant Operation::CreateClass with 11 elements"
 )]
 pub struct NewClass {
     #[serde(default, rename = "ref")]
@@ -393,7 +393,7 @@ pub struct NewClass {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
-    expecting = "struct variant Operation::UpdateClass"
+    expecting = "struct variant Operation::UpdateClass with 9 elements"
 )]
 pub struct ClassChanges {
     pub target: String,
@@ -423,7 +423,7 @@ pub struct ClassChanges {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
-    expecting = "struct variant Operation::UpdateAttribute"
+    expecting = "struct variant Operation::UpdateAttribute with 7 elements"
 )]
 pub struct MemberChanges {
     pub target: String,

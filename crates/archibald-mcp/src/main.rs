@@ -70,8 +70,7 @@ fn serve_project(args: &Args) -> Result<(), Box<dyn Error>> {
     };
     let (store, snapshot) = open(&location)?;
     let lang = Lang::from_locale(&args.lang).unwrap_or_default();
-    let mut session = session::Session::new(store, snapshot, lang, args.read_only);
-    session.allow_local_paths(matches!(location, Location::Sqlite(_)));
+    let session = session::Session::new(store, snapshot, lang, args.read_only);
     // Gardée ici jusqu'à la fin : le client PostgreSQL ne doit pas être libéré dans le contexte
     // asynchrone, il y paniquerait.
     let session = Arc::new(Mutex::new(session));
