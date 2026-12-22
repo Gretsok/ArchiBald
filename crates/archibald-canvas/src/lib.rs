@@ -61,6 +61,9 @@ pub enum CanvasEvent {
     /// Montrer toutes les références qui visent ce système (menu contextuel du système
     /// référencé ; `Project::references_to`).
     ShowReferences(SystemId),
+    /// Créer un renvoi à cet endroit (coin haut-gauche, coordonnées du graphe) : l'application
+    /// fait choisir sa cible, puis le crée en une seule commande.
+    NewReference(archibald_core::Position),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

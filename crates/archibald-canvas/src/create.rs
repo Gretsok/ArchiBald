@@ -18,8 +18,8 @@ const NEW_CLASS: Vec2 = vec2(176.0, 80.0);
 pub(crate) const GUESS_SYSTEM: Vec2 = vec2(240.0, 140.0);
 pub(crate) const GUESS_CLASS: Vec2 = vec2(240.0, 200.0);
 
-/// Genre de nœud que le graphe sait créer. Une référence, qui demande une cible, se crée
-/// ailleurs.
+/// Genre de nœud que le graphe propose de créer. Un renvoi demande en plus une cible : le graphe
+/// le signale (`CanvasEvent::NewReference`) et l'application la fait choisir.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NewNode {
     System(SystemKind),
@@ -28,7 +28,7 @@ pub enum NewNode {
 
 impl NewNode {
     /// Dans l'ordre des menus : les plus courants d'abord.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::System(SystemKind::Standard),
         Self::Class(ClassKind::Class),
         Self::System(SystemKind::Action),
@@ -38,12 +38,14 @@ impl NewNode {
         Self::System(SystemKind::HttpEndpoint),
         Self::Class(ClassKind::Struct),
         Self::Class(ClassKind::Enumeration),
+        Self::System(SystemKind::Reference),
     ];
 
     /// Nom donné au nœud créé (clé de traduction), qui sert aussi d'entrée de menu.
     pub fn name_key(self) -> &'static str {
         match self {
-            Self::System(SystemKind::Standard | SystemKind::Reference) => "canvas.new_system",
+            Self::System(SystemKind::Standard) => "canvas.new_system",
+            Self::System(SystemKind::Reference) => "node.new_reference",
             Self::System(SystemKind::Application) => "node.new_application",
             Self::System(SystemKind::External) => "node.new_external",
             Self::System(SystemKind::Action) => "node.new_action",
@@ -118,6 +120,9 @@ impl CanvasState {
     ) -> Vec<CanvasEvent> {
         if !creatable(input.project, input.graph).contains(&new) {
             return Vec::new();
+        }
+        if new == NewNode::System(SystemKind::Reference) {
+            return vec![CanvasEvent::NewReference(Position::new(at.x, at.y))];
         }
         let name = free_name(input.lang.tr(new.name_key()), &names(input));
         match new {

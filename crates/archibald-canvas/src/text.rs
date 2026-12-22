@@ -56,6 +56,11 @@ impl NodeText {
     }
 
     /// De loin : le nom seul, à une taille lisible, centré dans `room` (en pixels d'écran).
+    /// Le nom de loin est déjà prêt pour ce palier.
+    pub fn named_at(&self, step: i32) -> bool {
+        self.step == Some((step, true))
+    }
+
     pub fn name(
         &mut self,
         m: &mut FontMeasure<'_>,
@@ -71,7 +76,7 @@ impl NodeText {
         self.step = Some((step, true));
         self.galleys.clear();
         let size = (step_zoom(step) * 24.0).clamp(9.0, 15.0).round();
-        let Some((lines, size)) = fit_name(name, face, size, room, m) else {
+        let Some((lines, size, _)) = fit_name(name, face, size, room, m) else {
             return;
         };
         let font = FontId::new(size, family(face));
@@ -81,14 +86,21 @@ impl NodeText {
     }
 }
 
+/// Vrai si `name` s'écrit en entier dans `room` à ce palier, sans rien abréger.
+pub fn fits_whole(m: &mut dyn Measure, name: &str, face: Face, step: i32, room: Vec2) -> bool {
+    let size = (step_zoom(step) * 24.0).clamp(9.0, 15.0).round();
+    matches!(fit_name(name, face, size, room, m), Some((_, _, true)))
+}
+
 /// Le nom entier, quitte à l'écrire un peu plus petit ; abrégé seulement si rien d'autre ne tient.
+/// Le booléen dit si le nom est entier.
 fn fit_name(
     name: &str,
     face: Face,
     wanted: f32,
     room: Vec2,
     m: &mut dyn Measure,
-) -> Option<(Vec<String>, f32)> {
+) -> Option<(Vec<String>, f32, bool)> {
     const SMALLEST: f32 = 7.0;
     let mut fallback = None;
     let mut size = wanted;
@@ -99,7 +111,7 @@ fn fit_name(
             let (lines, cut) = wrap(name, face, size, room.x - 0.5, rows, m);
             let whole = !cut && !is_torn(name, &lines);
             if whole {
-                return Some((lines, size));
+                return Some((lines, size, true));
             }
             fallback.get_or_insert((lines, size));
         }
@@ -113,7 +125,7 @@ fn fit_name(
         let clean = rows == 1 || !is_torn(name, &lines);
         clean.then_some(lines)
     });
-    found.map(|lines| (lines, size))
+    found.map(|lines| (lines, size, false))
 }
 
 /// Vrai si un mot est coupé en plein milieu entre deux de ces lignes, tirées de `name`.
@@ -222,6 +234,7 @@ mod tests {
                 egui::vec2(width, height),
                 &mut Fixed,
             )
+            .map(|(lines, size, _)| (lines, size))
         };
         let lines = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(fit("Stock", 60.0, 14.0), Some((lines(&["Stock"]), 10.0)));
