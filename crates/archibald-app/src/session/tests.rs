@@ -418,7 +418,7 @@ fn a_change_made_elsewhere_is_loaded_and_the_old_project_returned() {
     assert!(replaced);
     assert_eq!(names(session.project()), ["Ailleurs"]);
     let diff = event(&mut session, |e| match e {
-        Event::Changed(diff) => Some(diff),
+        Event::Changed(story) => Some(story.diff),
         _ => None,
     });
     assert_eq!((diff.added.len(), diff.removed.len()), (1, 0));

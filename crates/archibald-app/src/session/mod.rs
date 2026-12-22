@@ -5,12 +5,13 @@ pub mod backend;
 mod rebase;
 pub mod worker;
 
-use crate::diff::ProjectDiff;
-use analysis::{ExportSpec, Exported, Findings, Job, Report};
+use crate::live::{Previous, Story};
+use analysis::{ExportSpec, Exported, Findings, Job, Report, Tell};
 use archibald_core::{ChangeSet, Command, CommandError, EntityId, Project, Workspace};
 use archibald_store::{Location, Revision, Transaction, TransactionId, TransactionStatus};
 use backend::{Connector, Failure, FailureKind};
 use std::{
+    collections::HashSet,
     sync::{
         Arc,
         mpsc::{Receiver, Sender, TryRecvError},
@@ -75,7 +76,7 @@ impl Opening {
                     epoch: 0,
                     project: Box::new(loaded.copy),
                     base: None,
-                    compare: false,
+                    tell: Tell::Nothing,
                 });
                 OpeningState::Ready(Box::new(Session {
                     workspace: Workspace::new(loaded.project),
@@ -94,6 +95,10 @@ impl Opening {
                     epoch: 0,
                     transaction: None,
                     transactions: Vec::new(),
+                    listed: false,
+                    announced: HashSet::new(),
+                    watching: None,
+                    restored: false,
                     moving: false,
                     landing: false,
                     expected: false,
@@ -147,6 +152,14 @@ pub struct Session {
     transaction: Option<Transaction>,
     /// Transactions en cours.
     transactions: Vec<Transaction>,
+    /// La liste des transactions a été lue au moins une fois : la suite est nouvelle.
+    listed: bool,
+    /// Transactions où l'on a déjà dit qu'une IA travaille.
+    announced: HashSet<TransactionId>,
+    /// Transaction où l'on entre pour voir ce qui s'y est fait depuis son départ.
+    watching: Option<TransactionId>,
+    /// Des éléments supprimés viennent de revenir dans `shown`, pour mémoire.
+    restored: bool,
     /// Un changement d'endroit est demandé : rien ne doit être modifié d'ici là.
     moving: bool,
     /// Le fil de la base a changé d'endroit ; reste à afficher le projet qui s'y trouve.
@@ -169,12 +182,21 @@ pub struct Session {
 pub struct Reloaded {
     /// On a changé d'endroit, ou appliqué une fusion : rien n'est venu d'ailleurs.
     pub moved: bool,
+    /// On entre dans une transaction pour la regarder depuis son départ.
+    pub watched: bool,
+    /// Ce qui était affiché.
+    pub previous: Previous,
+    /// Époque du projet qui l'a remplacé en premier ; les suivants ont suivi dans la même image.
+    pub since: u64,
 }
 
 /// Réponses ponctuelles du fil de la base, à traiter une fois.
 pub enum Event {
-    /// Ce qu'une version venue d'ailleurs a changé ; suit un `Reloaded` sans déplacement.
-    Changed(Box<ProjectDiff>),
+    /// Ce qu'une version venue d'ailleurs a changé ; suit un `Reloaded` sans déplacement, ou
+    /// l'entrée dans une transaction que l'on veut regarder.
+    Changed(Box<Story>),
+    /// Une IA écrit dans cette transaction, où l'on n'est pas. Une fois par transaction.
+    AiWorking(Transaction),
     /// Transactions soumises depuis la dernière fois.
     Submitted(Vec<Transaction>),
     Closed(TransactionStatus),
@@ -272,6 +294,11 @@ impl Session {
         self.moving
     }
 
+    /// Vrai si `shown` vient de retrouver des éléments supprimés, depuis le dernier appel.
+    pub fn take_restored(&mut self) -> bool {
+        std::mem::take(&mut self.restored)
+    }
+
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
     }
@@ -279,6 +306,13 @@ impl Session {
     /// Va travailler dans cette transaction, ou dans la version principale.
     pub fn switch(&mut self, to: Option<TransactionId>) {
         self.move_with(Request::Switch(to));
+    }
+
+    /// Entre dans cette transaction ; `Event::Changed` racontera ce qui s'y est fait depuis son
+    /// départ.
+    pub fn watch(&mut self, id: TransactionId) {
+        self.watching = Some(id);
+        self.switch(Some(id));
     }
 
     pub fn begin(&mut self, title: String) {
@@ -470,12 +504,15 @@ impl Session {
         while let Ok(reply) = self.rx.try_recv() {
             if let Some(new) = self.receive(reply, may_reload) {
                 let moved = new.moved;
-                replaced.get_or_insert(new).moved |= moved;
+                // Le premier dit ce qui était affiché, sauf si l'on a changé d'endroit depuis.
+                if moved || replaced.is_none() {
+                    replaced = Some(new);
+                }
             }
         }
         while let Ok(report) = self.reports.try_recv() {
             match report {
-                Report::Changed(diff) => self.events.push(Event::Changed(diff)),
+                Report::Changed(story) => self.events.push(Event::Changed(story)),
                 Report::Exported(exported) => self.exported = Some(exported),
                 Report::Findings(mut findings) => {
                     if findings.epoch != self.epoch
@@ -483,6 +520,9 @@ impl Session {
                     {
                         findings.keep_shown(previous);
                     }
+                    let old = self.findings.as_ref().map(|f| &f.with_removed);
+                    let new = &findings.with_removed;
+                    self.restored |= new.is_some() && old != Some(new);
                     self.findings = Some(findings);
                     self.forget_missing();
                 }
@@ -554,6 +594,7 @@ impl Session {
             Reply::Refused(asked, failure) => {
                 if asked == Asked::Move {
                     self.moving = false;
+                    self.watching = None;
                 }
                 self.events.push(Event::Refused(asked, failure));
             }
@@ -603,20 +644,34 @@ impl Session {
         if !moved && loaded.project == *self.project() {
             return None;
         }
-        self.workspace = Workspace::new(loaded.project);
+        let watching = self.watching.take();
+        let watched = moved && there.is_some() && there == watching;
+        let workspace = std::mem::replace(&mut self.workspace, Workspace::new(loaded.project));
         self.epoch += 1;
         let _ = self.jobs.send(Job::Load {
             epoch: self.epoch,
             project: Box::new(loaded.copy),
             base: base.map(Box::new),
-            compare: !moved,
+            tell: match (moved, watched) {
+                (_, true) => Tell::SinceBase,
+                (true, false) => Tell::Nothing,
+                (false, false) => Tell::SincePrevious,
+            },
         });
-        if let Some(findings) = &mut self.findings {
-            // Marques d'une autre version : mieux vaut rien, le temps du calcul.
-            findings.forget_transaction();
-        }
+        // Marques d'une autre version : mieux vaut rien, le temps du calcul.
+        let marked = self.findings.as_mut().map(|f| f.forget_transaction());
+        let (marks, with_removed) = marked.unwrap_or_default();
         self.forget_missing();
-        Some(Reloaded { moved })
+        Some(Reloaded {
+            moved,
+            watched,
+            previous: Previous {
+                workspace,
+                with_removed,
+                marks,
+            },
+            since: self.epoch,
+        })
     }
 
     fn forget_missing(&mut self) {
@@ -635,6 +690,24 @@ impl Session {
             let new = new.into_iter().cloned().collect();
             self.events.push(Event::Submitted(new));
         }
+        let here = self.transaction.as_ref().map(|t| t.id);
+        self.announced.extend(here);
+        for transaction in &list {
+            let known = self.transactions.iter().find(|k| k.id == transaction.id);
+            let advanced = known.is_none_or(|k| k.commits != transaction.commits);
+            let working = transaction.has_ai_commits
+                && matches!(
+                    transaction.status,
+                    // Une IA rapide a pu la soumettre entre deux lectures.
+                    TransactionStatus::Open | TransactionStatus::Submitted
+                )
+                && advanced
+                && self.listed;
+            if working && self.announced.insert(transaction.id) {
+                self.events.push(Event::AiWorking(transaction.clone()));
+            }
+        }
+        self.listed = true;
         self.transactions = list;
     }
 

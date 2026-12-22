@@ -11,6 +11,8 @@ use crate::{
     history::{self, History},
     icons::Icon,
     inspector::{Subject, View},
+    live::{self, Beat, Live, Origin, Told},
+    live_bar::{self, Panels},
     notices::Notices,
     picker::{Outcome, Picker},
     reference_target::{self, ReferenceTargetDialog},
@@ -18,12 +20,13 @@ use crate::{
     review::Subject as ReviewSubject,
     review_dialog::ReviewDialog,
     session::{
-        Event, ReadOnly, Session,
+        Event, ReadOnly, Reloaded, Session,
         analysis::Findings,
         backend::FailureKind,
         worker::{Asked, Waker},
     },
-    settings::Settings,
+    settings::{LiveChanges, Settings},
+    sounds::{self, Ear},
     text_field::{FieldState, validate_orphans},
     title_block::{self, TitleBlock},
     top_bar::{self, TopBar},
@@ -36,10 +39,11 @@ use archibald_canvas::{
 };
 use archibald_core::{
     ChangeSet, ClassKind, Command, CommandError, Dependency, DependencyId, Entity, EntityId,
-    NodeId, Position, Project, System, SystemId, SystemKind,
+    NodeId, Position, Project, Step, StepKind, System, SystemId, SystemKind,
 };
 use archibald_export::display_name;
 use archibald_i18n::Lang;
+use archibald_sound::{Cue, Sound};
 use archibald_store::{Location, TransactionId, TransactionStatus};
 use egui::{Context, Key, Label, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, vec2};
 use std::{
@@ -55,6 +59,12 @@ const INSPECTOR_MAX: f32 = 560.0;
 const STRIP: f32 = 48.0;
 /// Attente des écritures en cours avant de changer de version.
 const PATIENCE: Duration = Duration::from_secs(3);
+
+/// Sans clic ni frappe depuis ce temps, en secondes, l'utilisateur peut être mené ailleurs.
+const CALM: f64 = 3.0;
+
+/// Étapes que l'on peut passer d'un coup sans que leurs effets se couvrent.
+const FEW_STEPS: usize = 12;
 
 /// Ce que l'application prête à l'éditeur pour une image.
 pub struct Env<'a> {
@@ -115,8 +125,39 @@ pub struct Editor {
     reveal_after_move: Option<EntityId>,
     /// Animations du graphe, d'après les réglages.
     motion: bool,
+    /// Petits effets autour des gestes, d'après les réglages.
+    effects: archibald_canvas::Effects,
     /// Ce que fait la molette, d'après les réglages.
     wheel: WheelMode,
+    ear: Ear,
+    /// Ce qui est venu d'ailleurs, rejoué dans le graphe. Le vrai projet est toujours celui de
+    /// `session`.
+    live: Live,
+    /// Les changements venus d'ailleurs se rejouent, d'après les réglages.
+    replays: bool,
+    /// Entrer tout seul là où une IA se met à écrire, d'après les réglages.
+    follows_ai: bool,
+    /// Transaction d'une IA à rejoindre dès que l'utilisateur sera libre.
+    to_follow: Option<TransactionId>,
+    /// Prêtes à relire, et pas encore annoncées.
+    to_announce: Vec<TransactionId>,
+    /// Transaction où l'on a été mené sans le demander, tant qu'on n'y a rien modifié.
+    brought_to: Option<TransactionId>,
+    /// Dernier clic ou dernière frappe, en secondes.
+    touched_at: f64,
+    panels: Panels,
+    /// Noms de classes de la scène rejouée, et sa version.
+    live_labels: Option<((u64, Lang), ClassLabels)>,
+    /// Place du graphe à la dernière image.
+    canvas_rect: Rect,
+    /// Heure de l'image en cours, en secondes.
+    now: f64,
+}
+
+/// Le projet que montre le graphe : la lecture en cours, sinon le vrai, avec ce que la transaction
+/// ouverte a supprimé.
+fn view_of<'a>(live: &'a Live, session: &'a Session) -> &'a Project {
+    live.project().unwrap_or_else(|| session.shown())
 }
 
 impl Editor {
@@ -150,7 +191,20 @@ impl Editor {
             reveal_after_move: None,
             lost_undo: false,
             motion: true,
+            effects: archibald_canvas::Effects::default(),
             wheel: WheelMode::Auto,
+            ear: Ear::default(),
+            live: Live::default(),
+            replays: false,
+            follows_ai: false,
+            to_follow: None,
+            to_announce: Vec::new(),
+            brought_to: None,
+            touched_at: f64::NEG_INFINITY,
+            panels: Panels::default(),
+            live_labels: None,
+            canvas_rect: Rect::ZERO,
+            now: 0.0,
         }
     }
 
@@ -168,6 +222,38 @@ impl Editor {
             || self.new_transaction.is_some()
     }
 
+    /// Une fenêtre où l'on travaille sur le projet : il ne doit pas s'y rejouer autre chose.
+    fn works_in_dialog(&self) -> bool {
+        let searching = |p: &Picker| p.purpose == PickerPurpose::Search;
+        let reading = self.ai.is_some() || self.picker.as_ref().is_some_and(searching);
+        self.has_dialog() && !reading
+    }
+
+    /// Le projet que montre le graphe.
+    pub fn view(&self) -> &Project {
+        view_of(&self.live, &self.session)
+    }
+
+    /// Le même, sans ce qui n'est montré que pour mémoire.
+    fn present(&self) -> &Project {
+        self.live
+            .project()
+            .unwrap_or_else(|| self.session.project())
+    }
+
+    /// Montré pour mémoire : la transaction ouverte l'a supprimé.
+    fn is_removed(&self, id: EntityId) -> bool {
+        if self.live.is_playing() {
+            self.live.is_removed(id)
+        } else {
+            self.session.is_removed(id)
+        }
+    }
+
+    pub fn live(&self) -> &Live {
+        &self.live
+    }
+
     /// Une saisie n'est pas encore dans le projet.
     pub fn is_typing(&self) -> bool {
         self.drafts.is_dirty()
@@ -177,17 +263,35 @@ impl Editor {
         &mut self.notices
     }
 
+    /// Le son de l'image qui se termine, à l'instant `now` (en secondes).
+    pub fn take_sound(&mut self, now: f64) -> Option<Sound> {
+        if self.notices.take_refused() {
+            self.ear.hear(Sound::new(Cue::Refuse));
+        }
+        self.ear.take(now)
+    }
+
     /// Réponses de la base. Le projet n'est jamais remplacé pendant une saisie ou un geste.
     pub fn sync(&mut self, ctx: &Context, lang: Lang) {
-        let gesture = ctx.input(|i| i.pointer.any_down());
-        let path = path_to_root(self.session.project(), self.graph);
+        let gesture;
+        (gesture, self.now) = ctx.input(|i| (i.pointer.any_down(), i.time));
+        if gesture || ctx.input(|i| i.events.iter().any(is_touch)) {
+            self.touched_at = self.now;
+        }
+        if self.drafts.is_dirty() {
+            self.show_result();
+        }
+        let path = path_to_root(self.present(), self.graph);
         let may_reload = !self.drafts.is_dirty() && !gesture;
         let had_undo = self.session.can_undo();
         if let Some(reloaded) = self.session.poll(may_reload) {
+            self.lost_undo = !reloaded.moved && (self.lost_undo || had_undo);
+            self.welcome(reloaded);
             self.keep_valid(&path);
-            if !reloaded.moved {
-                self.lost_undo |= had_undo;
-            }
+        }
+        if self.session.take_restored() && !self.live.is_playing() {
+            // Ce que la transaction a supprimé revient pour mémoire : personne ne l'a créé.
+            self.canvas.skip_effects();
         }
         if let Some(target) = self.reveal_after_move
             && !self.session.is_moving()
@@ -203,6 +307,9 @@ impl Editor {
         for event in self.session.take_events() {
             self.receive(event, lang, &wake);
         }
+        self.play_live(ctx, gesture, lang);
+        self.follow_ai(ctx, lang);
+        self.announce_submitted(lang);
         let (session, review) = (&self.session, &mut self.review);
         if let Some(dialog) = review {
             let main = session.revision().number;
@@ -219,6 +326,196 @@ impl Editor {
             self.session.ask_history(None);
         }
         self.refresh(lang);
+    }
+
+    /// Un autre projet vient de prendre la place de celui qu'on voyait.
+    fn welcome(&mut self, reloaded: Reloaded) {
+        let told = !reloaded.moved || reloaded.watched;
+        if reloaded.moved {
+            self.live.forget();
+        }
+        if told && self.replays && !self.works_in_dialog() {
+            let open = self.session.transaction();
+            let origin = Origin {
+                ai: open.is_some_and(|t| t.has_ai_commits),
+                in_transaction: open.is_some(),
+            };
+            let until = self.session.epoch();
+            self.live
+                .hold(reloaded.previous, origin, reloaded.since, until);
+            return;
+        }
+        self.show_result();
+        // Sans différence, l'ordre resterait en attente et priverait d'effet le prochain geste.
+        if reloaded.moved && reloaded.previous.workspace.project() != self.session.project() {
+            self.canvas.skip_effects();
+        }
+    }
+
+    /// Avance la lecture des changements venus d'ailleurs.
+    fn play_live(&mut self, ctx: &Context, gesture: bool, lang: Lang) {
+        let held = gesture || self.has_dialog();
+        for beat in self.live.advance(self.now, held, self.graph) {
+            match beat {
+                Beat::Turn(graph) => self.look_at(graph),
+                Beat::Played(step) => self.witness(&step),
+                Beat::Finished { first } => {
+                    if first {
+                        self.ear.hear(sounds::of_result());
+                    }
+                }
+                Beat::Closed => {
+                    // La barre a tout dit, sauf que l'annulation est repartie de zéro.
+                    let lost = std::mem::take(&mut self.lost_undo);
+                    if let Some(diff) = self.live.diff().filter(|_| lost) {
+                        let summary = diff.summary(lang);
+                        let args = [("summary", &*summary)];
+                        let text = lang.tr_with("notice.reloaded_history", &args);
+                        self.notices.info(text);
+                    }
+                }
+            }
+        }
+        // La scène a pu perdre le système ouvert.
+        if self.present().system(self.graph).is_none() {
+            let path = path_to_root(self.session.project(), self.graph);
+            self.keep_valid(&path);
+        }
+        if let Some(wait) = self.live.wait(self.now, held) {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
+    }
+
+    /// On peut emmener l'utilisateur ailleurs : il n'a rien en cours ici.
+    fn is_free(&self) -> bool {
+        let here = self.session.transaction().map(|t| t.id);
+        // Sa propre transaction, il l'a choisie ; celle d'une IA où on l'a mené, non.
+        (here.is_none() || here == self.brought_to)
+            && !self.has_dialog()
+            && !self.drafts.is_dirty()
+            && !self.live.is_playing()
+            && !self.session.is_moving()
+            && self.session.status() == crate::session::SyncStatus::Saved
+            && self.now - self.touched_at >= CALM
+    }
+
+    /// Entre dans la transaction où une IA s'est mise à écrire, dès que l'utilisateur est libre.
+    fn follow_ai(&mut self, ctx: &Context, lang: Lang) {
+        let Some(id) = self.to_follow else { return };
+        let transaction = self.session.transactions().iter().find(|t| t.id == id);
+        let waits = transaction.filter(|t| {
+            let seen = self.session.transaction().is_some_and(|here| here.id == id);
+            let alive = matches!(
+                t.status,
+                TransactionStatus::Open | TransactionStatus::Submitted
+            );
+            self.follows_ai && alive && !seen
+        });
+        let Some(transaction) = waits else {
+            self.to_follow = None;
+            return;
+        };
+        if !self.is_free() {
+            let calm = self.touched_at + CALM - self.now;
+            if calm > 0.0 {
+                ctx.request_repaint_after(Duration::from_secs_f64(calm));
+            }
+            return;
+        }
+        let name = transaction_title(&transaction.signature.message, lang).to_owned();
+        self.notices.forget(&ai_working(&name, lang));
+        self.to_follow = None;
+        self.brought_to = Some(id);
+        self.join(id);
+        if !self.replays {
+            // Sans barre de lecture, dire pourquoi l'écran vient de changer.
+            self.notices
+                .info(lang.tr_with("live.following", &[("name", &name)]));
+        }
+    }
+
+    /// Annonce ce qui est prêt à relire, mais pas par-dessus une lecture : l'avis cacherait ce qui
+    /// arrive.
+    fn announce_submitted(&mut self, lang: Lang) {
+        let leaving = self.session.is_moving() || (self.to_follow.is_some() && self.is_free());
+        if leaving || self.live.is_playing() || self.live.has_bar() {
+            return;
+        }
+        for id in std::mem::take(&mut self.to_announce) {
+            let known = self.session.transactions().iter();
+            let mut submitted = known.filter(|t| t.status == TransactionStatus::Submitted);
+            let Some(transaction) = submitted.find(|t| t.id == id) else {
+                continue;
+            };
+            let title = transaction_title(&transaction.signature.message, lang);
+            self.notices.forget(&ai_working(title, lang));
+            let text = lang.tr_with("notice.submitted", &[("name", title)]);
+            let label = lang.tr("notice.review");
+            self.notices.with_action(text, label, Action::Review(id));
+        }
+    }
+
+    fn join(&mut self, id: TransactionId) {
+        if self.replays {
+            self.session.watch(id);
+        } else {
+            self.session.switch(Some(id));
+        }
+    }
+
+    /// La vue suit la lecture dans ce graphe, sans les sons d'un geste.
+    fn look_at(&mut self, graph: SystemId) {
+        if self.graph != graph {
+            self.graph = graph;
+            self.canvas.selection = Selection::default();
+        }
+    }
+
+    /// Fait entendre cette étape, et la garde sous les yeux.
+    fn witness(&mut self, step: &Step) {
+        let here = step.graph == self.graph;
+        if let Some(sound) = sounds::of_step(step) {
+            let place = live::place_of(step).filter(|_| here);
+            let pan = place.map_or(0.0, |at| self.canvas.pan_of(step.graph, at));
+            self.ear.hear(sound.at(pan));
+        }
+        if !here || step.kind == StepKind::Removed || !self.live.is_following() {
+            return;
+        }
+        let nodes = nodes_shown(self.present(), self.graph, step.subject);
+        self.canvas.follow(self.graph, nodes);
+    }
+
+    /// Va au résultat à la demande de l'utilisateur : ce qui arrive d'un coup vient sous ses yeux.
+    fn skip_live(&mut self) {
+        let coming: Vec<EntityId> = (self.live.coming(self.graph))
+            .map(|step| step.subject)
+            .collect();
+        self.show_result();
+        self.ear.hear(sounds::of_result());
+        let nodes: Vec<NodeId> = (coming.into_iter())
+            .flat_map(|id| nodes_shown(self.present(), self.graph, id))
+            .collect();
+        if !nodes.is_empty() {
+            self.canvas.follow(self.graph, nodes);
+        }
+    }
+
+    /// Montre tout de suite le vrai projet. À appeler avant d'agir sur lui : la scène d'une
+    /// lecture est en retard.
+    fn show_result(&mut self) {
+        if !self.live.is_playing() {
+            return;
+        }
+        let path = path_to_root(self.present(), self.graph);
+        if self
+            .live
+            .skip(self.now)
+            .is_some_and(|left| left > FEW_STEPS)
+        {
+            self.canvas.skip_effects();
+        }
+        self.keep_valid(&path);
     }
 
     fn announce_reload(&mut self, diff: &ProjectDiff, lang: Lang) {
@@ -248,7 +545,41 @@ impl Editor {
     fn receive(&mut self, event: Event, lang: Lang, wake: &Waker) {
         match event {
             Event::OfferPin(pin) => self.pin_offer = Some(pin),
-            Event::Changed(diff) => self.announce_reload(&diff, lang),
+            Event::Changed(story) => {
+                let from_base = story.from_base;
+                let playing = self.live.is_playing();
+                let path = path_to_root(self.present(), self.graph);
+                match self.live.tell(*story, self.now) {
+                    // Regarder une transaction trop longue y fait seulement entrer.
+                    Told::Silent(diff) if !from_base => self.announce_reload(&diff, lang),
+                    Told::Silent(_) | Told::Shown => {}
+                }
+                if playing && (from_base || !self.live.is_playing()) {
+                    // Un autre projet, et non un geste de plus.
+                    self.canvas.skip_effects();
+                }
+                self.keep_valid(&path);
+            }
+            Event::AiWorking(transaction) => {
+                if self.follows_ai {
+                    self.to_follow = Some(transaction.id);
+                    if self.is_free() {
+                        return;
+                    }
+                }
+                if transaction.status != TransactionStatus::Open {
+                    // Déjà annoncée comme prête à relire.
+                    return;
+                }
+                let text = ai_working(&transaction.signature.message, lang);
+                let label = if self.replays {
+                    "live.watch"
+                } else {
+                    "live.open"
+                };
+                let action = Action::Watch(transaction.id);
+                self.notices.with_action(text, lang.tr(label), action);
+            }
             Event::Review(data) => {
                 if let Some(dialog) = &mut self.review {
                     dialog.receive(*data, lang, wake.clone());
@@ -270,20 +601,20 @@ impl Editor {
                     "notice.applied"
                 };
                 self.history = None;
-                self.notices.info(lang.tr(key));
+                if reverted {
+                    self.ear.hear(Sound::new(Cue::Undo));
+                    self.notices.info(lang.tr(key));
+                } else {
+                    self.ear.hear(Sound::new(Cue::Done));
+                    self.notices.success(lang.tr(key));
+                }
             }
             Event::Discarded => {
                 self.review = None;
                 self.notices.info(lang.tr("notice.discarded"));
             }
             Event::Submitted(transactions) => {
-                for transaction in transactions {
-                    let title = transaction_title(&transaction.signature.message, lang);
-                    let text = lang.tr_with("notice.submitted", &[("name", title)]);
-                    let action = Action::Review(transaction.id);
-                    let label = lang.tr("notice.review");
-                    self.notices.with_action(text, label, action);
-                }
+                self.to_announce.extend(transactions.iter().map(|t| t.id));
             }
             Event::Closed(status) => {
                 let key = if status == TransactionStatus::Applied {
@@ -292,11 +623,11 @@ impl Editor {
                     "notice.discarded_elsewhere"
                 };
                 self.review = None;
-                self.notices.error(lang.tr(key));
+                self.notices.elsewhere(lang.tr(key));
             }
             Event::UpToDate => self.notices.info(lang.tr("refresh.up_to_date")),
             Event::RefreshFailed(failure) => self.notices.error(lang.tr(failure.message_key())),
-            Event::Continued => self.notices.error(lang.tr("notice.continued")),
+            Event::Continued => self.notices.elsewhere(lang.tr("notice.continued")),
             Event::Dropped => self.notices.error(lang.tr("notice.dropped")),
             Event::Refused(asked, failure) => {
                 if asked == Asked::Move {
@@ -334,8 +665,8 @@ impl Editor {
     /// Après une modification : remonte si le système ouvert a disparu, et retire de la sélection
     /// ce qui n'existe plus ou n'est plus dans ce graphe.
     fn keep_valid(&mut self, path: &[SystemId]) {
-        let graph = surviving_graph(path, self.session.project());
-        let project = self.session.shown();
+        let graph = surviving_graph(path, self.present());
+        let project = view_of(&self.live, &self.session);
         if graph != self.graph {
             self.graph = graph;
             self.canvas.selection = Selection::default();
@@ -365,6 +696,14 @@ impl Editor {
         }
         self.motion = env.settings.motion.is_on();
         self.wheel = env.settings.wheel.mode();
+        self.effects = env.settings.effects.level();
+        self.now = ui.input(|i| i.time);
+        self.live.set_speed(env.settings.live_speed, self.now);
+        self.replays = self.motion && env.settings.live == LiveChanges::Replay;
+        self.follows_ai = env.settings.follow_ai;
+        if !self.replays {
+            self.show_result();
+        }
         let full = ui.max_rect();
         let palette = Palette::of(ui.ctx());
         ui.painter().rect_filled(full, 0.0, palette.panel);
@@ -372,11 +711,13 @@ impl Editor {
         let (bar, rest) = full.split_top_bottom_at_y(full.top() + top_bar::HEIGHT);
         TopBar {
             session: &self.session,
+            project: self.present(),
             graph: self.graph,
             lang: env.lang,
             settings: env.settings,
             inspector_open: self.inspector_open,
             versions: env.can_reopen,
+            has_changes: !self.live.lines().is_empty(),
         }
         .show(ui, bar, out);
 
@@ -386,8 +727,14 @@ impl Editor {
 
         // L'ordre d'affichage est aussi l'ordre de tabulation : graphe, inspecteur, cartouche.
         let (graph, inspector) = self.split_inspector(middle);
+        self.canvas_rect = graph;
         self.show_canvas(ui, graph, palette, env.lang, out);
         if let Some(inspector) = inspector {
+            if self.live.is_playing() && is_used(ui, inspector) {
+                // On ne modifie que ce qui est vraiment là.
+                self.show_result();
+                ui.ctx().request_repaint();
+            }
             self.splitter(ui, middle, inspector, env.lang);
             ui.scope(|ui| {
                 if self.session.read_only().is_some() {
@@ -400,6 +747,7 @@ impl Editor {
         }
         TitleBlock {
             session: &self.session,
+            shown: self.present(),
             graph: self.graph,
             zoom: self.canvas.zoom(self.graph),
             diagnostics: self.session.findings().map(|f| f.diagnostics.as_slice()),
@@ -409,10 +757,16 @@ impl Editor {
         .show(ui, block, out);
 
         let ctx = ui.ctx().clone();
-        out.extend(
-            self.notices
-                .show(&ctx, graph.center_bottom(), graph.width().max(260.0)),
-        );
+        let project = view_of(&self.live, &self.session);
+        let bar = live_bar::View {
+            live: &self.live,
+            lang: env.lang,
+            graph,
+            exists: &|id| project.get(id).is_some(),
+        };
+        let room = bar.show(&ctx, &mut self.panels, out);
+        self.canvas.set_clear_area(room.clear);
+        out.extend(self.notices.show(&ctx, room.bottom, room.width.max(260.0)));
         self.dialogs(&ctx, env, out);
     }
 
@@ -489,15 +843,17 @@ impl Editor {
         let nothing = Findings::default();
         let findings = self.session.findings().unwrap_or(&nothing);
         let input = CanvasInput {
-            project: self.session.shown(),
+            project: view_of(&self.live, &self.session),
             graph: self.graph,
             palette,
             lang,
             flagged: &findings.flagged,
-            marks: &findings.marks,
+            marks: self.live.marks().unwrap_or(&findings.marks),
             motion: self.motion,
+            effects: self.effects,
             wheel: self.wheel,
         };
+        let selected = self.canvas.selection.clone();
         let builder = UiBuilder::new().id_salt("canvas").max_rect(rect);
         let events = ui
             .scope_builder(builder, |ui| {
@@ -505,6 +861,22 @@ impl Editor {
                 self.canvas.show(ui, &input)
             })
             .inner;
+        let steered = self.canvas.take_steered();
+        if self.live.is_playing() {
+            let selection = &self.canvas.selection;
+            let kept = selection.nodes.is_subset(&selected.nodes)
+                && (selection.dependency.is_none() || selection.dependency == selected.dependency);
+            if !kept {
+                // On regarde quelque chose de près : rien ne bouge plus autour.
+                self.live.set_paused(true, self.now);
+            }
+            if steered {
+                self.live.set_following(false);
+            }
+        }
+        for felt in self.canvas.take_felt() {
+            self.ear.hear(sounds::of_feel(felt));
+        }
         out.extend(events.into_iter().filter_map(|e| self.action_of(e)));
     }
 
@@ -512,19 +884,15 @@ impl Editor {
     fn action_of(&self, event: CanvasEvent) -> Option<Action> {
         Some(match event {
             CanvasEvent::Execute(command) => Action::Execute(command),
-            CanvasEvent::OpenSystem(id) if self.session.is_removed(EntityId::System(id)) => {
+            CanvasEvent::OpenSystem(id) if self.is_removed(EntityId::System(id)) => {
                 Action::ExplainRemoved
             }
-            CanvasEvent::Rename(id) if self.session.is_removed(id) => Action::ExplainRemoved,
+            CanvasEvent::Rename(id) if self.is_removed(id) => Action::ExplainRemoved,
             // Entrée sur un renvoi : on va où il mène ; son graphe à lui est vide.
             CanvasEvent::OpenSystem(id) if self.is_reference(id) => Action::GoToTarget(id),
             CanvasEvent::OpenSystem(id) => Action::OpenGraph(id),
             CanvasEvent::OpenParent => {
-                let parent = self
-                    .session
-                    .project()
-                    .system(self.graph)
-                    .and_then(|s| s.parent);
+                let parent = self.present().system(self.graph).and_then(|s| s.parent);
                 Action::OpenGraph(parent.unwrap_or(self.graph))
             }
             CanvasEvent::Rename(EntityId::Dependency(id)) => {
@@ -538,7 +906,7 @@ impl Editor {
     }
 
     fn is_reference(&self, id: SystemId) -> bool {
-        let project = self.session.shown();
+        let project = self.view();
         project
             .system(id)
             .is_some_and(|s| s.kind == SystemKind::Reference)
@@ -547,13 +915,12 @@ impl Editor {
     /// La sélection, sans ce qui n'est montré que pour mémoire.
     fn existing(&self, selection: &Selection) -> Selection {
         let mut selection = selection.clone();
-        let project = self.session.project();
-        selection
-            .nodes
-            .retain(|n| project.get((*n).into()).is_some());
+        let project = self.present();
+        let exists = |id: EntityId| project.get(id).is_some() && !self.is_removed(id);
+        selection.nodes.retain(|n| exists((*n).into()));
         selection
             .dependency
-            .take_if(|d| project.dependency(*d).is_none());
+            .take_if(|d| !exists(EntityId::Dependency(*d)));
         selection
     }
 
@@ -572,10 +939,27 @@ impl Editor {
         } else {
             Subject::of(&existing, self.graph)
         };
+        // Pendant une lecture, l'inspecteur ne montre que ce qui est déjà arrivé.
+        let labels = match self.live.project() {
+            Some(scene) => {
+                let key = (self.live.revision(), lang);
+                if self.live_labels.as_ref().is_none_or(|(k, _)| *k != key) {
+                    self.live_labels = Some((key, ClassLabels::new(scene, lang)));
+                }
+                self.live_labels.as_ref().map(|(_, labels)| labels)
+            }
+            None => {
+                self.live_labels = None;
+                None
+            }
+        };
         let mut view = View {
-            project: self.session.project(),
-            shown: self.session.shown(),
-            labels: &self.index.labels,
+            project: self
+                .live
+                .project()
+                .unwrap_or_else(|| self.session.project()),
+            shown: view_of(&self.live, &self.session),
+            labels: labels.unwrap_or(&self.index.labels),
             lang,
             palette,
             fields: FieldState {
@@ -977,6 +1361,7 @@ impl Editor {
 
     fn write_ready(&mut self, lang: Lang) {
         for draft in self.drafts.take_ready() {
+            self.show_result();
             self.refresh(lang);
             let project = self.session.project();
             if let Some(command) = draft::command(project, &self.index.labels, &draft) {
@@ -988,13 +1373,16 @@ impl Editor {
     /// Traite la demande, ou la rend si elle concerne l'application entière.
     pub fn handle(&mut self, action: Action, lang: Lang) -> Option<Action> {
         if self.session.read_only().is_some() && modifies(&action) {
-            self.notices.info(lang.tr("notice.read_only"));
+            self.notices.refuse(lang.tr("notice.read_only"));
             return None;
         }
         if let Action::Execute(command) = action {
             // Elle a été calculée sur le projet affiché, sans la saisie en cours : la faire passer
             // après remettrait l'ancien texte.
-            if !self.session.is_moving() {
+            if self.live.is_outdated(&command, self.session.project()) {
+                self.show_result();
+                self.notices.refuse(lang.tr("live.outdated"));
+            } else if !self.session.is_moving() {
                 self.execute(command, lang);
             }
             self.write_drafts(lang);
@@ -1002,6 +1390,9 @@ impl Editor {
         }
         // Une autre action suppose que ce qui vient d'être tapé est déjà pris en compte.
         self.write_drafts(lang);
+        if self.live.is_playing() {
+            self.meet(&action);
+        }
         match action {
             // Le projet affiché va être remplacé : ce changement irait dans la version quittée.
             Action::Undo
@@ -1012,9 +1403,16 @@ impl Editor {
             | Action::NewReference(_)
             | Action::Refresh
                 if self.session.is_moving() => {}
-            Action::ExplainRemoved => self.notices.info(lang.tr("notice.removed_element")),
+            Action::ExplainRemoved => self.notices.refuse(lang.tr("notice.removed_element")),
             Action::Undo | Action::Redo => {
                 let path = path_to_root(self.session.project(), self.graph);
+                let (possible, cue) = if action == Action::Undo {
+                    (self.session.can_undo(), Cue::Undo)
+                } else {
+                    (self.session.can_redo(), Cue::Redo)
+                };
+                self.ear
+                    .hear(Sound::new(if possible { cue } else { Cue::Refuse }));
                 if action == Action::Undo {
                     self.session.undo();
                 } else {
@@ -1054,7 +1452,7 @@ impl Editor {
                 self.focus = Some(key);
             }
             Action::Pick(purpose) => {
-                self.picker = Some(Picker::new(purpose, self.session.project(), lang));
+                self.picker = Some(Picker::new(purpose, self.present(), lang));
             }
             Action::Zoom(zoom) => self.canvas.set_zoom(self.graph, zoom),
             Action::Fit => self.canvas.fit(self.graph),
@@ -1078,6 +1476,28 @@ impl Editor {
                 }
             }
             Action::GoTo(place) => self.go_to(place, lang),
+            Action::Watch(id) => {
+                let here = self.session.transaction().map(|t| t.id);
+                if here != Some(id) && self.ready_to_move(lang) {
+                    self.join(id);
+                }
+            }
+            Action::PauseLive => {
+                let paused = !self.live.is_paused();
+                self.live.set_paused(paused, self.now);
+            }
+            Action::SkipLive => {
+                if self.live.is_playing() {
+                    self.skip_live();
+                }
+            }
+            Action::FollowLive => {
+                self.live.set_following(true);
+                if let Some(graph) = self.live.next_graph() {
+                    self.look_at(graph);
+                }
+            }
+            Action::ToggleChanges => self.panels.toggle(&self.live, self.canvas_rect),
             Action::Review(id) => {
                 if self.ready_to_move(lang) {
                     self.start_review(ReviewSubject::Transaction(id));
@@ -1115,6 +1535,33 @@ impl Editor {
         }
         self.refresh(lang);
         None
+    }
+
+    /// Ce que devient la lecture en cours quand l'utilisateur demande ceci.
+    fn meet(&mut self, action: &Action) {
+        let absent = |id: &EntityId| self.view().get(*id).is_none();
+        let late = match action {
+            // Pas encore arrivé dans la scène : trouvé par un point à revoir, un avis…
+            Action::Reveal(target) => absent(target),
+            Action::Select(_, selection) => {
+                (selection.nodes.iter()).any(|node| absent(&EntityId::from(*node)))
+            }
+            action => needs_result(action),
+        };
+        if late {
+            self.show_result();
+            return;
+        }
+        match action {
+            Action::Reveal(_) | Action::Select(..) | Action::GoToTarget(_) => {
+                self.live.set_paused(true, self.now);
+                self.live.set_following(false);
+            }
+            Action::OpenGraph(_) | Action::Zoom(_) | Action::Fit => {
+                self.live.set_following(false);
+            }
+            _ => {}
+        }
     }
 
     /// Changer de version suppose que celle-ci est écrite : sinon, le dire et rester.
@@ -1164,19 +1611,26 @@ impl Editor {
     }
 
     fn execute(&mut self, command: Command, lang: Lang) {
+        self.show_result();
         if self.session.read_only().is_some() {
-            self.notices.info(lang.tr("notice.read_only"));
+            self.notices.refuse(lang.tr("notice.read_only"));
             return;
         }
         let Some(command) = without_removed(&self.session, command) else {
-            self.notices.info(lang.tr("notice.removed_element"));
+            self.notices.refuse(lang.tr("notice.removed_element"));
             return;
         };
         let path = path_to_root(self.session.project(), self.graph);
         let explicit = creates_dependency(&command);
         match self.session.execute(command) {
             Ok(changes) => {
+                self.brought_to = None;
                 self.keep_valid(&path);
+                if let Some(cue) = sounds::of_changes(&changes) {
+                    let place = sounds::place_of(&changes, self.graph);
+                    let pan = place.map_or(0.0, |at| self.canvas.pan_of(self.graph, at));
+                    self.ear.hear(Sound::new(cue).at(pan));
+                }
                 if !explicit {
                     self.announce_dependencies(&changes, lang);
                 }
@@ -1190,7 +1644,7 @@ impl Editor {
                 }
             }
             Err(CommandError::NotFound(id)) if self.session.is_removed(id) => {
-                self.notices.info(lang.tr("notice.removed_element"));
+                self.notices.refuse(lang.tr("notice.removed_element"));
             }
             Err(error) => self.notices.error(lang.tr(error_key(&error))),
         }
@@ -1225,13 +1679,14 @@ impl Editor {
         let nothing = Findings::default();
         let findings = self.session.findings().unwrap_or(&nothing);
         let input = CanvasInput {
-            project: self.session.shown(),
+            project: view_of(&self.live, &self.session),
             graph: self.graph,
             palette,
             lang,
             flagged: &findings.flagged,
             marks: &findings.marks,
             motion: self.motion,
+            effects: self.effects,
             wheel: self.wheel,
         };
         let events = match new {
@@ -1273,20 +1728,20 @@ impl Editor {
 
     /// Double-clic sur un renvoi : son système visé, dans son graphe, sélectionné et cadré.
     fn go_to_target(&mut self, reference: SystemId, lang: Lang) {
-        let project = self.session.shown();
+        let project = self.view();
         let target = project.resolve(reference);
         if target == reference || project.system(target).is_none() {
-            self.notices.info(lang.tr("references.broken"));
+            self.notices.refuse(lang.tr("references.broken"));
             return;
         }
         self.reveal(EntityId::System(target), lang);
     }
 
     fn open_graph(&mut self, id: SystemId) {
-        if id == self.graph || self.session.project().system(id).is_none() {
+        if id == self.graph || self.present().system(id).is_none() {
             return;
         }
-        let previous = path_to_root(self.session.project(), self.graph);
+        let previous = path_to_root(self.present(), self.graph);
         self.graph = id;
         self.canvas.selection = Selection::default();
         // En remontant, garder sous les yeux le système d'où l'on vient.
@@ -1295,6 +1750,9 @@ impl Editor {
         {
             let from = NodeId::System(previous[at - 1]);
             self.canvas.selection.nodes = BTreeSet::from([from]);
+            self.ear.hear(Sound::new(Cue::Leave));
+        } else {
+            self.ear.hear(Sound::new(Cue::Enter));
         }
     }
 
@@ -1306,10 +1764,10 @@ impl Editor {
     }
 
     fn reveal(&mut self, target: EntityId, lang: Lang) {
-        let project = self.session.shown();
+        let project = view_of(&self.live, &self.session);
         if project.get(target).is_none() {
             // Par exemple un élément de l'historique, supprimé depuis.
-            self.notices.info(lang.tr("command.not_found"));
+            self.notices.refuse(lang.tr("command.not_found"));
             return;
         }
         self.focus = match target {
@@ -1379,6 +1837,49 @@ fn without_removed(session: &Session, command: Command) -> Option<Command> {
     }
 }
 
+/// L'utilisateur fait quelque chose, et ne bouge pas seulement la souris.
+fn is_touch(event: &egui::Event) -> bool {
+    use egui::Event;
+    matches!(
+        event,
+        Event::Key { .. } | Event::Text(_) | Event::PointerButton { .. } | Event::Paste(_)
+    )
+}
+
+fn ai_working(title: &str, lang: Lang) -> String {
+    let name = transaction_title(title, lang);
+    lang.tr_with("live.working", &[("name", name)])
+}
+
+/// L'utilisateur agit dans ce panneau : un appui, ou une touche dans un champ qui a le focus.
+fn is_used(ui: &Ui, panel: Rect) -> bool {
+    // Le bord se tire pour changer la largeur.
+    let inside = panel.with_min_x(panel.left() + 5.0);
+    let (pressed, typed) = ui.input(|i| {
+        let at = i.pointer.interact_pos().filter(|_| i.pointer.any_pressed());
+        let typed = i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Text(_)
+                    | egui::Event::Paste(_)
+                    | egui::Event::Cut
+                    | egui::Event::Ime(_)
+            ) || matches!(
+                // Ctrl+Maj : un raccourci, comme la pause, et non une saisie.
+                event,
+                egui::Event::Key { pressed: true, modifiers, .. }
+                    if !(modifiers.command && modifiers.shift)
+            )
+        });
+        (at.is_some_and(|at| inside.contains(at)), typed)
+    });
+    let focused = || {
+        let id = ui.memory(|m| m.focused())?;
+        ui.ctx().read_response(id)
+    };
+    pressed || (typed && focused().is_some_and(|r| inside.contains_rect(r.rect)))
+}
+
 pub fn transaction_title(title: &str, lang: Lang) -> &str {
     match title.trim() {
         "" => lang.tr("version.untitled"),
@@ -1424,6 +1925,24 @@ fn modifies(action: &Action) -> bool {
     )
 }
 
+/// Ce qui porte sur le vrai projet, et non sur ce que la lecture en montre encore.
+fn needs_result(action: &Action) -> bool {
+    modifies(action)
+        || matches!(
+            action,
+            Action::Focus(_)
+                | Action::GoTo(_)
+                | Action::Watch(_)
+                | Action::Review(_)
+                | Action::RevealIn(..)
+                | Action::ShowHistory
+                | Action::ShowExport
+                | Action::ShowBoundary
+                | Action::ShowReferences(_)
+                | Action::DiscardUnwritten
+        )
+}
+
 fn error_key(error: &CommandError) -> &'static str {
     match error {
         CommandError::NotFound(_) => "command.not_found",
@@ -1449,4 +1968,20 @@ fn error_key(error: &CommandError) -> &'static str {
 fn waker(ctx: &Context) -> Waker {
     let ctx = ctx.clone();
     Arc::new(move || ctx.request_repaint())
+}
+
+/// Nœuds de ce graphe où se voit cette entité : elle-même, ou les deux bouts d'une dépendance.
+fn nodes_shown(project: &Project, graph: SystemId, id: EntityId) -> Vec<NodeId> {
+    match id {
+        EntityId::System(id) => vec![NodeId::System(id)],
+        EntityId::Class(id) => vec![NodeId::Class(id)],
+        EntityId::Dependency(id) => {
+            let ends = project.dependency(id).map(|d| [d.from, d.to]);
+            let ends = ends.into_iter().flatten();
+            ends.filter_map(|end| project.visible_in(graph, end))
+                .map(NodeId::System)
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }

@@ -11,7 +11,7 @@ use crate::{
     time_text, widgets,
 };
 use archibald_canvas::theme::{self, Palette, motion::QUICK};
-use archibald_core::{Diagnostic, Severity, SystemId};
+use archibald_core::{Diagnostic, Project, Severity, SystemId};
 use archibald_export::{describe, display_name};
 use archibald_i18n::Lang;
 use archibald_store::{Transaction, TransactionStatus};
@@ -30,6 +30,8 @@ const GAP: f32 = 6.0;
 
 pub struct TitleBlock<'a> {
     pub session: &'a Session,
+    /// Le projet que montre le graphe.
+    pub shown: &'a Project,
     pub graph: SystemId,
     pub zoom: f32,
     /// `None` pendant le premier contrôle.
@@ -140,7 +142,7 @@ impl TitleBlock<'_> {
         let tr = |key| self.lang.tr(key);
         let model = self.session.project();
         let project = Chip::new(tr("block.project"), display_name(self.lang, model.name()));
-        let system = model.system(self.graph).map_or("", |s| &s.name);
+        let system = self.shown.system(self.graph).map_or("", |s| &s.name);
         let system = Chip::new(tr("block.system"), display_name(self.lang, system));
         let version = self.version_chip(palette);
         let mut zoom = Chip::new(tr("block.scale"), percent(self.lang, self.zoom));

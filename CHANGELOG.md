@@ -19,6 +19,19 @@ Every change that matters to ArchiBald users, newest first. The format follows
   address, what is sent, the response), the **file** written, the **message** published for another
   program (queue, event, webhook) and the **notification** sent to someone (email, SMS, push). The
   notch in their left edge sets them apart from entry points, which point to the right.
+- **A plan that feels good to handle.** A block pops in when you create it, lifts when you grab it
+  and lands with a soft thud: a small bounce, a ripple, a glowing grid, neighbours that quiver.
+  Arrows draw themselves and deleted blocks shrink away. "Graph effects" in the menu offers none,
+  light or generous; reduced animations turn them all off.
+- **Quiet sounds for each gesture**: creating, moving, linking, deleting, undoing, applying a
+  transaction. "Sounds" in the menu sets the volume and the tone (wood, bubble or glass), and
+  Ctrl+Shift+M turns the sound off or back on. Typing stays silent.
+- **Watch the AI build the project live.** As soon as an AI starts writing, ArchiBald follows it: the
+  graph builds up block by block before your eyes, and the view moves from system to system with it.
+  A bar shows what is arriving and how far along it is: pause (Ctrl+Shift+L), speed from ×½ to ×4,
+  the list of changes, and "Skip" (Ctrl+Shift+R) to go straight to the result. A colleague's changes
+  are replayed the same way. ArchiBald waits until you have finished your gesture or your typing, and
+  never takes you out of your own transaction. "Live changes" in the menu sets it all.
 - **Every entry and exit in one place.** Ctrl+Shift+E shows the project's tasks, HTTP endpoints and
   exit points, sorted by application and system. Filter by direction, name, address or file, then
   press Enter to go to the node.

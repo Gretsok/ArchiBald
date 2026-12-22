@@ -16,6 +16,7 @@ use archibald_app::{
 };
 use archibald_core::{ChangeSet, Project};
 use archibald_i18n::Lang;
+use archibald_sound::{Cue, Output, Sound, Tuning};
 use archibald_store::{
     Commit, Location, LoggedCommit, Pulse, Revision, Signature, Snapshot, Store, Transaction,
     TransactionId, TransactionSnapshot,
@@ -59,6 +60,22 @@ impl Files for FakeFiles {
     }
     fn save_as(&mut self, _: &str, _: &Path, _: &eframe::Frame) -> Option<PathBuf> {
         self.0.lock().unwrap().take()
+    }
+}
+
+/// Retient ce qui aurait été entendu : jamais de vrai son pendant les tests.
+#[derive(Clone, Default)]
+pub struct Recorder {
+    played: Arc<Mutex<Vec<Sound>>>,
+    tuning: Arc<Mutex<Option<Tuning>>>,
+}
+
+impl Output for Recorder {
+    fn play(&self, sound: Sound) {
+        self.played.lock().unwrap().push(sound);
+    }
+    fn tune(&self, tuning: Tuning) {
+        *self.tuning.lock().unwrap() = Some(tuning);
     }
 }
 
@@ -216,6 +233,8 @@ impl Default for Options {
             // jamais au repos.
             settings: Settings {
                 motion: Motion::Reduced,
+                // Une IA qui écrit n'emmène pas ailleurs les tests qui parlent d'autre chose.
+                follow_ai: false,
                 ..Settings::default()
             },
             shared: false,
@@ -229,6 +248,7 @@ pub struct App {
     pub dir: tempfile::TempDir,
     pub files: FakeFiles,
     pub broken: Arc<AtomicBool>,
+    pub sounds: Recorder,
 }
 
 impl App {
@@ -284,6 +304,7 @@ impl App {
         });
         let files = FakeFiles::default();
         let broken = Arc::new(AtomicBool::new(false));
+        let sounds = Recorder::default();
         let services = Services {
             connector: Arc::new(Breakable {
                 broken: broken.clone(),
@@ -300,6 +321,7 @@ impl App {
             author: "Camille".into(),
             launcher: None,
             versions: options.versions.clone(),
+            sound: Box::new(sounds.clone()),
         };
         let theme = match options.theme {
             ThemeChoice::Dark => egui::Theme::Dark,
@@ -320,6 +342,7 @@ impl App {
             dir,
             files,
             broken,
+            sounds,
         };
         if opens {
             app.until("project opened", |app| {
@@ -369,6 +392,19 @@ impl App {
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("timed out waiting for: {what}");
+    }
+
+    /// Ce qui s'est entendu depuis le dernier appel, sans les petits sons des gestes de la souris
+    /// (sélection, prise, crans) : le graphe les signale, et ses propres tests les vérifient.
+    pub fn cues(&mut self) -> Vec<Cue> {
+        let played = std::mem::take(&mut *self.sounds.played.lock().unwrap());
+        let gesture = |cue: &Cue| matches!(cue, Cue::Select | Cue::Lift | Cue::Tick);
+        let cues = played.into_iter().map(|s| s.cue);
+        cues.filter(|c| !gesture(c)).collect()
+    }
+
+    pub fn tuning(&self) -> Tuning {
+        self.sounds.tuning.lock().unwrap().unwrap()
     }
 
     pub fn project(&self) -> &Project {

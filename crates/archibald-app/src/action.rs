@@ -3,11 +3,12 @@
 
 use crate::{
     draft::FieldKey,
-    settings::{Motion, ThemeChoice, Wheel},
+    settings::{Effects, LiveChanges, Motion, Speed, ThemeChoice, Wheel},
 };
 use archibald_canvas::{NewNode, Selection};
 use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
 use archibald_i18n::Lang;
+use archibald_sound::Timbre;
 use archibald_store::{Location, LoggedCommit, TransactionId};
 use std::path::PathBuf;
 
@@ -83,6 +84,21 @@ pub enum Action {
     /// Montre un élément là où il existe : dans cette transaction ou dans la version principale.
     RevealIn(Option<TransactionId>, EntityId),
 
+    // --- Changements en direct ---
+    /// Entre dans cette transaction et rejoue ce qui s'y est fait depuis son départ.
+    Watch(TransactionId),
+    /// Met la lecture en pause, ou la reprend.
+    PauseLive,
+    /// Va tout de suite au résultat.
+    SkipLive,
+    /// La vue suit à nouveau ce qui arrive.
+    FollowLive,
+    /// Montre ou cache la liste des changements.
+    ToggleChanges,
+    SetLive(LiveChanges),
+    SetFollowAi(bool),
+    SetSpeed(Speed),
+
     // --- Application ---
     ShowShortcuts,
     SetTheme(ThemeChoice),
@@ -90,6 +106,12 @@ pub enum Action {
     SetUiScale(u16),
     SetMotion(Motion),
     SetWheel(Wheel),
+    SetEffects(Effects),
+    /// Volume des sons, en pour cent ; `None` les coupe.
+    SetVolume(Option<u8>),
+    SetTimbre(Timbre),
+    /// Coupe le son, ou le remet comme il était.
+    ToggleSound,
     CloseProject,
     AskNewProject,
     AskOpenProject,

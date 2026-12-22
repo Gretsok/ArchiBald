@@ -9,6 +9,7 @@ use crate::{
     anim::{Animations, Look},
     camera::Camera,
     content::{Body, EdgeKind, Kind, NodeContent},
+    effects::Flourishes,
     geometry::Side,
     glyph::icon_shapes,
     layout::{
@@ -27,7 +28,10 @@ use egui::{
     epaint::{CircleShape, RectShape, Shadow, shape_transform::adjust_colors},
     text::LayoutJob,
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /// En dessous, on ne dessine que les cartes et leurs noms.
 pub const DETAIL_ZOOM: f32 = 0.55;
@@ -43,6 +47,8 @@ const STACK: f32 = 5.0;
 const STACK_INSET: f32 = 10.0;
 /// Soulèvement d'une carte sélectionnée, en points d'écran à 100 %.
 const LIFT: f32 = 3.0;
+/// Hauteur en plus pour une carte tenue.
+const HELD_LIFT: f32 = 4.0;
 /// Rayon des coudes des flèches à 100 %.
 const BEND: f32 = 10.0;
 /// Pas de la trame à 100 %, et écart le plus serré permis à l'écran.
@@ -76,6 +82,8 @@ pub struct Highlight {
     pub target: Option<usize>,
     /// Animations décoratives permises.
     pub motion: bool,
+    /// Flèches nouvelles, par rang, et la part déjà tracée.
+    pub traced: HashMap<usize, f32>,
 }
 
 /// Silhouette d'une carte.
@@ -223,7 +231,7 @@ pub struct Pencil<'a> {
 }
 
 impl Pencil<'_> {
-    fn zoom(&self) -> f32 {
+    pub(crate) fn zoom(&self) -> f32 {
         self.camera.zoom
     }
 
@@ -243,7 +251,7 @@ impl Pencil<'_> {
         if radius < 2.5 { 0.0 } else { radius }
     }
 
-    fn point(&self, p: Pos2) -> Pos2 {
+    pub(crate) fn point(&self, p: Pos2) -> Pos2 {
         self.camera.to_screen(self.view, p)
     }
 
@@ -280,8 +288,10 @@ impl Pencil<'_> {
 
     /// Hauteur dont une carte est soulevée, en points d'écran ; entière une fois posée.
     fn lift(&self, look: Look) -> f32 {
-        let lift = LIFT * self.zoom().clamp(0.5, 1.0) * look.lift.max(0.0);
-        if look.lift == 1.0 {
+        let held = look.pose.held;
+        let height = LIFT * look.lift.max(0.0) + HELD_LIFT * held;
+        let lift = height * self.zoom().clamp(0.5, 1.0);
+        if look.lift == 1.0 && (held == 0.0 || held == 1.0) {
             let ppp = self.painter.pixels_per_point();
             (lift * ppp).round() / ppp
         } else {
@@ -345,12 +355,14 @@ impl Pencil<'_> {
         scene: &mut Scene,
         light: &Highlight,
         anim: &Animations,
+        play: &mut Flourishes,
         m: &mut FontMeasure<'_>,
     ) -> bool {
         let visible = self.camera.visible(self.view).expand(12.0 / self.zoom());
         let looks: Vec<Look> = (scene.content.nodes.iter().enumerate())
-            .map(|(i, n)| {
-                anim.look(
+            .map(|(i, n)| Look {
+                pose: play.pose(n.id),
+                ..anim.look(
                     n.id,
                     light.selected.contains(&n.id),
                     light.hovered == Some(i),
@@ -358,6 +370,8 @@ impl Pencil<'_> {
             })
             .collect();
         let mut out = Vec::new();
+        // Sous les flèches et les cartes : un effet ne cache jamais rien.
+        self.flourishes(play, &mut out);
         let mut late = Vec::new();
         self.type_arrows(scene, light, &looks, visible, false, &mut out);
         let is_lit = |i: usize| light.hovered_edge == Some(i) || light.selected_edge == Some(i);
@@ -390,8 +404,12 @@ impl Pencil<'_> {
             .filter(|i| !is_top(*i) && !is_target(*i))
             .chain(nodes.filter(|i| is_top(*i) && !is_target(*i)))
             .chain(light.target)
-            .filter(|i| scene.rects[*i].expand(16.0).intersects(visible))
+            .filter(|i| {
+                let rect = scene.rects[*i].translate(looks[*i].pose.offset);
+                rect.expand(16.0).intersects(visible)
+            })
             .collect();
+        self.ghosts(play, m, &mut out);
         for i in order {
             let start = out.len();
             self.node(scene, i, light, looks[i], m, &mut out);
@@ -399,7 +417,14 @@ impl Pencil<'_> {
                 out[start..].iter_mut().for_each(|s| fade(s, FADED_INK));
             }
             let center = self.rect(scene.rects[i]).center();
-            appear(&mut out[start..], center, looks[i].appear);
+            let scale = looks[i].pose.scale;
+            // Une carte qui jaillit prend corps deux fois plus vite.
+            let hurry = if scale == 1.0 { 1.0 } else { 2.0 };
+            appear(&mut out[start..], center, looks[i].appear * hurry);
+            if scale != 1.0 {
+                let center = center + self.drift(looks[i]);
+                resize(&mut out[start..], center, scale);
+            }
         }
         self.type_arrows(scene, light, &looks, visible, true, &mut out);
         self.handles(scene, light, &looks, &mut out);
@@ -407,7 +432,61 @@ impl Pencil<'_> {
         flowing
     }
 
+    /// Écart d'une carte à sa place, à l'écran, sans son soulèvement.
+    fn drift(&self, look: Look) -> Vec2 {
+        look.pose.offset * self.zoom()
+    }
+
+    /// Contour d'une carte de ce genre, élargi de `grow`.
+    pub(crate) fn contour(&self, rect: Rect, kind: Kind, grow: f32, stroke: Stroke) -> Shape {
+        let radius = self.card(kind).radius;
+        let shape = Silhouette::new(kind, self.zoom(), radius, 0.0);
+        if shape.is_sheet() {
+            Shape::Rect(RectShape::stroke(
+                rect.expand(grow),
+                radius + grow,
+                stroke,
+                StrokeKind::Middle,
+            ))
+        } else {
+            Shape::closed_line(shape.points(rect, grow), stroke)
+        }
+    }
+
     // --- Flèches ---
+
+    /// De combien le bout `at` d'une flèche suit sa carte, déplacée ou agrandie à l'écran.
+    fn pull(&self, rect: Rect, look: Look, at: Option<&Pos2>) -> Vec2 {
+        let pose = look.pose;
+        match at {
+            Some(at) if pose.offset != Vec2::ZERO || pose.scale != 1.0 => {
+                (pose.offset + (*at - rect.center()) * (pose.scale - 1.0)) * self.zoom()
+            }
+            _ => Vec2::ZERO,
+        }
+    }
+
+    /// Fait suivre leurs cartes aux deux bouts d'un tracé. Vide si rien ne bouge ; sinon le
+    /// déplacement de chaque point.
+    fn follow(
+        &self,
+        scene: &Scene,
+        looks: &[Look],
+        (from, to): (usize, usize),
+        route: &Route,
+        points: &mut [Pos2],
+    ) -> Vec<Vec2> {
+        let start = self.pull(scene.rects[from], looks[from], route.points.first());
+        let end = self.pull(scene.rects[to], looks[to], route.points.last());
+        if start == Vec2::ZERO && end == Vec2::ZERO {
+            return Vec::new();
+        }
+        let shifts = spread(points, start, end);
+        for (point, shift) in points.iter_mut().zip(&shifts) {
+            *point += *shift;
+        }
+        shifts
+    }
 
     /// Tracé d'écran aux coudes arrondis.
     fn bend(&self, points: &[Pos2]) -> Vec<Pos2> {
@@ -525,6 +604,8 @@ impl Pencil<'_> {
         };
         let lifts = (self.lift(looks[edge.from]), self.lift(looks[edge.to]));
         let (mut points, shifts) = self.lifted_route(route, width, lifts, scene.edge_notches(i));
+        let ends = (edge.from, edge.to);
+        let pulled = self.follow(scene, looks, ends, route, &mut points);
 
         // La pointe touche la carte, sous le feuillet d'un système si elle arrive par-dessous.
         let n = route.to.normal();
@@ -536,9 +617,19 @@ impl Pencil<'_> {
         let Some(&end) = points.last() else {
             return false;
         };
-        let tip = end + n * gap;
+        let mut tip = end + n * gap;
         shorten_end(&mut points, gap + length * 0.6);
-        let path = self.bend(&points);
+        let mut path = self.bend(&points);
+        // Une flèche nouvelle se trace, sa pointe en tête.
+        let mut back = n;
+        let traced = light.traced.get(&i).copied();
+        if let Some(part) = traced {
+            let Some(dir) = cut_path(&mut path, part) else {
+                return false;
+            };
+            back = -dir;
+            tip = path.last().copied().unwrap_or(tip) + dir * length * 0.6;
+        }
 
         let color = match (selected, mark) {
             (true, _) => p.accent,
@@ -578,7 +669,7 @@ impl Pencil<'_> {
             _ => out.push(Shape::line(path, stroke)),
         }
         let round = if self.zoom() < SHADOW_ZOOM { 0.0 } else { 1.6 };
-        out.push(head(tip, n, length, half, round, color));
+        out.push(head(tip, back, length, half, round, color));
 
         if self.detailed()
             && let Some(label) = &scene.labels[i]
@@ -586,10 +677,17 @@ impl Pencil<'_> {
             // La pastille déborde d'un point en haut et en bas : la place réservée l'y autorise.
             let screen = self.rect(label.rect).expand2(vec2(0.0, 1.0));
             // Le texte suit son segment quand une carte soulevée l'a déplacé.
-            let dy = (points.windows(2).zip(&shifts))
-                .find(|(w, _)| distance_to_segment(screen.center(), w[0], w[1]) < 1.5)
-                .map_or(0.0, |(_, dy)| *dy);
-            let rect = screen.translate(vec2(0.0, dy));
+            let base = |k: usize| points[k] - pulled.get(k).copied().unwrap_or_default();
+            let on = |k: &usize| distance_to_segment(screen.center(), base(*k), base(k + 1)) < 1.5;
+            let segment = (0..points.len() - 1).find(on);
+            let dy = segment.map_or(0.0, |k| shifts[k]);
+            let pull = match (&pulled[..], segment) {
+                ([], _) => Vec2::ZERO,
+                (pulled, Some(k)) => (pulled[k] + pulled[k + 1]) / 2.0,
+                // Segment introuvable : le texte suit le milieu de la flèche.
+                (pulled, None) => pulled[pulled.len() / 2],
+            };
+            let rect = screen.translate(vec2(0.0, dy) + pull);
             self.label(&label.text, rect, selected, hovered, late);
             let mut aside = rect.left_center();
             if let Some(mark) = mark {
@@ -624,6 +722,9 @@ impl Pencil<'_> {
             let alpha = motion::ease_out(shown);
             out[start..].iter_mut().for_each(|s| fade(s, alpha));
             late[late_start..].iter_mut().for_each(|s| fade(s, alpha));
+        }
+        if let Some(part) = traced {
+            late[late_start..].iter_mut().for_each(|s| fade(s, part));
         }
         flowing
     }
@@ -777,7 +878,8 @@ impl Pencil<'_> {
             };
             let stroke = Stroke::new(1.0, color);
             let lifts = (self.lift(looks[arrow.from]), self.lift(looks[arrow.to]));
-            let (points, _) = self.lifted_route(route, 1.0, lifts, scene.type_notches(i));
+            let (mut points, _) = self.lifted_route(route, 1.0, lifts, scene.type_notches(i));
+            self.follow(scene, looks, (arrow.from, arrow.to), route, &mut points);
             out.push(Shape::line(self.bend(&points), stroke));
             if let (Some(first), Some(last)) = (points.first(), points.last()) {
                 let n = route.to.normal();
@@ -801,7 +903,7 @@ impl Pencil<'_> {
 
     // --- Cartes ---
 
-    fn node(
+    pub(crate) fn node(
         &self,
         scene: &mut Scene,
         i: usize,
@@ -818,7 +920,7 @@ impl Pencil<'_> {
         let removed = mark == Some(ChangeMark::Removed);
         let rect = self
             .rect(scene.rects[i])
-            .translate(vec2(0.0, -self.lift(look)));
+            .translate(self.drift(look) - vec2(0.0, self.lift(look)));
         let radius = card.radius;
         let lift = look.lift.max(0.0);
         let zoom = self.zoom();
@@ -859,7 +961,7 @@ impl Pencil<'_> {
                 out.push(self.shadow(under, radius, p.contact_shadow()));
             }
             if card.soft {
-                let strength = 1.0 + 0.6 * look.hover + 1.2 * lift;
+                let strength = 1.0 + 0.6 * look.hover + 1.2 * lift + 0.8 * look.pose.held;
                 out.push(self.shadow(under, radius, p.soft_shadow(strength)));
             }
         }
@@ -1571,8 +1673,10 @@ impl Pencil<'_> {
         let p = self.palette;
         let up = vec2(0.0, -self.lift(looks[i]));
         let kind = scene.content.nodes[i].kind();
+        let rect = scene.rects[i];
         for side in Side::ALL {
-            let at = self.handle_at(scene.rects[i], side, kind) + up;
+            let edge = side.at(rect, side.middle_along(rect));
+            let at = self.handle_at(rect, side, kind) + up + self.pull(rect, looks[i], Some(&edge));
             let active = light.hovered_handle == Some(side);
             let radius = if active { 9.0 } else { 7.0 };
             let (fill, ring, ink) = if active {
@@ -1725,8 +1829,77 @@ fn appear(shapes: &mut [Shape], center: Pos2, progress: f32) {
     }
 }
 
+/// En deçà de cet écart, un texte garde sa taille : étiré de si peu, il ne ferait que baver.
+const TEXT_SLACK: f32 = 0.06;
+
+/// Agrandit ou rétrécit des formes autour de `center`.
+pub(crate) fn resize(shapes: &mut [Shape], center: Pos2, scale: f32) {
+    let transform = TSTransform::new(center.to_vec2() * (1.0 - scale), scale);
+    for shape in shapes {
+        match shape {
+            // Le texte reste net ; il garde son ancrage, pour que les lignes restent alignées.
+            Shape::Text(text) if (scale - 1.0).abs() <= TEXT_SLACK => {
+                let half = vec2(0.0, text.galley.rect.center().y);
+                text.pos = transform * (text.pos + half) - half;
+            }
+            shape => shape.transform(transform),
+        }
+    }
+}
+
+/// Déplacement de chaque point d'un tracé dont les bouts se déplacent de `start` et `end`. Les
+/// points d'un même segment droit partagent le leur, pour que ses angles restent droits.
+fn spread(points: &[Pos2], start: Vec2, end: Vec2) -> Vec<Vec2> {
+    let mut shifts = vec![Vec2::ZERO; points.len()];
+    for axis in [0, 1] {
+        // Rang du groupe de points alignés auquel chacun appartient.
+        let mut group = 0;
+        let mut ranks = Vec::with_capacity(points.len());
+        for (k, point) in points.iter().enumerate() {
+            if k > 0 && (point[axis] - points[k - 1][axis]).abs() > 0.01 {
+                group += 1;
+            }
+            ranks.push(group);
+        }
+        for (k, shift) in shifts.iter_mut().enumerate() {
+            let part = if group > 0 {
+                ranks[k] as f32 / group as f32
+            } else {
+                k as f32 / (points.len() - 1).max(1) as f32
+            };
+            shift[axis] = start[axis] + (end[axis] - start[axis]) * part;
+        }
+    }
+    shifts
+}
+
+/// Ne garde que le début d'un tracé, jusqu'à la part `part` de sa longueur. Renvoie la direction
+/// de son bout ; rien s'il est trop court pour se voir.
+fn cut_path(path: &mut Vec<Pos2>, part: f32) -> Option<Vec2> {
+    let total: f32 = path.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let mut left = total * part.clamp(0.0, 1.0);
+    if left < 1.0 {
+        return None;
+    }
+    let mut dir = Vec2::ZERO;
+    for k in 1..path.len() {
+        let along = path[k] - path[k - 1];
+        let length = along.length();
+        if length > 0.0 {
+            dir = along / length;
+        }
+        if length >= left {
+            path[k] = path[k - 1] + dir * left;
+            path.truncate(k + 1);
+            break;
+        }
+        left -= length;
+    }
+    Some(dir)
+}
+
 /// Rend une forme plus transparente, texte compris.
-fn fade(shape: &mut Shape, alpha: f32) {
+pub(crate) fn fade(shape: &mut Shape, alpha: f32) {
     if let Shape::Text(text) = shape {
         // Sans recopier la mise en forme du texte.
         text.opacity_factor *= alpha;
@@ -2060,6 +2233,32 @@ mod tests {
             );
             assert!(body, "le fond de l'encoche est plein");
         }
+    }
+
+    #[test]
+    fn a_pulled_route_keeps_its_right_angles() {
+        let points = [
+            pos2(0.0, 0.0),
+            pos2(50.0, 0.0),
+            pos2(50.0, 80.0),
+            pos2(100.0, 80.0),
+        ];
+        let shifts = spread(&points, vec2(10.0, 4.0), Vec2::ZERO);
+        let moved: Vec<Pos2> = points.iter().zip(&shifts).map(|(p, s)| *p + *s).collect();
+        assert_eq!(moved[0], pos2(10.0, 4.0));
+        assert_eq!(moved[3], points[3]);
+        assert_eq!(moved[0].y, moved[1].y);
+        assert_eq!(moved[1].x, moved[2].x);
+        assert_eq!(moved[2].y, moved[3].y);
+    }
+
+    #[test]
+    fn a_path_is_cut_at_a_share_of_its_length() {
+        let whole = vec![pos2(0.0, 0.0), pos2(60.0, 0.0), pos2(60.0, 40.0)];
+        let mut path = whole.clone();
+        assert_eq!(cut_path(&mut path, 0.8), Some(vec2(0.0, 1.0)));
+        assert_eq!(path.last(), Some(&pos2(60.0, 20.0)));
+        assert_eq!(cut_path(&mut whole.clone(), 0.0), None);
     }
 
     #[test]

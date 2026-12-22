@@ -87,6 +87,43 @@ impl Camera {
             visible.bottom(),
         );
     }
+
+    /// Caméra d'où `target` se voit en entier : celle-ci si elle convient ; sinon `whole`, qui
+    /// montre tout le graphe, tant qu'elle reste lisible ; sinon le plus petit déplacement.
+    pub fn following(self, view: Rect, target: Rect, whole: Self, readable: f32) -> Self {
+        if self.visible(view).contains_rect(target) {
+            return self;
+        }
+        let back = Self {
+            zoom: whole.zoom.min(self.zoom),
+            ..whole
+        };
+        if back.zoom >= readable && back.visible(view).contains_rect(target) {
+            return back;
+        }
+        let mut near = self;
+        near.bring_into_view(view, target);
+        near
+    }
+
+    /// La même vue, décrite depuis le centre de `to` au lieu de celui de `from`.
+    pub fn recentered(self, from: Rect, to: Rect) -> Self {
+        Self {
+            center: self.center + (to.center() - from.center()) / self.zoom,
+            ..self
+        }
+    }
+
+    /// Entre cette caméra (`t` = 0) et `to` (`t` = 1).
+    pub fn toward(self, to: Self, t: f32) -> Self {
+        if t >= 1.0 {
+            return to;
+        }
+        Self {
+            center: self.center + (to.center - self.center) * t,
+            zoom: self.zoom + (to.zoom - self.zoom) * t,
+        }
+    }
 }
 
 pub fn clamp_zoom(zoom: f32) -> f32 {

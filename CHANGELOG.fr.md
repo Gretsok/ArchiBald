@@ -20,6 +20,20 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
   adresse, ce qui est envoyé, la réponse), le **fichier** écrit, le **message** publié pour un autre
   programme (file, événement, webhook) et la **notification** à quelqu'un (e-mail, SMS, push). Leur
   bord gauche en encoche les distingue des points d'entrée, qui pointent vers la droite.
+- **Un plan qui répond sous la main.** Un bloc jaillit quand on le crée, se soulève quand on
+  l'attrape et se pose avec un « poc » : petit rebond, onde, trame qui s'éclaire, voisins qui
+  frémissent. Les flèches se tracent, les blocs supprimés se rétractent. Le menu
+  « Effets du graphe » propose aucun, légers ou généreux ; les animations réduites les coupent tous.
+- **Des sons discrets pour chaque geste** : créer, déplacer, relier, supprimer, annuler, appliquer
+  une transaction. Le menu « Sons » règle le volume et le timbre (bois, bulle ou verre), et
+  Ctrl+Maj+M coupe ou remet le son. Taper du texte reste silencieux.
+- **Voir l'IA composer le projet en direct.** Dès qu'une IA se met à écrire, ArchiBald la suit : le
+  graphe se construit bloc par bloc sous vos yeux, et la vue passe d'un système à l'autre avec elle.
+  Une barre montre ce qui arrive et où l'on en est : pause (Ctrl+Maj+L), vitesse de ×½ à ×4, liste
+  des changements, et « Passer » (Ctrl+Maj+R) pour aller droit au résultat. Les changements d'un
+  collègue se rejouent de la même façon. ArchiBald attend que vous ayez fini votre geste ou votre
+  saisie, et ne vous sort jamais de votre propre transaction. Tout se règle dans le menu
+  « Changements en direct ».
 - **Toutes les entrées et les sorties au même endroit.** Ctrl+Maj+E montre les tâches, les endpoints
   HTTP et les points de sortie du projet, rangés par application et par système. Filtrez par sens,
   par nom, par adresse ou par fichier, puis Entrée vous mène au nœud.

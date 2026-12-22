@@ -94,7 +94,9 @@ See [Work as a team](#work-as-a-team) to set it up.
 ![Reviewing a transaction proposed by Claude: a new Podcasts system, a new class, two dependencies and a filled-in description](docs/images/en/review.png)
 
 AI assistants connect through the bundled MCP server. They read the project and work in their own
-**transaction**, an isolated copy, like a Git branch. You see what they changed, item by item,
+**transaction**, an isolated copy, like a Git branch. While they write, ArchiBald follows them: the
+graph builds up block by block before your eyes, at the speed you choose, or all at once with
+"Skip". Then you see what they changed, item by item,
 then apply it or discard it. Every change, yours or theirs, lands in a history you can undo
 commit by commit.
 
@@ -109,6 +111,8 @@ description, a dependency cycle, a required field left blank) without ever stopp
 ### And also
 
 - **Light and dark themes**, adjustable interface scale, animations you can reduce.
+- **Pleasant to handle**: blocks pop in, lift and land with a soft thud. Sounds and effects can be
+  adjusted, or muted with a shortcut.
 - **Keyboard first**: everything works without a mouse. Press <kbd>F1</kbd> to see the shortcuts.
 - **Screen readers**: every control has an accessible name.
 - **A single file per project** when you work alone, easy to copy and back up.

@@ -2,6 +2,7 @@
 //! défaut : jamais d'erreur au démarrage pour un réglage.
 
 use archibald_i18n::Lang;
+use archibald_sound::{Timbre, Tuning};
 use archibald_store::{Location, PostgresConfig};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -97,6 +98,102 @@ impl Wheel {
     }
 }
 
+/// Petits effets autour des gestes, sur le graphe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effects {
+    None,
+    #[default]
+    Light,
+    Generous,
+}
+
+impl Effects {
+    pub const ALL: [Self; 3] = [Self::None, Self::Light, Self::Generous];
+
+    pub fn level(self) -> archibald_canvas::Effects {
+        match self {
+            Self::None => archibald_canvas::Effects::None,
+            Self::Light => archibald_canvas::Effects::Light,
+            Self::Generous => archibald_canvas::Effects::Generous,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::None => "app.effects_none",
+            Self::Light => "app.effects_light",
+            Self::Generous => "app.effects_generous",
+        }
+    }
+}
+
+/// Ce que devient le graphe quand une IA, ou un autre poste, change le projet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveChanges {
+    /// Les changements se rejouent un par un.
+    #[default]
+    Replay,
+    /// Le résultat s'affiche tout de suite.
+    Direct,
+}
+
+impl LiveChanges {
+    pub const ALL: [Self; 2] = [Self::Replay, Self::Direct];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Replay => "app.live_replay",
+            Self::Direct => "app.live_direct",
+        }
+    }
+}
+
+/// Vitesse à laquelle les changements se rejouent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Speed {
+    Half,
+    #[default]
+    Normal,
+    Double,
+    Quadruple,
+}
+
+impl Speed {
+    pub const ALL: [Self; 4] = [Self::Half, Self::Normal, Self::Double, Self::Quadruple];
+
+    pub fn factor(self) -> f64 {
+        match self {
+            Self::Half => 0.5,
+            Self::Normal => 1.0,
+            Self::Double => 2.0,
+            Self::Quadruple => 4.0,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Half => "live.speed_half",
+            Self::Normal => "live.speed_normal",
+            Self::Double => "live.speed_double",
+            Self::Quadruple => "live.speed_quadruple",
+        }
+    }
+}
+
+/// Volumes proposés, en pour cent.
+pub const VOLUMES: [u8; 4] = [25, 50, 75, 100];
+
+pub fn timbre_key(timbre: Timbre) -> &'static str {
+    match timbre {
+        Timbre::Wood => "app.timbre_wood",
+        Timbre::Bubble => "app.timbre_bubble",
+        Timbre::Glass => "app.timbre_glass",
+    }
+}
+
 /// Emplacement d'un projet récent. Le mot de passe d'une base distante n'y figure jamais : le type
 /// ne peut pas le contenir.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +280,16 @@ pub struct Settings {
     pub ui_scale: u16,
     pub motion: Motion,
     pub wheel: Wheel,
+    pub effects: Effects,
+    pub live: LiveChanges,
+    pub live_speed: Speed,
+    /// Entrer tout seul dans la transaction où une IA se met à écrire.
+    pub follow_ai: bool,
+    /// Sons des gestes.
+    pub sound: bool,
+    /// De 1 à 100 ; conservé quand le son est coupé.
+    pub volume: u8,
+    pub timbre: Timbre,
     /// Taille intérieure de la fenêtre, en points.
     pub window: Option<[f32; 2]>,
     pub inspector_width: f32,
@@ -197,6 +304,13 @@ impl Default for Settings {
             ui_scale: 100,
             motion: Motion::default(),
             wheel: Wheel::default(),
+            effects: Effects::default(),
+            live: LiveChanges::default(),
+            live_speed: Speed::default(),
+            follow_ai: true,
+            sound: true,
+            volume: 50,
+            timbre: Timbre::default(),
             window: None,
             inspector_width: 344.0,
             recents: Vec::new(),
@@ -235,6 +349,7 @@ impl Settings {
 
     fn sanitized(mut self) -> Self {
         self.ui_scale = self.ui_scale.clamp(UI_SCALES[0], 200);
+        self.volume = self.volume.clamp(1, 100);
         self.window = self.window.filter(|w| {
             w.iter()
                 .all(|v| v.is_finite() && (200.0..=20_000.0).contains(v))
@@ -256,6 +371,13 @@ impl Settings {
         };
         self.recents.insert(0, recent);
         self.recents.truncate(MAX_RECENTS);
+    }
+
+    pub fn tuning(&self) -> Tuning {
+        Tuning {
+            volume: if self.sound { self.volume } else { 0 },
+            timbre: self.timbre,
+        }
     }
 
     pub fn lang(&self) -> Lang {
@@ -304,6 +426,13 @@ mod tests {
             ui_scale: 150,
             motion: Motion::Reduced,
             wheel: Wheel::Zoom,
+            effects: Effects::Generous,
+            live: LiveChanges::Direct,
+            live_speed: Speed::Double,
+            follow_ai: false,
+            sound: false,
+            volume: 75,
+            timbre: Timbre::Glass,
             window: Some([1200.0, 800.0]),
             ..Settings::default()
         };

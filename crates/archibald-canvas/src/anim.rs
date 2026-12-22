@@ -3,7 +3,10 @@
 //! Tout dépend de l'instant de l'image et de ce qui a changé depuis la précédente. Sans `motion`,
 //! chaque valeur est d'emblée à sa cible et rien ne demande de nouvelle image.
 
-use crate::theme::motion::{QUICK, SPRING, ease_out, spring};
+use crate::{
+    effects::Pose,
+    theme::motion::{QUICK, SPRING, ease_out, spring},
+};
 use archibald_core::{NodeId, SystemId};
 use egui::Pos2;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -27,6 +30,8 @@ pub struct Look {
     pub appear: f32,
     /// Anneau qui part d'un point d'entrée qu'on vient de survoler : de 0 à 1, puis 1 (fini).
     pub pulse: f32,
+    /// Écart à la place finale : ressorts et glissements.
+    pub pose: Pose,
 }
 
 impl Look {
@@ -36,6 +41,7 @@ impl Look {
             hover: if hovered { 1.0 } else { 0.0 },
             appear: 1.0,
             pulse: 1.0,
+            pose: Pose::REST,
         }
     }
 }
@@ -193,6 +199,7 @@ impl Animations {
             hover: hover.unwrap_or(still.hover),
             appear: appear.unwrap_or(1.0),
             pulse,
+            pose: Pose::REST,
         }
     }
 

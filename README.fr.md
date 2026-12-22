@@ -97,8 +97,9 @@ Voir [Travailler en équipe](#travailler-en-équipe) pour la mise en place.
 ![Relecture d'une transaction proposée par Claude : un système Podcasts, une classe, deux dépendances et une description complétée](docs/images/fr/review.png)
 
 Les assistants IA se connectent par le serveur MCP fourni. Ils lisent le projet et travaillent
-dans leur propre **transaction**, une copie isolée, comme une branche Git. Vous voyez ce qu'ils
-ont changé, élément par élément, puis vous l'appliquez ou l'abandonnez. Chaque changement, le
+dans leur propre **transaction**, une copie isolée, comme une branche Git. Pendant qu'ils
+écrivent, ArchiBald les suit : le graphe se compose bloc par bloc sous vos yeux, à la vitesse que
+vous voulez, ou d'un coup avec « Passer ». Ensuite, vous voyez ce qu'ils ont changé, élément par élément, puis vous l'appliquez ou l'abandonnez. Chaque changement, le
 vôtre ou le leur, entre dans un historique où l'on peut annuler un commit précis.
 
 ### Confier des specs précises à votre assistant
@@ -113,6 +114,8 @@ jamais vous bloquer.
 ### Et aussi
 
 - **Thèmes clair et sombre**, taille de l'interface réglable, animations que l'on peut réduire.
+- **Agréable sous la main** : les blocs jaillissent, se soulèvent et se posent avec un « poc ». Sons
+  et effets se règlent, ou se coupent d'un raccourci.
 - **Le clavier d'abord** : tout se fait sans souris. <kbd>F1</kbd> affiche les raccourcis.
 - **Lecteurs d'écran** : chaque commande a un nom accessible.
 - **Un seul fichier par projet** quand vous travaillez seul, facile à copier et à sauvegarder.
