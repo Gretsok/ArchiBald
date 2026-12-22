@@ -22,8 +22,7 @@ fn options(lang: Lang, theme: ThemeChoice) -> Options {
     }
 }
 
-/// Exécute dans le projet ouvert, comme le ferait l'interface. Le magasin n'enregistre pas encore
-/// les genres de nœuds : tout se joue dans le projet en mémoire, sans le relire.
+/// Exécute dans le projet ouvert, comme le ferait l'interface.
 fn create(
     app: &mut App,
     parent: SystemId,

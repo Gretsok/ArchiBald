@@ -787,9 +787,9 @@ mod tests {
 
     #[test]
     fn matches_are_found_without_accents() {
-        assert_eq!(matches("Réindexer", "reind"), [0..6]);
-        assert_eq!(matches("POST /commandes", "post cmd"), [0..4]);
-        assert_eq!(matches("aaa", "a aa"), [0..3]);
+        assert_eq!(matches("Réindexer", "reind"), vec![0..6]);
+        assert_eq!(matches("POST /commandes", "post cmd"), vec![0..4]);
+        assert_eq!(matches("aaa", "a aa"), vec![0..3]);
         assert!(
             matches("Œuvre", "oeu").is_empty(),
             "not one char for one char"
