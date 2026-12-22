@@ -97,6 +97,14 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] Essai avec les vrais exécutables : création par le serveur MCP, application, export, annulation, vraie fenêtre ; images du README
 - [ ] Non vérifié ici : format 6 sur un vrai serveur PostgreSQL (la CI le fait)
 
+## 8 · Sensations : sons et effets (issues #34 à #37)
+- [x] Maquette à essayer et à écouter, avant le code
+- [x] `archibald-sound` : synthèse, trois timbres, sortie audio dans un fil dédié
+- [ ] `canvas` : soulever, poser, créer, relier, supprimer ; ondes, éclats, trame, voisins
+- [x] `app` : un son par geste, réglages, Ctrl+Maj+M
+- [ ] Fluidité mesurée sur 1000 nœuds, essai dans la vraie fenêtre
+- [ ] À juger à l'oreille par l'utilisateur ; sorties audio de macOS et Linux non essayées
+
 ## Décisions
 | Sujet | Choix | Raison |
 |---|---|---|

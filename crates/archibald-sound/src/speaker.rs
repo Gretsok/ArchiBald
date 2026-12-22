@@ -78,6 +78,10 @@ fn run(inbox: &Receiver<Message>, mut tuning: Tuning) {
             Ok(Message::Play(sound, asked)) => (sound, asked),
             Ok(Message::Tune(new)) => {
                 tuning = new;
+                // Couper le son fait taire aussi ce qui résonne encore.
+                if tuning.volume == 0 {
+                    line = None;
+                }
                 continue;
             }
             Err(RecvTimeoutError::Timeout) => {

@@ -109,6 +109,8 @@ description, a dependency cycle, a required field left blank) without ever stopp
 ### And also
 
 - **Light and dark themes**, adjustable interface scale, animations you can reduce.
+- **Pleasant to handle**: blocks pop in, lift and land with a soft thud. Sounds and effects can be
+  adjusted, or muted with a shortcut.
 - **Keyboard first**: everything works without a mouse. Press <kbd>F1</kbd> to see the shortcuts.
 - **Screen readers**: every control has an accessible name.
 - **A single file per project** when you work alone, easy to copy and back up.

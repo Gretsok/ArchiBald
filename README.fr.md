@@ -113,6 +113,8 @@ jamais vous bloquer.
 ### Et aussi
 
 - **Thèmes clair et sombre**, taille de l'interface réglable, animations que l'on peut réduire.
+- **Agréable sous la main** : les blocs jaillissent, se soulèvent et se posent avec un « poc ». Sons
+  et effets se règlent, ou se coupent d'un raccourci.
 - **Le clavier d'abord** : tout se fait sans souris. <kbd>F1</kbd> affiche les raccourcis.
 - **Lecteurs d'écran** : chaque commande a un nom accessible.
 - **Un seul fichier par projet** quand vous travaillez seul, facile à copier et à sauvegarder.
