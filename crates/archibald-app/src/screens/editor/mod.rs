@@ -229,7 +229,11 @@ impl Editor {
     }
 
     /// Le son de l'image qui se termine, à l'instant `now` (en secondes).
-    pub fn take_sound(&mut self, now: f64) -> Option<Sound> {
+    /// `touched` : le petit son du bouton ou du champ qu'on vient de toucher.
+    pub fn take_sound(&mut self, touched: Option<Cue>, now: f64) -> Option<Sound> {
+        if let Some(cue) = touched {
+            self.sound.offer(Sound::new(cue));
+        }
         if self.notices.take_refusal() {
             self.sound.offer(Sound::new(Cue::Refuse));
         }

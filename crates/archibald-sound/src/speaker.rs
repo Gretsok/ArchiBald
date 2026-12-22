@@ -6,7 +6,7 @@
 use crate::{
     Sound, SoundOutput, SoundSettings,
     mixer::{Mixer, Voice},
-    score::{Cue, Timbre},
+    score::{BlockFamily, Cue, Timbre},
     synth::{VARIANTS, render},
 };
 use cpal::{
@@ -29,8 +29,15 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 /// Un son qui a trop attendu n'accompagne plus son geste : mieux vaut le silence.
 const MAX_LATENCY: Duration = Duration::from_millis(180);
-/// Niveau général à plein volume.
-const MAX_GAIN: f32 = 1.1;
+/// Niveau général à plein volume : un son d'interface accompagne, il ne surprend pas.
+const MAX_GAIN: f32 = 0.7;
+/// Deux fois le même son en moins de ce temps : le geste s'enchaîne.
+const CHAIN_WINDOW: Duration = Duration::from_millis(1500);
+/// Chemin d'un son qui s'enchaîne, en degrés de la gamme : une petite phrase, pas une machine.
+const WANDERING: [u8; 7] = [0, 1, 0, 2, 1, 3, 2];
+/// Chaque répétition s'efface un peu, jusqu'à ce niveau.
+const CHAIN_FADE: f32 = 0.92;
+const CHAIN_FLOOR: f32 = 0.6;
 
 enum Message {
     Play(Sound, Instant),
@@ -103,7 +110,8 @@ fn play_messages(inbox: &Receiver<Message>, mut tuning: SoundSettings) {
         if let Some(device) = &mut device
             && asked.elapsed() < MAX_LATENCY
         {
-            device.play(sound, tuning, repetitions.next_variant());
+            let (sound, variant) = repetitions.vary(sound, asked);
+            device.play(sound, tuning, variant);
         }
     }
 }
@@ -113,10 +121,12 @@ fn loudness(volume: u8) -> f32 {
     (f32::from(volume.min(100)) / 100.0).powi(2) * MAX_GAIN
 }
 
-/// Espace les sons identiques et varie leur désaccord.
+/// Espace les sons identiques, et les varie quand ils s'enchaînent.
 #[derive(Default)]
 struct RepetitionGuard {
     last: HashMap<Cue, Instant>,
+    /// Pour chaque son, sa dernière exécution et combien l'ont précédée d'affilée.
+    chains: HashMap<Cue, (Instant, usize)>,
     turn: usize,
 }
 
@@ -130,12 +140,28 @@ impl RepetitionGuard {
         free
     }
 
-    /// Jamais deux fois de suite la même.
-    fn next_variant(&mut self) -> usize {
-        self.turn = (self.turn + 3) % VARIANTS.len();
-        self.turn
+    /// Le son tel qu'il faut le jouer, et sa variante.
+    fn vary(&mut self, sound: Sound, now: Instant) -> (Sound, usize) {
+        let rank = match self.chains.get(&sound.cue) {
+            Some((at, rank)) if now.saturating_duration_since(*at) < CHAIN_WINDOW => rank + 1,
+            _ => 0,
+        };
+        self.chains.insert(sound.cue, (now, rank));
+        // Un pas premier avec le nombre de sons d'un geste type (prise, pose) : sans lui, la pose
+        // retomberait toujours sur la même variante.
+        self.turn = (self.turn + 1 + rank % 2) % VARIANTS.len();
+        let mut varied = sound;
+        if sound.cue.wanders() {
+            varied.degree += WANDERING[rank % WANDERING.len()];
+            let faded = CHAIN_FADE.powi(i32::try_from(rank).unwrap_or(i32::MAX));
+            varied.gain *= faded.max(CHAIN_FLOOR);
+        }
+        (varied, self.turn)
     }
 }
+
+/// Ce qui distingue deux sons calculés : geste, bloc, timbre, variante, degré.
+type RenderKey = (Cue, BlockFamily, Timbre, usize, u8);
 
 /// Périphérique ouvert.
 struct OpenDevice {
@@ -144,7 +170,7 @@ struct OpenDevice {
     voices: Sender<Voice>,
     lost: Arc<AtomicBool>,
     rate: u32,
-    rendered: HashMap<(Cue, Timbre, usize, u8), Arc<[f32]>>,
+    rendered: HashMap<RenderKey, Arc<[f32]>>,
 }
 
 impl OpenDevice {
@@ -181,10 +207,16 @@ impl OpenDevice {
     }
 
     fn play(&mut self, sound: Sound, tuning: SoundSettings, variant: usize) {
-        let key = (sound.cue, tuning.timbre, variant, sound.degree);
+        let key = (
+            sound.cue,
+            sound.family,
+            tuning.timbre,
+            variant,
+            sound.degree,
+        );
         let rate = self.rate;
         let samples = (self.rendered.entry(key))
-            .or_insert_with(|| render(sound.cue, tuning.timbre, variant, sound.degree, rate).into())
+            .or_insert_with(|| render(sound, tuning.timbre, variant, rate).into())
             .clone();
         let gain = sound.gain * loudness(tuning.volume);
         let _ = self
@@ -247,8 +279,43 @@ mod tests {
     #[test]
     fn two_sounds_in_a_row_are_never_tuned_alike() {
         let mut repetitions = RepetitionGuard::default();
-        let turns: Vec<_> = (0..9).map(|_| repetitions.next_variant()).collect();
-        assert!(turns.windows(2).all(|w| w[0] != w[1]));
+        let start = Instant::now();
+        let after = |i: u32| start + Duration::from_millis(300) * i;
+        let played: Vec<_> = (0..20)
+            .map(|i| repetitions.vary(Sound::new(Cue::Drop), after(i)))
+            .collect();
+        assert!(played.windows(2).all(|w| w[0].1 != w[1].1));
+        assert!(played.windows(2).all(|w| w[0].0.degree != w[1].0.degree));
+        let kinds: std::collections::HashSet<_> =
+            played.iter().map(|(s, v)| (s.degree, *v)).collect();
+        assert!(kinds.len() >= 12, "{} façons de poser", kinds.len());
+    }
+
+    #[test]
+    fn a_long_chain_fades_without_vanishing_then_starts_afresh() {
+        let mut repetitions = RepetitionGuard::default();
+        let start = Instant::now();
+        let gains: Vec<_> = (0..30)
+            .map(|i| {
+                let at = start + Duration::from_millis(200) * i;
+                repetitions.vary(Sound::new(Cue::Create), at).0.gain
+            })
+            .collect();
+        assert!(gains.windows(2).all(|w| w[1] <= w[0]));
+        assert_eq!((gains[0], gains[29]), (1.0, CHAIN_FLOOR));
+        let later = start + Duration::from_secs(20);
+        let (fresh, _) = repetitions.vary(Sound::new(Cue::Create), later);
+        assert_eq!((fresh.gain, fresh.degree), (1.0, 0));
+    }
+
+    #[test]
+    fn a_refusal_always_sounds_like_a_refusal() {
+        let mut repetitions = RepetitionGuard::default();
+        let now = Instant::now();
+        for _ in 0..5 {
+            let (sound, _) = repetitions.vary(Sound::new(Cue::Refuse), now);
+            assert_eq!(sound, Sound::new(Cue::Refuse));
+        }
     }
 
     #[test]

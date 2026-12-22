@@ -6,6 +6,23 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Small clicks in the details panel.** Buttons, checkboxes and fields each answer with their own
+  discreet sound, and so does a change once it is recorded. Typing stays silent.
+- **Sounds that match the block.** Selecting, grabbing, placing or deleting an action, an entry
+  point or an exit point no longer sounds like doing it with a system.
+- **Sound on or off?** ArchiBald asks once, when you open your first project. Closing the window keeps
+  the sounds.
+
+### Changed
+
+- **Softer, quieter sounds.** A new tone, "Soft", is now the default, and everything plays at a
+  lower level. If you had chosen another tone, pick it again in "Settings > Sounds".
+- A block now lands with a short tap, like a small tile, instead of a loud thud.
+- Repeating the same action no longer repeats the same sound: pitch, brightness and length vary, and
+  a long series fades a little.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

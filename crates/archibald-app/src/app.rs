@@ -17,7 +17,8 @@ use crate::{
     },
     settings::{self, SavedLocation, Settings},
     shortcuts::{self, ShortcutScope},
-    time_text,
+    sound_question::show_sound_question,
+    sounds, time_text,
     versions::{self, LauncherVersions, VersionManager, VersionSource},
     widgets::{self, ButtonStyle},
 };
@@ -188,7 +189,15 @@ impl ArchiBald {
     /// Le son de cette image, une fois tout traité.
     fn play_frame_sound(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
-        if let Some(sound) = self.editor.as_mut().and_then(|e| e.take_sound(now)) {
+        // L'exemple d'un réglage de son se juge seul, sans le clic qui l'a choisi.
+        let touched = ctx
+            .output(|o| sounds::touched_widget_cue(&o.events))
+            .filter(|_| self.second_sample_sound_at.is_none());
+        let sound = match &mut self.editor {
+            Some(editor) => editor.take_sound(touched, now),
+            None => touched.map(Sound::new),
+        };
+        if let Some(sound) = sound.filter(|_| !self.awaits_sound_answer()) {
             self.play(sound);
         }
         if let Some(at) = self.second_sample_sound_at {
@@ -202,6 +211,7 @@ impl ArchiBald {
     }
 
     fn toggle_sound(&mut self) {
+        self.settings.sound_question_answered = true;
         self.settings.sound = !self.settings.sound;
         let lang = self.settings.lang();
         let (off, on) = (lang.tr("notice.sound_off"), lang.tr("notice.sound_on"));
@@ -296,6 +306,23 @@ impl ArchiBald {
     }
 
     fn has_dialog(&self) -> bool {
+        self.asks_about_sound() || self.has_other_dialog()
+    }
+
+    /// Au premier projet ouvert, là où les sons servent. Une autre fenêtre passe d'abord.
+    fn asks_about_sound(&self) -> bool {
+        self.awaits_sound_answer()
+            && self.editor.is_some()
+            && !self.is_opening()
+            && !self.has_other_dialog()
+    }
+
+    /// D'ici la réponse, rien ne s'entend. Qui a déjà coupé le son a déjà répondu.
+    fn awaits_sound_answer(&self) -> bool {
+        self.settings.sound && !self.settings.sound_question_answered
+    }
+
+    fn has_other_dialog(&self) -> bool {
         self.shortcuts_open
             || self.versions_open
             || self.blocked_departure.is_some()
@@ -314,7 +341,10 @@ impl ArchiBald {
         let Some(action) = unhandled else { return };
         let changes_sound = matches!(
             action,
-            Action::SetVolume(Some(_)) | Action::SetTimbre(_) | Action::ToggleSound
+            Action::SetVolume(Some(_))
+                | Action::SetTimbre(_)
+                | Action::ToggleSound
+                | Action::AnswerSoundQuestion { keep: true }
         );
         match action {
             Action::ShowShortcuts => self.shortcuts_open = true,
@@ -328,10 +358,19 @@ impl ArchiBald {
             Action::SetFollowAi(follow) => self.settings.follow_ai = follow,
             Action::SetReplaySpeed(speed) => self.settings.live_speed = speed,
             Action::SetVolume(volume) => {
+                // Régler le son depuis l'accueil, c'est déjà répondre.
+                self.settings.sound_question_answered = true;
                 self.settings.sound = volume.is_some();
                 self.settings.volume = volume.unwrap_or(self.settings.volume);
             }
-            Action::SetTimbre(timbre) => self.settings.timbre = timbre,
+            Action::AnswerSoundQuestion { keep } => {
+                self.settings.sound = keep;
+                self.settings.sound_question_answered = true;
+            }
+            Action::SetTimbre(timbre) => {
+                self.settings.sound_question_answered = true;
+                self.settings.timbre = timbre;
+            }
             Action::ToggleSound => self.toggle_sound(),
             Action::CloseProject => self.leave_project(ctx, Destination::Home),
             Action::AskNewProject => self.home.ask_new_project(),
@@ -625,6 +664,9 @@ impl eframe::App for ArchiBald {
         ctx.request_repaint_after(Duration::from_secs(30));
 
         self.unwritten_changes_dialog(&ctx, &mut actions);
+        if self.asks_about_sound() {
+            show_sound_question(&ctx, lang, &mut actions);
+        }
         if self.shortcuts_open {
             self.shortcuts_open = shortcuts::show_shortcuts_dialog(&ctx, lang);
         }

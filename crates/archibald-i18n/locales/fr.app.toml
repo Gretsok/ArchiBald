@@ -23,6 +23,7 @@ follow_ai = "Suivre l'IA automatiquement"
 sounds = "Sons"
 sounds_off = "Coupés"
 timbre = "Timbre"
+timbre_soft = "Doux"
 timbre_wood = "Bois"
 timbre_bubble = "Bulle"
 timbre_glass = "Verre"
@@ -288,6 +289,13 @@ zoom = "+ et -, Ctrl+molette"
 fit = "F"
 newline = "Maj+Entrée"
 escape = "Échap"
+
+[sound_question]
+title = "Avec ou sans le son ?"
+text = "ArchiBald accompagne vos gestes de petits sons : poser un bloc, relier, cocher une case."
+later = "Vous pourrez changer d'avis dans le menu « … » en haut à droite, ou avec {key}."
+keep = "Garder les sons"
+mute = "Couper les sons"
 
 [notice]
 show = "Voir"

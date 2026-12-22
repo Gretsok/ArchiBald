@@ -4,12 +4,16 @@
 //! S'entendent les gestes de l'utilisateur et, un peu plus bas, ce que la lecture en direct rejoue
 //! sous ses yeux. Le reste de ce qui vient d'ailleurs (IA, autre poste) et la frappe de texte
 //! restent silencieux.
+//!
+//! Toucher un bouton, une case ou un champ fait un petit clic, au-dessous de tout le reste.
 
 use archibald_canvas::{GestureMoment, ReportedGesture};
 use archibald_core::{
-    Change, ChangeSet, Entity, Position, StoryStep, StoryStepKind, SystemId, SystemKind,
+    Change, ChangeSet, Entity, NodeId, Position, Project, StoryStep, StoryStepKind, SystemId,
+    SystemKind,
 };
-use archibald_sound::{Cue, Sound};
+use archibald_sound::{BlockFamily, Cue, Sound};
+use egui::{Role, output::OutputEvent};
 
 /// Atteindre une cible s'entend un peu mieux que franchir un cran.
 const AIMED_GAIN: f32 = 1.5;
@@ -19,9 +23,14 @@ const CONSEQUENCE_WINDOW: f64 = 0.15;
 /// Une touche tenue enfoncée ne répète pas son refus.
 const REPEATED_REFUSAL_WINDOW: f64 = 0.2;
 
-/// Le son d'un geste du graphe.
-pub fn gesture_sound(felt: ReportedGesture) -> Sound {
-    let sound = |cue| Sound::new(cue).with_pan(felt.pan);
+/// Le son d'un geste du graphe, selon le bloc manipulé.
+pub fn gesture_sound(felt: ReportedGesture, project: &Project) -> Sound {
+    let family = match felt.node {
+        Some(NodeId::System(id)) => project.system(id).map(|s| family_of(s.kind)),
+        _ => None,
+    };
+    let family = family.unwrap_or_default();
+    let sound = |cue| Sound::new(cue).with_pan(felt.pan).on(family);
     match felt.moment {
         GestureMoment::Selected => sound(Cue::Select),
         GestureMoment::Lifted => sound(Cue::Lift),
@@ -35,6 +44,47 @@ pub fn gesture_sound(felt: ReportedGesture) -> Sound {
             ..sound(Cue::Tick)
         },
     }
+}
+
+/// Le petit son de ce qu'on vient de toucher, souris ou clavier. egui annonce ces clics pour les
+/// lecteurs d'écran : tout élément nommé s'entend donc, sans rien avoir à déclarer.
+pub fn touched_widget_cue(events: &[OutputEvent]) -> Option<Cue> {
+    events.iter().find_map(|event| match event {
+        OutputEvent::Clicked(info)
+        | OutputEvent::DoubleClicked(info)
+        | OutputEvent::TripleClicked(info) => Some(match info.role {
+            _ if !info.enabled => return None,
+            Role::CheckBox | Role::RadioButton => Cue::Toggle,
+            Role::TextInput | Role::MultilineTextInput => Cue::Field,
+            _ => Cue::Press,
+        }),
+        // La frappe, la sélection de texte et la tabulation restent silencieuses.
+        _ => None,
+    })
+}
+
+/// Un texte ou un réglage a changé : ni création, ni suppression, ni simple déplacement.
+pub fn is_edit(changes: &ChangeSet) -> bool {
+    changes
+        .0
+        .iter()
+        .any(|change| match (&change.before, &change.after) {
+            (Some(Entity::System(from)), Some(Entity::System(to))) => {
+                let mut from = from.clone();
+                from.position = to.position;
+                from != *to
+            }
+            (Some(Entity::Class(from)), Some(Entity::Class(to))) => {
+                let mut from = from.clone();
+                from.position = to.position;
+                from != *to
+            }
+            (Some(_), Some(_)) => true,
+            (Some(e), None) | (None, Some(e)) => {
+                matches!(e, Entity::MetadataValue(_) | Entity::ReturnValue(_))
+            }
+            (None, None) => false,
+        })
 }
 
 /// Le son d'une commande de l'utilisateur, d'après ce qu'elle a changé : un seul, le plus parlant.
@@ -78,8 +128,28 @@ pub fn replayed_step_sound(step: &StoryStep) -> Option<Sound> {
     };
     Some(Sound {
         gain,
-        ..Sound::new(cue)
+        ..Sound::new(cue).on(family_of_changes(&step.changes))
     })
+}
+
+/// Le genre du premier bloc touché.
+pub fn family_of_changes(changes: &ChangeSet) -> BlockFamily {
+    let kind = changes.0.iter().find_map(|change| {
+        match change.after.as_ref().or(change.before.as_ref()) {
+            Some(Entity::System(system)) => Some(system.kind),
+            _ => None,
+        }
+    });
+    kind.map(family_of).unwrap_or_default()
+}
+
+fn family_of(kind: SystemKind) -> BlockFamily {
+    match kind {
+        SystemKind::Action => BlockFamily::Action,
+        _ if kind.is_entry_point() => BlockFamily::Entry,
+        _ if kind.is_exit_point() => BlockFamily::Exit,
+        _ => BlockFamily::Container,
+    }
 }
 
 /// Tout ce qui se rejouait est en place.
@@ -111,11 +181,11 @@ fn created_entity(change: &Change) -> Option<&Entity> {
 }
 
 fn creation_cue(kind: SystemKind) -> Cue {
-    match kind {
-        SystemKind::Action => Cue::CreateAction,
-        _ if kind.is_entry_point() => Cue::CreateEntry,
-        _ if kind.is_exit_point() => Cue::CreateExit,
-        _ => Cue::Create,
+    match family_of(kind) {
+        BlockFamily::Container => Cue::Create,
+        BlockFamily::Action => Cue::CreateAction,
+        BlockFamily::Entry => Cue::CreateEntry,
+        BlockFamily::Exit => Cue::CreateExit,
     }
 }
 
@@ -137,20 +207,23 @@ fn is_deletion(change: &Change) -> bool {
 fn priority(cue: Cue) -> u8 {
     match cue {
         Cue::Tick => 0,
-        Cue::Select => 1,
-        Cue::Lift => 2,
-        Cue::Enter | Cue::Leave => 3,
+        Cue::Press | Cue::Field => 1,
+        Cue::Confirm => 2,
+        Cue::Toggle => 3,
+        Cue::Select => 4,
+        Cue::Lift => 5,
+        Cue::Enter | Cue::Leave => 6,
         Cue::Create
         | Cue::CreateAction
         | Cue::CreateEntry
         | Cue::CreateExit
         | Cue::Link
-        | Cue::Delete => 4,
-        Cue::Undo | Cue::Redo => 5,
-        Cue::Drop => 6,
-        Cue::Done => 7,
+        | Cue::Delete => 7,
+        Cue::Undo | Cue::Redo => 8,
+        Cue::Drop => 9,
+        Cue::Done => 10,
         // Un geste refusé ne doit pas sonner comme s'il avait réussi.
-        Cue::Refuse => 8,
+        Cue::Refuse => 11,
     }
 }
 
@@ -176,7 +249,9 @@ impl FrameSound {
         let echo = self.last_played.is_some_and(|(last, at)| {
             let since = now - at;
             match sound.cue {
-                Cue::Select => priority(last) > priority(Cue::Lift) && since < CONSEQUENCE_WINDOW,
+                Cue::Press | Cue::Field | Cue::Confirm | Cue::Toggle | Cue::Select => {
+                    priority(last) > priority(Cue::Lift) && since < CONSEQUENCE_WINDOW
+                }
                 Cue::Refuse => last == Cue::Refuse && since < REPEATED_REFUSAL_WINDOW,
                 _ => false,
             }
@@ -245,7 +320,15 @@ mod tests {
 
     #[test]
     fn each_gesture_has_its_sound_at_its_place() {
-        let of = |moment| gesture_sound(ReportedGesture { moment, pan: -0.5 });
+        let project = Project::new("P");
+        let of = |moment| {
+            let felt = ReportedGesture {
+                moment,
+                pan: -0.5,
+                node: None,
+            };
+            gesture_sound(felt, &project)
+        };
         assert_eq!(
             of(GestureMoment::Selected),
             Sound::new(Cue::Select).with_pan(-0.5)
@@ -263,6 +346,31 @@ mod tests {
         let aimed = of(GestureMoment::TargetReached);
         assert_eq!((aimed.cue, aimed.pan), (Cue::Tick, -0.5));
         assert!(aimed.gain > crossed.gain);
+    }
+
+    #[test]
+    fn a_handled_node_sounds_like_its_kind() {
+        let mut f = fixture();
+        let root = f.workspace.project().root();
+        for (kind, family) in [
+            (SystemKind::Standard, BlockFamily::Container),
+            (SystemKind::Action, BlockFamily::Action),
+            (SystemKind::HttpEndpoint, BlockFamily::Entry),
+            (SystemKind::File, BlockFamily::Exit),
+        ] {
+            let mut system = System::new(Some(root), "N", Position::default());
+            system.kind = kind;
+            let node = Some(NodeId::System(system.id));
+            f.cue(Command::Create(system.into()));
+            for moment in [GestureMoment::Lifted, GestureMoment::Dropped] {
+                let felt = ReportedGesture {
+                    moment,
+                    pan: 0.0,
+                    node,
+                };
+                assert_eq!(gesture_sound(felt, f.workspace.project()).family, family);
+            }
+        }
     }
 
     #[test]

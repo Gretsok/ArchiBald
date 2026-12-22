@@ -188,6 +188,7 @@ pub const VOLUMES: [u8; 4] = [25, 50, 75, 100];
 
 pub fn timbre_label_key(timbre: Timbre) -> &'static str {
     match timbre {
+        Timbre::Soft => "app.timbre_soft",
         Timbre::Wood => "app.timbre_wood",
         Timbre::Bubble => "app.timbre_bubble",
         Timbre::Glass => "app.timbre_glass",
@@ -287,8 +288,13 @@ pub struct Settings {
     pub follow_ai: bool,
     /// Sons des gestes.
     pub sound: bool,
+    /// La question du premier projet ouvert a eu sa réponse.
+    pub sound_question_answered: bool,
     /// De 1 à 100 ; conservé quand le son est coupé.
     pub volume: u8,
+    /// Pas « timbre », le nom de la 0.3.0 : elle ne connaît pas « Doux », et un réglage illisible
+    /// lui ferait oublier tous les autres. Plusieurs versions partagent ce fichier.
+    #[serde(rename = "tone")]
     pub timbre: Timbre,
     /// Taille intérieure de la fenêtre, en points.
     pub window: Option<[f32; 2]>,
@@ -309,6 +315,7 @@ impl Default for Settings {
             live_speed: ReplaySpeed::default(),
             follow_ai: true,
             sound: true,
+            sound_question_answered: false,
             volume: 50,
             timbre: Timbre::default(),
             window: None,
@@ -418,6 +425,16 @@ mod tests {
     }
 
     #[test]
+    fn an_older_version_can_still_read_the_tone() {
+        let text = toml::to_string(&Settings::default()).unwrap();
+        assert!(!text.contains("timbre ="), "{text}");
+        assert!(text.contains("tone ="), "{text}");
+        // Le bois de la 0.3.0 était son choix par défaut, pas celui de l'utilisateur.
+        let old: Settings = toml::from_str("timbre = \"wood\"\nvolume = 75").unwrap();
+        assert_eq!((old.timbre, old.volume), (Timbre::Soft, 75));
+    }
+
+    #[test]
     fn round_trip_keeps_everything_but_the_password() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sous/dossier/settings.toml");
@@ -432,6 +449,7 @@ mod tests {
             live_speed: ReplaySpeed::Double,
             follow_ai: false,
             sound: false,
+            sound_question_answered: true,
             volume: 75,
             timbre: Timbre::Glass,
             window: Some([1200.0, 800.0]),

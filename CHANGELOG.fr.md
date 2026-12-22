@@ -6,6 +6,24 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+### Ajouts
+
+- **De petits clics dans le panneau de détails.** Boutons, cases et champs ont chacun leur son
+  discret, tout comme une modification enregistrée. La frappe reste silencieuse.
+- **Des sons selon le bloc.** Sélectionner, prendre, poser ou supprimer une action, un point
+  d'entrée ou un point de sortie ne sonne plus comme avec un système.
+- **Avec ou sans le son ?** ArchiBald le demande une seule fois, à l'ouverture de votre premier
+  projet. Fermer la fenêtre garde les sons.
+
+### Changements
+
+- **Des sons plus doux et moins forts.** Un nouveau timbre, « Doux », devient celui par défaut, et
+  tout se joue moins fort. Si vous aviez choisi un autre timbre, reprenez-le dans
+  « Réglages > Sons ».
+- Un bloc se pose avec un petit « toc », comme une tuile, au lieu d'un gros « poum ».
+- Répéter la même action ne répète plus le même son : hauteur, éclat et durée varient, et une longue
+  série s'efface un peu.
+
 ## [0.3.0] - 2026-12-22
 
 ### Ajouts

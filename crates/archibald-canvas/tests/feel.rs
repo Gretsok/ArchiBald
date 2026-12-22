@@ -97,6 +97,7 @@ fn a_click_that_changes_the_selection_is_felt_once_and_in_place() {
     let left = w.felt();
     assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(left[0].moment, GestureMoment::Selected);
+    assert!(left[0].node.is_some());
     assert!(left[0].pan < -0.3, "{left:?}");
     // Assez tard pour ne pas faire un double-clic.
     w.h.run_steps(40);

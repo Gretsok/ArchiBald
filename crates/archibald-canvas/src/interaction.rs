@@ -155,13 +155,20 @@ impl CanvasState {
     // --- Ressenti ---
 
     /// Signale un moment du geste, situé dans la vue.
-    fn report_gesture(&mut self, graph: SystemId, moment: GestureMoment, at: Pos2) {
+    fn report_gesture(
+        &mut self,
+        graph: SystemId,
+        moment: GestureMoment,
+        at: Pos2,
+        node: Option<NodeId>,
+    ) {
         let pan = self.stereo_pan_of(graph, Position::new(at.x, at.y));
         // Personne n'écoute : on ne garde que les derniers.
         if self.reported_gestures.len() >= MAX_REPORTED {
             self.reported_gestures.remove(0);
         }
-        self.reported_gestures.push(ReportedGesture { moment, pan });
+        self.reported_gestures
+            .push(ReportedGesture { moment, pan, node });
     }
 
     /// Signale un cran franchi entre deux places. Une rafale trop serrée ne ferait qu'un bruit.
@@ -184,6 +191,7 @@ impl CanvasState {
             frame.input.graph,
             GestureMoment::GridCellCrossed { degree },
             at,
+            None,
         );
     }
 
@@ -205,7 +213,12 @@ impl CanvasState {
             let first = || self.selection.nodes.first();
             let rect = rect.or_else(|| frame.scene.rect_of(*first()?));
             let at = rect.map_or(self.view_center(graph), |r| r.center());
-            self.report_gesture(graph, GestureMoment::Selected, at);
+            let node = match current {
+                Some(GraphItem::Node(id)) => Some(id),
+                Some(_) => None,
+                None => first().copied(),
+            };
+            self.report_gesture(graph, GestureMoment::Selected, at, node);
         }
         let aimed = match &self.gesture {
             Gesture::Move(drag) => drag.target.map(NodeId::System),
@@ -222,7 +235,7 @@ impl CanvasState {
             _ => true,
         });
         if let Some(rect) = possible.and_then(|id| frame.scene.rect_of(id)) {
-            self.report_gesture(graph, GestureMoment::TargetReached, rect.center());
+            self.report_gesture(graph, GestureMoment::TargetReached, rect.center(), aimed);
         }
     }
 
@@ -845,7 +858,7 @@ impl CanvasState {
             drift: Vec2::ZERO,
             target: None,
         });
-        self.report_gesture(frame.input.graph, GestureMoment::Lifted, center);
+        self.report_gesture(frame.input.graph, GestureMoment::Lifted, center, Some(held));
     }
 
     fn continue_drag(&mut self, frame: &mut InputFrame<'_, '_>, at: Pos2) {
@@ -906,7 +919,8 @@ impl CanvasState {
             .input(|i| i.key_down(Key::Escape) || i.key_pressed(Key::Escape));
         if let (Gesture::Move(drag), false) = (&gesture, escaped) {
             let at = drag.held_position().unwrap_or(at);
-            self.report_gesture(frame.input.graph, GestureMoment::Dropped, at);
+            let held = drag.origins.first().map(|(id, _)| *id);
+            self.report_gesture(frame.input.graph, GestureMoment::Dropped, at, held);
         }
         match gesture {
             Gesture::Marquee { base, .. } => {

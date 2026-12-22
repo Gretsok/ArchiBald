@@ -226,6 +226,8 @@ pub struct Options {
     pub settings: Settings,
     /// Le projet se présente comme une base d'équipe (PostgreSQL).
     pub shared: bool,
+    /// Aucun réglage n'a encore été choisi : l'application demande si elle garde les sons.
+    pub first_launch: bool,
     /// Versions d'un lanceur imité ; sans elles, l'application a été démarrée seule.
     pub versions: Option<Arc<dyn archibald_app::versions::VersionSource>>,
 }
@@ -247,6 +249,7 @@ impl Default for Options {
                 ..Settings::default()
             },
             shared: false,
+            first_launch: false,
             versions: None,
         }
     }
@@ -300,6 +303,7 @@ impl App {
             lang: Some(options.lang),
             theme: options.theme,
             ui_scale: options.ui_scale,
+            sound_question_answered: !options.first_launch,
             ..options.settings
         };
         settings.save(&settings_path).unwrap();
@@ -418,12 +422,25 @@ impl App {
     }
 
     /// Ce qui s'est entendu depuis le dernier appel, sans les petits sons des gestes de la souris
-    /// (sélection, prise, crans) : le graphe les signale, et ses propres tests les vérifient.
+    /// (sélection, prise, crans, clics) : leurs propres tests les vérifient.
     pub fn take_cues(&mut self) -> Vec<Cue> {
+        let small = [
+            Cue::Select,
+            Cue::Lift,
+            Cue::Tick,
+            Cue::Press,
+            Cue::Field,
+            Cue::Toggle,
+            Cue::Confirm,
+        ];
+        let mut cues = self.take_all_cues();
+        cues.retain(|c| !small.contains(c));
+        cues
+    }
+
+    pub fn take_all_cues(&mut self) -> Vec<Cue> {
         let played = std::mem::take(&mut *self.sounds.played.lock().unwrap());
-        let gesture = |cue: &Cue| matches!(cue, Cue::Select | Cue::Lift | Cue::Tick);
-        let cues = played.into_iter().map(|s| s.cue);
-        cues.filter(|c| !gesture(c)).collect()
+        played.into_iter().map(|s| s.cue).collect()
     }
 
     pub fn tuning(&self) -> SoundSettings {

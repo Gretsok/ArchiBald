@@ -34,6 +34,7 @@ pub mod search;
 pub mod session;
 pub mod settings;
 mod shortcuts;
+mod sound_question;
 pub mod sounds;
 mod status_bar;
 mod text_field;
