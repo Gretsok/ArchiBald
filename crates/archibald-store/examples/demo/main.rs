@@ -8,9 +8,10 @@
 //! conflit. Avec `--large`, un projet généré (2 000 systèmes, 5 000 classes) pour mesurer la
 //! performance. Un fichier existant n'est jamais écrasé.
 
-mod build;
+mod builder;
 mod large;
 mod normal;
+mod outline;
 
 use archibald_store::{Location, Store};
 use std::path::PathBuf;

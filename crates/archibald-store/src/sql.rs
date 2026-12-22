@@ -4,7 +4,8 @@
 //! paramètres, verrous, existence d'une table) sont toutes traitées ici ou dans `schema.rs` via
 //! [`Dialect`]. Toutes les valeurs passent en paramètres, jamais dans le texte SQL.
 
-use crate::{PostgresConfig, StoreError};
+use crate::stored_names::StoredName;
+use crate::{Location, PostgresConfig, StoreError};
 use postgres::NoTls;
 use postgres::types::{ToSql, Type};
 use rusqlite::types::ValueRef;
@@ -13,8 +14,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 pub(crate) type Result<T> = std::result::Result<T, StoreError>;
+
+pub(crate) fn corrupt(message: impl Into<String>) -> StoreError {
+    StoreError::Corrupt(message.into())
+}
 
 /// Délai de connexion PostgreSQL : un serveur injoignable ne doit pas figer l'application.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -39,7 +45,7 @@ pub(crate) enum Value {
 }
 
 impl Value {
-    pub(crate) fn opt_int(v: Option<i64>) -> Self {
+    pub(crate) fn from_optional_int(v: Option<i64>) -> Self {
         v.map_or(Self::NullInt, Self::Int)
     }
 }
@@ -52,6 +58,11 @@ impl From<&str> for Value {
 impl From<String> for Value {
     fn from(v: String) -> Self {
         Self::Text(v)
+    }
+}
+impl From<Uuid> for Value {
+    fn from(v: Uuid) -> Self {
+        Self::Text(v.to_string())
     }
 }
 impl From<i64> for Value {
@@ -101,33 +112,46 @@ impl Row {
         &self.0
     }
 
-    fn bad(i: usize, expected: &str) -> StoreError {
-        StoreError::Corrupt(format!("column {i}: expected {expected}"))
+    fn unexpected(i: usize, expected: &str) -> StoreError {
+        corrupt(format!("column {i}: expected {expected}"))
     }
     pub(crate) fn text(&self, i: usize) -> Result<String> {
         match self.0.get(i) {
             Some(Value::Text(s)) => Ok(s.clone()),
-            _ => Err(Self::bad(i, "text")),
+            _ => Err(Self::unexpected(i, "text")),
         }
     }
     pub(crate) fn opt_text(&self, i: usize) -> Result<Option<String>> {
         match self.0.get(i) {
             Some(Value::Text(s)) => Ok(Some(s.clone())),
             Some(Value::Null) => Ok(None),
-            _ => Err(Self::bad(i, "text or null")),
+            _ => Err(Self::unexpected(i, "text or null")),
         }
+    }
+    pub(crate) fn uuid(&self, i: usize) -> Result<Uuid> {
+        self.opt_uuid(i)?.ok_or_else(|| Self::unexpected(i, "text"))
+    }
+    pub(crate) fn opt_uuid(&self, i: usize) -> Result<Option<Uuid>> {
+        let parse = |text: String| {
+            Uuid::parse_str(&text).map_err(|e| corrupt(format!("invalid identifier {text:?}: {e}")))
+        };
+        self.opt_text(i)?.map(parse).transpose()
+    }
+    /// Une valeur énumérée, écrite sous son nom stable.
+    pub(crate) fn named<T: StoredName>(&self, i: usize) -> Result<T> {
+        T::from_stored_name(&self.text(i)?)
     }
     pub(crate) fn int(&self, i: usize) -> Result<i64> {
         match self.0.get(i) {
             Some(Value::Int(n)) => Ok(*n),
-            _ => Err(Self::bad(i, "integer")),
+            _ => Err(Self::unexpected(i, "integer")),
         }
     }
     pub(crate) fn opt_int(&self, i: usize) -> Result<Option<i64>> {
         match self.0.get(i) {
             Some(Value::Int(n)) => Ok(Some(*n)),
             Some(Value::Null) => Ok(None),
-            _ => Err(Self::bad(i, "integer or null")),
+            _ => Err(Self::unexpected(i, "integer or null")),
         }
     }
     pub(crate) fn real(&self, i: usize) -> Result<f64> {
@@ -136,16 +160,16 @@ impl Row {
             // Un réel entier peut revenir comme entier selon le moteur.
             #[allow(clippy::cast_precision_loss)]
             Some(Value::Int(n)) => Ok(*n as f64),
-            _ => Err(Self::bad(i, "real")),
+            _ => Err(Self::unexpected(i, "real")),
         }
     }
-    pub(crate) fn flag(&self, i: usize) -> Result<bool> {
+    pub(crate) fn boolean(&self, i: usize) -> Result<bool> {
         Ok(self.int(i)? != 0)
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TxMode {
+pub(crate) enum TransactionMode {
     Read,
     Write,
 }
@@ -155,14 +179,14 @@ const SQLITE_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Taille maximale d'une valeur ou d'une ligne SQLite.
 const SQLITE_MAX_LENGTH: i32 = 64 * 1024 * 1024;
 
-pub(crate) struct SqliteConn {
+pub(crate) struct SqliteConnection {
     db: rusqlite::Connection,
     /// Fin autorisée de la requête en cours, en millisecondes depuis `opened`.
     deadline: Arc<AtomicU64>,
     opened: Instant,
 }
 
-impl SqliteConn {
+impl SqliteConnection {
     /// Un projet peut venir de n'importe où : rien de ce que contient le fichier ne doit s'exécuter.
     /// Les cascades des clés étrangères ne sont pas des déclencheurs et restent actives.
     fn new(mut db: rusqlite::Connection) -> Result<Self> {
@@ -177,8 +201,8 @@ impl SqliteConn {
         let opened = Instant::now();
         let deadline = Arc::new(AtomicU64::new(u64::MAX));
         let limit = Arc::clone(&deadline);
-        let late = move || elapsed_ms(opened) > limit.load(Ordering::Relaxed);
-        db.progress_handler(10_000, Some(late))?;
+        let is_late = move || milliseconds_since(opened) > limit.load(Ordering::Relaxed);
+        db.progress_handler(10_000, Some(is_late))?;
         Ok(Self {
             db,
             deadline,
@@ -186,18 +210,18 @@ impl SqliteConn {
         })
     }
 
-    fn start_timer(&self) {
+    fn start_statement_timer(&self) {
         let limit = u64::try_from(SQLITE_STATEMENT_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
-        let end = elapsed_ms(self.opened).saturating_add(limit);
+        let end = milliseconds_since(self.opened).saturating_add(limit);
         self.deadline.store(end, Ordering::Relaxed);
     }
 }
 
-fn elapsed_ms(since: Instant) -> u64 {
+fn milliseconds_since(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-pub(crate) struct PgConn {
+pub(crate) struct PostgresConnection {
     client: postgres::Client,
     config: PostgresConfig,
     read_only: bool,
@@ -205,19 +229,19 @@ pub(crate) struct PgConn {
     statements: HashMap<String, postgres::Statement>,
 }
 
-impl PgConn {
-    fn statement(&mut self, sql: &str) -> Result<postgres::Statement> {
+impl PostgresConnection {
+    fn prepare_once(&mut self, sql: &str) -> Result<postgres::Statement> {
         if let Some(s) = self.statements.get(sql) {
             return Ok(s.clone());
         }
-        let stmt = self.client.prepare(&numbered(sql))?;
+        let stmt = self.client.prepare(&number_placeholders(sql))?;
         self.statements.insert(sql.to_owned(), stmt.clone());
         Ok(stmt)
     }
 }
 
 /// `?` → `$1`, `$2`… (PostgreSQL). Aucun `?` littéral n'apparaît dans nos requêtes.
-fn numbered(sql: &str) -> String {
+fn number_placeholders(sql: &str) -> String {
     let mut n = 0;
     let mut out = String::with_capacity(sql.len() + 8);
     for ch in sql.chars() {
@@ -239,15 +263,15 @@ pub(crate) enum FileAccess {
     Create,
 }
 
-pub(crate) enum Conn {
-    Sqlite(SqliteConn),
-    Postgres(Box<PgConn>),
+pub(crate) enum Connection {
+    Sqlite(SqliteConnection),
+    Postgres(Box<PostgresConnection>),
 }
 
 static NULL_TEXT: Option<String> = None;
 static NULL_INT: Option<i64> = None;
 
-fn pg_params(params: &[Value]) -> Vec<&(dyn ToSql + Sync)> {
+fn postgres_params(params: &[Value]) -> Vec<&(dyn ToSql + Sync)> {
     params
         .iter()
         .map(|v| -> &(dyn ToSql + Sync) {
@@ -262,7 +286,7 @@ fn pg_params(params: &[Value]) -> Vec<&(dyn ToSql + Sync)> {
         .collect()
 }
 
-fn pg_value(row: &postgres::Row, i: usize) -> Result<Value> {
+fn postgres_value(row: &postgres::Row, i: usize) -> Result<Value> {
     let ty = row.columns()[i].type_();
     Ok(
         if *ty == Type::TEXT || *ty == Type::VARCHAR || *ty == Type::NAME {
@@ -278,7 +302,7 @@ fn pg_value(row: &postgres::Row, i: usize) -> Result<Value> {
             row.try_get::<_, Option<f64>>(i)?
                 .map_or(Value::Null, Value::Real)
         } else {
-            return Err(StoreError::Corrupt(format!("unsupported column type {ty}")));
+            return Err(corrupt(format!("unsupported column type {ty}")));
         },
     )
 }
@@ -308,9 +332,9 @@ fn connect_postgres(cfg: &PostgresConfig, read_only: bool) -> Result<postgres::C
     }
 }
 
-impl Conn {
+impl Connection {
     pub(crate) fn connect_postgres(cfg: &PostgresConfig, read_only: bool) -> Result<Self> {
-        Ok(Self::Postgres(Box::new(PgConn {
+        Ok(Self::Postgres(Box::new(PostgresConnection {
             client: connect_postgres(cfg, read_only)?,
             read_only,
             config: cfg.clone(),
@@ -318,8 +342,18 @@ impl Conn {
         })))
     }
 
+    /// Se connecte à une base déjà là, sans contrôler qu'elle contient un projet. Ne crée rien.
+    pub(crate) fn open_existing(location: &Location, read_only: bool) -> Result<Self> {
+        match location {
+            Location::Sqlite(path) if !path.is_file() => Err(StoreError::NotAProject),
+            Location::Sqlite(path) if read_only => Self::open_sqlite(path, FileAccess::Read),
+            Location::Sqlite(path) => Self::open_sqlite(path, FileAccess::Write),
+            Location::Postgres(cfg) => Self::connect_postgres(cfg, read_only),
+        }
+    }
+
     /// Ouvre un fichier SQLite ; seul [`FileAccess::Create`] peut le créer. Les réglages qui
-    /// modifient le fichier (WAL) sont appliqués plus tard par [`Conn::tune_sqlite`].
+    /// modifient le fichier (WAL) sont appliqués plus tard par [`Connection::configure_sqlite`].
     pub(crate) fn open_sqlite(path: &Path, access: FileAccess) -> Result<Self> {
         use rusqlite::OpenFlags;
         let flags = match access {
@@ -329,18 +363,18 @@ impl Conn {
         };
         let flags = flags | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = rusqlite::Connection::open_with_flags(path, flags)?;
-        Ok(Self::Sqlite(SqliteConn::new(db)?))
+        Ok(Self::Sqlite(SqliteConnection::new(db)?))
     }
 
     /// Base vide en mémoire, pour connaître le schéma attendu.
     pub(crate) fn sqlite_in_memory() -> Result<Self> {
         let db = rusqlite::Connection::open_in_memory()?;
-        Ok(Self::Sqlite(SqliteConn::new(db)?))
+        Ok(Self::Sqlite(SqliteConnection::new(db)?))
     }
 
     /// WAL (lecteurs et écrivain ne se bloquent pas), `synchronous = NORMAL`, clés étrangères.
-    pub(crate) fn tune_sqlite(&mut self) -> Result<()> {
-        self.batch(
+    pub(crate) fn configure_sqlite(&mut self) -> Result<()> {
+        self.execute_script(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
         )
     }
@@ -355,13 +389,13 @@ impl Conn {
     pub(crate) fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64> {
         match self {
             Self::Sqlite(c) => {
-                c.start_timer();
+                c.start_statement_timer();
                 let mut stmt = c.db.prepare_cached(sql)?;
                 Ok(stmt.execute(rusqlite::params_from_iter(sqlite_params(params)))? as u64)
             }
-            Self::Postgres(pg) => {
-                let stmt = pg.statement(sql)?;
-                Ok(pg.client.execute(&stmt, &pg_params(params))?)
+            Self::Postgres(c) => {
+                let stmt = c.prepare_once(sql)?;
+                Ok(c.client.execute(&stmt, &postgres_params(params))?)
             }
         }
     }
@@ -369,7 +403,7 @@ impl Conn {
     pub(crate) fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Row>> {
         match self {
             Self::Sqlite(c) => {
-                c.start_timer();
+                c.start_statement_timer();
                 let mut stmt = c.db.prepare_cached(sql)?;
                 let n = stmt.column_count();
                 let mut rows = stmt.query(rusqlite::params_from_iter(sqlite_params(params)))?;
@@ -383,10 +417,10 @@ impl Conn {
                             ValueRef::Real(v) => Value::Real(v),
                             ValueRef::Text(b) => Value::Text(
                                 String::from_utf8(b.to_vec())
-                                    .map_err(|_| StoreError::Corrupt("text is not UTF-8".into()))?,
+                                    .map_err(|_| corrupt("text is not UTF-8"))?,
                             ),
                             ValueRef::Blob(_) => {
-                                return Err(StoreError::Corrupt("unexpected blob".into()));
+                                return Err(corrupt("unexpected blob"));
                             }
                         });
                     }
@@ -394,13 +428,13 @@ impl Conn {
                 }
                 Ok(out)
             }
-            Self::Postgres(pg) => {
-                let stmt = pg.statement(sql)?;
-                let rows = pg.client.query(&stmt, &pg_params(params))?;
+            Self::Postgres(c) => {
+                let stmt = c.prepare_once(sql)?;
+                let rows = c.client.query(&stmt, &postgres_params(params))?;
                 rows.iter()
                     .map(|r| {
                         (0..r.len())
-                            .map(|i| pg_value(r, i))
+                            .map(|i| postgres_value(r, i))
                             .collect::<Result<Vec<_>>>()
                             .map(Row)
                     })
@@ -409,74 +443,84 @@ impl Conn {
         }
     }
 
+    /// La ligne unique d'une table de compteurs : son absence est une base abîmée.
+    pub(crate) fn query_single_row(
+        &mut self,
+        sql: &str,
+        params: &[Value],
+        table: &str,
+    ) -> Result<Row> {
+        let first = self.query(sql, params)?.into_iter().next();
+        first.ok_or_else(|| corrupt(format!("{table} is empty")))
+    }
+
     /// Script sans paramètres (transactions, DDL, réglages).
-    pub(crate) fn batch(&mut self, sql: &str) -> Result<()> {
+    pub(crate) fn execute_script(&mut self, sql: &str) -> Result<()> {
         match self {
             Self::Sqlite(c) => {
-                c.start_timer();
+                c.start_statement_timer();
                 Ok(c.db.execute_batch(sql)?)
             }
-            Self::Postgres(pg) => Ok(pg.client.batch_execute(sql)?),
+            Self::Postgres(c) => Ok(c.client.batch_execute(sql)?),
         }
     }
 
     /// À appeler après un changement de schéma : les requêtes préparées PostgreSQL sont périmées.
-    pub(crate) fn schema_changed(&mut self) {
-        if let Self::Postgres(pg) = self {
-            pg.statements.clear();
+    pub(crate) fn forget_prepared_statements(&mut self) {
+        if let Self::Postgres(c) = self {
+            c.statements.clear();
         }
     }
 
     /// Exécute `f` dans une transaction : validée si `f` réussit, annulée sinon.
     pub(crate) fn transaction<T>(
         &mut self,
-        mode: TxMode,
-        f: impl FnOnce(&mut Conn) -> Result<T>,
+        mode: TransactionMode,
+        f: impl FnOnce(&mut Connection) -> Result<T>,
     ) -> Result<T> {
         let begin = match (self.dialect(), mode) {
-            (Dialect::Sqlite, TxMode::Read) => "BEGIN",
+            (Dialect::Sqlite, TransactionMode::Read) => "BEGIN",
             // Prend le verrou d'écriture tout de suite : pas d'échec tardif « database is locked ».
-            (Dialect::Sqlite, TxMode::Write) => "BEGIN IMMEDIATE",
-            (Dialect::Postgres, TxMode::Read) => "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            (Dialect::Sqlite, TransactionMode::Write) => "BEGIN IMMEDIATE",
+            (Dialect::Postgres, TransactionMode::Read) => {
+                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+            }
             // Explicite : après l'attente du verrou, il faut voir ce que le précédent a écrit, quel
             // que soit le niveau par défaut du serveur.
-            (Dialect::Postgres, TxMode::Write) => "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE",
-        };
-        self.batch(begin)?;
-        match f(self) {
-            Ok(v) => match self.batch("COMMIT") {
-                Ok(()) => Ok(v),
-                Err(e) => {
-                    // Un COMMIT refusé (clé étrangère différée) laisse la transaction ouverte en SQLite.
-                    let _ = self.batch("ROLLBACK");
-                    Err(e)
-                }
-            },
-            Err(e) => {
-                let _ = self.batch("ROLLBACK");
-                Err(e)
+            (Dialect::Postgres, TransactionMode::Write) => {
+                "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"
             }
+        };
+        self.execute_script(begin)?;
+        let result = f(self).and_then(|value| {
+            self.execute_script("COMMIT")?;
+            Ok(value)
+        });
+        if result.is_err() {
+            // Même un COMMIT refusé (clé étrangère différée) laisse la transaction ouverte en SQLite.
+            let _ = self.execute_script("ROLLBACK");
         }
+        result
     }
 
     /// Vrai si la connexion PostgreSQL est coupée.
     pub(crate) fn is_lost(&self) -> bool {
         match self {
             Self::Sqlite(_) => false,
-            Self::Postgres(pg) => pg.client.is_closed(),
+            Self::Postgres(c) => c.client.is_closed(),
         }
     }
 
     /// Une seule tentative de reconnexion (PostgreSQL) ; erreur renvoyée telle quelle.
     pub(crate) fn reconnect(&mut self) -> Result<()> {
-        if let Self::Postgres(pg) = self {
-            pg.client = connect_postgres(&pg.config, pg.read_only)?;
-            pg.statements.clear();
+        if let Self::Postgres(c) = self {
+            c.client = connect_postgres(&c.config, c.read_only)?;
+            c.statements.clear();
         }
         Ok(())
     }
 
-    pub(crate) fn ensure_alive(&mut self) -> Result<()> {
+    pub(crate) fn reconnect_if_lost(&mut self) -> Result<()> {
         if self.is_lost() {
             self.reconnect()?;
         }
@@ -492,10 +536,17 @@ impl StoreError {
             if matches!(e.code, DatabaseBusy | DatabaseLocked))
     }
 
-    /// Le fichier SQLite n'est pas une base.
-    pub(crate) fn is_not_a_database(&self) -> bool {
-        matches!(self, Self::Sqlite(rusqlite::Error::SqliteFailure(e, _))
-            if e.code == rusqlite::ErrorCode::NotADatabase)
+    /// Un fichier qui n'est pas une base SQLite n'est pas un projet : c'est ce qu'il faut dire à
+    /// l'utilisateur, plutôt que l'erreur de SQLite.
+    pub(crate) fn or_not_a_project(self) -> Self {
+        match self {
+            Self::Sqlite(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::NotADatabase =>
+            {
+                Self::NotAProject
+            }
+            other => other,
+        }
     }
 
     /// Violation d'une contrainte d'intégrité (clé étrangère, unicité, CHECK, NOT NULL).
