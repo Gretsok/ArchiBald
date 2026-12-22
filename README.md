@@ -94,7 +94,9 @@ See [Work as a team](#work-as-a-team) to set it up.
 ![Reviewing a transaction proposed by Claude: a new Podcasts system, a new class, two dependencies and a filled-in description](docs/images/en/review.png)
 
 AI assistants connect through the bundled MCP server. They read the project and work in their own
-**transaction**, an isolated copy, like a Git branch. You see what they changed, item by item,
+**transaction**, an isolated copy, like a Git branch. While they write, ArchiBald follows them: the
+graph builds up block by block before your eyes, at the speed you choose, or all at once with
+"Skip". Then you see what they changed, item by item,
 then apply it or discard it. Every change, yours or theirs, lands in a history you can undo
 commit by commit.
 

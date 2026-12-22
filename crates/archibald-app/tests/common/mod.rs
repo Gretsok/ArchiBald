@@ -233,6 +233,8 @@ impl Default for Options {
             // jamais au repos.
             settings: Settings {
                 motion: Motion::Reduced,
+                // Une IA qui écrit n'emmène pas ailleurs les tests qui parlent d'autre chose.
+                follow_ai: false,
                 ..Settings::default()
             },
             shared: false,

@@ -330,6 +330,7 @@ impl ArchiBald {
             Action::SetWheel(wheel) => self.settings.wheel = wheel,
             Action::SetEffects(effects) => self.settings.effects = effects,
             Action::SetLive(live) => self.settings.live = live,
+            Action::SetFollowAi(follow) => self.settings.follow_ai = follow,
             Action::SetSpeed(speed) => self.settings.live_speed = speed,
             Action::SetVolume(volume) => {
                 self.settings.sound = volume.is_some();

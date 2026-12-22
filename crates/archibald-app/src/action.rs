@@ -96,6 +96,7 @@ pub enum Action {
     /// Montre ou cache la liste des changements.
     ToggleChanges,
     SetLive(LiveChanges),
+    SetFollowAi(bool),
     SetSpeed(Speed),
 
     // --- Application ---

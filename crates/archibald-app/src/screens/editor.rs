@@ -60,6 +60,9 @@ const STRIP: f32 = 48.0;
 /// Attente des écritures en cours avant de changer de version.
 const PATIENCE: Duration = Duration::from_secs(3);
 
+/// Sans clic ni frappe depuis ce temps, en secondes, l'utilisateur peut être mené ailleurs.
+const CALM: f64 = 3.0;
+
 /// Étapes que l'on peut passer d'un coup sans que leurs effets se couvrent.
 const FEW_STEPS: usize = 12;
 
@@ -132,6 +135,16 @@ pub struct Editor {
     live: Live,
     /// Les changements venus d'ailleurs se rejouent, d'après les réglages.
     replays: bool,
+    /// Entrer tout seul là où une IA se met à écrire, d'après les réglages.
+    follows_ai: bool,
+    /// Transaction d'une IA à rejoindre dès que l'utilisateur sera libre.
+    to_follow: Option<TransactionId>,
+    /// Prêtes à relire, et pas encore annoncées.
+    to_announce: Vec<TransactionId>,
+    /// Transaction où l'on a été mené sans le demander, tant qu'on n'y a rien modifié.
+    brought_to: Option<TransactionId>,
+    /// Dernier clic ou dernière frappe, en secondes.
+    touched_at: f64,
     panels: Panels,
     /// Noms de classes de la scène rejouée, et sa version.
     live_labels: Option<((u64, Lang), ClassLabels)>,
@@ -183,6 +196,11 @@ impl Editor {
             ear: Ear::default(),
             live: Live::default(),
             replays: false,
+            follows_ai: false,
+            to_follow: None,
+            to_announce: Vec::new(),
+            brought_to: None,
+            touched_at: f64::NEG_INFINITY,
             panels: Panels::default(),
             live_labels: None,
             canvas_rect: Rect::ZERO,
@@ -257,6 +275,9 @@ impl Editor {
     pub fn sync(&mut self, ctx: &Context, lang: Lang) {
         let gesture;
         (gesture, self.now) = ctx.input(|i| (i.pointer.any_down(), i.time));
+        if gesture || ctx.input(|i| i.events.iter().any(is_touch)) {
+            self.touched_at = self.now;
+        }
         if self.drafts.is_dirty() {
             self.show_result();
         }
@@ -287,6 +308,8 @@ impl Editor {
             self.receive(event, lang, &wake);
         }
         self.play_live(ctx, gesture, lang);
+        self.follow_ai(ctx, lang);
+        self.announce_submitted(lang);
         let (session, review) = (&self.session, &mut self.review);
         if let Some(dialog) = review {
             let main = session.revision().number;
@@ -363,6 +386,83 @@ impl Editor {
         }
     }
 
+    /// On peut emmener l'utilisateur ailleurs : il n'a rien en cours ici.
+    fn is_free(&self) -> bool {
+        let here = self.session.transaction().map(|t| t.id);
+        // Sa propre transaction, il l'a choisie ; celle d'une IA où on l'a mené, non.
+        (here.is_none() || here == self.brought_to)
+            && !self.has_dialog()
+            && !self.drafts.is_dirty()
+            && !self.live.is_playing()
+            && !self.session.is_moving()
+            && self.session.status() == crate::session::SyncStatus::Saved
+            && self.now - self.touched_at >= CALM
+    }
+
+    /// Entre dans la transaction où une IA s'est mise à écrire, dès que l'utilisateur est libre.
+    fn follow_ai(&mut self, ctx: &Context, lang: Lang) {
+        let Some(id) = self.to_follow else { return };
+        let transaction = self.session.transactions().iter().find(|t| t.id == id);
+        let waits = transaction.filter(|t| {
+            let seen = self.session.transaction().is_some_and(|here| here.id == id);
+            let alive = matches!(
+                t.status,
+                TransactionStatus::Open | TransactionStatus::Submitted
+            );
+            self.follows_ai && alive && !seen
+        });
+        let Some(transaction) = waits else {
+            self.to_follow = None;
+            return;
+        };
+        if !self.is_free() {
+            let calm = self.touched_at + CALM - self.now;
+            if calm > 0.0 {
+                ctx.request_repaint_after(Duration::from_secs_f64(calm));
+            }
+            return;
+        }
+        let name = transaction_title(&transaction.signature.message, lang).to_owned();
+        self.notices.forget(&ai_working(&name, lang));
+        self.to_follow = None;
+        self.brought_to = Some(id);
+        self.join(id);
+        if !self.replays {
+            // Sans barre de lecture, dire pourquoi l'écran vient de changer.
+            self.notices
+                .info(lang.tr_with("live.following", &[("name", &name)]));
+        }
+    }
+
+    /// Annonce ce qui est prêt à relire, mais pas par-dessus une lecture : l'avis cacherait ce qui
+    /// arrive.
+    fn announce_submitted(&mut self, lang: Lang) {
+        let leaving = self.session.is_moving() || (self.to_follow.is_some() && self.is_free());
+        if leaving || self.live.is_playing() || self.live.has_bar() {
+            return;
+        }
+        for id in std::mem::take(&mut self.to_announce) {
+            let known = self.session.transactions().iter();
+            let mut submitted = known.filter(|t| t.status == TransactionStatus::Submitted);
+            let Some(transaction) = submitted.find(|t| t.id == id) else {
+                continue;
+            };
+            let title = transaction_title(&transaction.signature.message, lang);
+            self.notices.forget(&ai_working(title, lang));
+            let text = lang.tr_with("notice.submitted", &[("name", title)]);
+            let label = lang.tr("notice.review");
+            self.notices.with_action(text, label, Action::Review(id));
+        }
+    }
+
+    fn join(&mut self, id: TransactionId) {
+        if self.replays {
+            self.session.watch(id);
+        } else {
+            self.session.switch(Some(id));
+        }
+    }
+
     /// La vue suit la lecture dans ce graphe, sans les sons d'un geste.
     fn look_at(&mut self, graph: SystemId) {
         if self.graph != graph {
@@ -382,20 +482,23 @@ impl Editor {
         if !here || step.kind == StepKind::Removed || !self.live.is_following() {
             return;
         }
-        let project = view_of(&self.live, &self.session);
-        let nodes: Vec<NodeId> = match step.subject {
-            EntityId::System(id) => vec![NodeId::System(id)],
-            EntityId::Class(id) => vec![NodeId::Class(id)],
-            EntityId::Dependency(id) => {
-                let ends = project.dependency(id).map(|d| [d.from, d.to]);
-                let ends = ends.into_iter().flatten();
-                ends.filter_map(|end| project.visible_in(self.graph, end))
-                    .map(NodeId::System)
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
+        let nodes = nodes_shown(self.present(), self.graph, step.subject);
         self.canvas.follow(self.graph, nodes);
+    }
+
+    /// Va au résultat à la demande de l'utilisateur : ce qui arrive d'un coup vient sous ses yeux.
+    fn skip_live(&mut self) {
+        let coming: Vec<EntityId> = (self.live.coming(self.graph))
+            .map(|step| step.subject)
+            .collect();
+        self.show_result();
+        self.ear.hear(sounds::of_result());
+        let nodes: Vec<NodeId> = (coming.into_iter())
+            .flat_map(|id| nodes_shown(self.present(), self.graph, id))
+            .collect();
+        if !nodes.is_empty() {
+            self.canvas.follow(self.graph, nodes);
+        }
     }
 
     /// Montre tout de suite le vrai projet. À appeler avant d'agir sur lui : la scène d'une
@@ -458,6 +561,16 @@ impl Editor {
                 self.keep_valid(&path);
             }
             Event::AiWorking(transaction) => {
+                if self.follows_ai {
+                    self.to_follow = Some(transaction.id);
+                    if self.is_free() {
+                        return;
+                    }
+                }
+                if transaction.status != TransactionStatus::Open {
+                    // Déjà annoncée comme prête à relire.
+                    return;
+                }
                 let text = ai_working(&transaction.signature.message, lang);
                 let label = if self.replays {
                     "live.watch"
@@ -501,14 +614,7 @@ impl Editor {
                 self.notices.info(lang.tr("notice.discarded"));
             }
             Event::Submitted(transactions) => {
-                for transaction in transactions {
-                    let title = transaction_title(&transaction.signature.message, lang);
-                    self.notices.forget(&ai_working(title, lang));
-                    let text = lang.tr_with("notice.submitted", &[("name", title)]);
-                    let action = Action::Review(transaction.id);
-                    let label = lang.tr("notice.review");
-                    self.notices.with_action(text, label, action);
-                }
+                self.to_announce.extend(transactions.iter().map(|t| t.id));
             }
             Event::Closed(status) => {
                 let key = if status == TransactionStatus::Applied {
@@ -594,6 +700,7 @@ impl Editor {
         self.now = ui.input(|i| i.time);
         self.live.set_speed(env.settings.live_speed, self.now);
         self.replays = self.motion && env.settings.live == LiveChanges::Replay;
+        self.follows_ai = env.settings.follow_ai;
         if !self.replays {
             self.show_result();
         }
@@ -1372,11 +1479,7 @@ impl Editor {
             Action::Watch(id) => {
                 let here = self.session.transaction().map(|t| t.id);
                 if here != Some(id) && self.ready_to_move(lang) {
-                    if self.replays {
-                        self.session.watch(id);
-                    } else {
-                        self.session.switch(Some(id));
-                    }
+                    self.join(id);
                 }
             }
             Action::PauseLive => {
@@ -1385,8 +1488,7 @@ impl Editor {
             }
             Action::SkipLive => {
                 if self.live.is_playing() {
-                    self.show_result();
-                    self.ear.hear(sounds::of_result());
+                    self.skip_live();
                 }
             }
             Action::FollowLive => {
@@ -1522,6 +1624,7 @@ impl Editor {
         let explicit = creates_dependency(&command);
         match self.session.execute(command) {
             Ok(changes) => {
+                self.brought_to = None;
                 self.keep_valid(&path);
                 if let Some(cue) = sounds::of_changes(&changes) {
                     let place = sounds::place_of(&changes, self.graph);
@@ -1734,6 +1837,15 @@ fn without_removed(session: &Session, command: Command) -> Option<Command> {
     }
 }
 
+/// L'utilisateur fait quelque chose, et ne bouge pas seulement la souris.
+fn is_touch(event: &egui::Event) -> bool {
+    use egui::Event;
+    matches!(
+        event,
+        Event::Key { .. } | Event::Text(_) | Event::PointerButton { .. } | Event::Paste(_)
+    )
+}
+
 fn ai_working(title: &str, lang: Lang) -> String {
     let name = transaction_title(title, lang);
     lang.tr_with("live.working", &[("name", name)])
@@ -1856,4 +1968,20 @@ fn error_key(error: &CommandError) -> &'static str {
 fn waker(ctx: &Context) -> Waker {
     let ctx = ctx.clone();
     Arc::new(move || ctx.request_repaint())
+}
+
+/// Nœuds de ce graphe où se voit cette entité : elle-même, ou les deux bouts d'une dépendance.
+fn nodes_shown(project: &Project, graph: SystemId, id: EntityId) -> Vec<NodeId> {
+    match id {
+        EntityId::System(id) => vec![NodeId::System(id)],
+        EntityId::Class(id) => vec![NodeId::Class(id)],
+        EntityId::Dependency(id) => {
+            let ends = project.dependency(id).map(|d| [d.from, d.to]);
+            let ends = ends.into_iter().flatten();
+            ends.filter_map(|end| project.visible_in(graph, end))
+                .map(NodeId::System)
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }

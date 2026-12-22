@@ -102,8 +102,15 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] `archibald-sound` : synthèse, trois timbres, sortie audio dans un fil dédié
 - [x] `canvas` : soulever, poser, créer, relier, supprimer ; ondes, éclats, trame, voisins
 - [x] `app` : un son par geste, réglages, Ctrl+Maj+M
-- [ ] Fluidité mesurée sur 1000 nœuds, essai dans la vraie fenêtre
+- [x] Fluidité mesurée sur 1000 nœuds : pas de ralentissement net
 - [ ] À juger à l'oreille par l'utilisateur ; sorties audio de macOS et Linux non essayées
+
+## 9 · L'IA en direct (issues #38 à #40)
+- [x] `core::story` : une différence racontée étape par étape, sûre à chaque étape (tests aléatoires)
+- [x] Barre de lecture : pause, vitesse, liste, Passer ; la vue suit d'un graphe à l'autre
+- [x] Suivi automatique de l'IA (demande de l'utilisateur), quand il n'a rien en cours ; débrayable
+- [x] Essayé dans la vraie fenêtre, avec une IA simulée par le serveur MCP
+- [ ] Non essayé : vrai client Claude, projet PostgreSQL partagé
 
 ## Décisions
 | Sujet | Choix | Raison |

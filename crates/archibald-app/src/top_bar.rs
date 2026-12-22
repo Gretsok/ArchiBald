@@ -561,6 +561,11 @@ pub fn preferences_menu(
                 }
             }
         });
+        ui.separator();
+        let follows = settings.follow_ai;
+        if widgets::menu_choice(ui, lang.tr("app.follow_ai"), follows) {
+            out.push(Action::SetFollowAi(!follows));
+        }
     });
     ui.menu_button(lang.tr("app.sounds"), |ui| {
         if widgets::menu_choice(ui, lang.tr("app.sounds_off"), !settings.sound) {

@@ -283,6 +283,8 @@ pub struct Settings {
     pub effects: Effects,
     pub live: LiveChanges,
     pub live_speed: Speed,
+    /// Entrer tout seul dans la transaction où une IA se met à écrire.
+    pub follow_ai: bool,
     /// Sons des gestes.
     pub sound: bool,
     /// De 1 à 100 ; conservé quand le son est coupé.
@@ -305,6 +307,7 @@ impl Default for Settings {
             effects: Effects::default(),
             live: LiveChanges::default(),
             live_speed: Speed::default(),
+            follow_ai: true,
             sound: true,
             volume: 50,
             timbre: Timbre::default(),
@@ -426,6 +429,7 @@ mod tests {
             effects: Effects::Generous,
             live: LiveChanges::Direct,
             live_speed: Speed::Double,
+            follow_ai: false,
             sound: false,
             volume: 75,
             timbre: Timbre::Glass,

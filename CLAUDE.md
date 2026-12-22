@@ -77,6 +77,10 @@ y compris celles d'une IA (`archibald-mcp`).
 - **Sons et effets** : le graphe signale les gestes (`CanvasState::take_felt`), l'application choisit
   le son (`archibald_sound::Cue`). Jamais seuls porteurs d'une information. Tests : `Silence`, aucun
   vrai son.
+- **Lecture en direct** (`live.rs`) : ce qui vient d'ailleurs se rejoue étape par étape
+  (`archibald_core::story`). Seul l'affichage est en retard : `Session::project()` est toujours à
+  jour, et toute action qui modifie passe d'abord au résultat (`show_result`). On ne mène
+  l'utilisateur dans la transaction d'une IA que s'il est libre (`is_free`).
 - Rien de lent dans le fil d'interface : la base est lue et écrite par un fil dédié.
 - `unsafe` interdit. Pas d'`unwrap`/`expect` hors tests, sauf invariant expliqué.
 

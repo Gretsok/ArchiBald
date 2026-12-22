@@ -696,7 +696,11 @@ impl Session {
             let known = self.transactions.iter().find(|k| k.id == transaction.id);
             let advanced = known.is_none_or(|k| k.commits != transaction.commits);
             let working = transaction.has_ai_commits
-                && transaction.status == TransactionStatus::Open
+                && matches!(
+                    transaction.status,
+                    // Une IA rapide a pu la soumettre entre deux lectures.
+                    TransactionStatus::Open | TransactionStatus::Submitted
+                )
                 && advanced
                 && self.listed;
             if working && self.announced.insert(transaction.id) {

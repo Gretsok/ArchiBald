@@ -475,6 +475,13 @@ impl Live {
         pace / self.speed.factor()
     }
 
+    /// Ce qui reste à voir arriver dans ce graphe, si la vue suit.
+    pub fn coming(&self, graph: SystemId) -> impl Iterator<Item = &Step> {
+        let run = self.run.iter().filter(|run| run.following);
+        run.flat_map(|run| &run.queue)
+            .filter(move |step| step.graph == graph && step.kind != StepKind::Removed)
+    }
+
     /// Va au résultat. `None` si l'on y est déjà ; sinon le nombre d'étapes passées.
     pub fn skip(&mut self, now: f64) -> Option<usize> {
         let run = self.run.as_mut().filter(|run| !run.is_result())?;

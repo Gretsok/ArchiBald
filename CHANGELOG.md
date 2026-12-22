@@ -25,7 +25,13 @@ Every change that matters to ArchiBald users, newest first. The format follows
   light or generous; reduced animations turn them all off.
 - **Quiet sounds for each gesture**: creating, moving, linking, deleting, undoing, applying a
   transaction. "Sounds" in the menu sets the volume and the tone (wood, bubble or glass), and
-  Ctrl+Shift+M turns the sound off or back on. Typing and other people's changes stay silent.
+  Ctrl+Shift+M turns the sound off or back on. Typing stays silent.
+- **Watch the AI build the project live.** As soon as an AI starts writing, ArchiBald follows it: the
+  graph builds up block by block before your eyes, and the view moves from system to system with it.
+  A bar shows what is arriving and how far along it is: pause (Ctrl+Shift+L), speed from ×½ to ×4,
+  the list of changes, and "Skip" (Ctrl+Shift+R) to go straight to the result. A colleague's changes
+  are replayed the same way. ArchiBald waits until you have finished your gesture or your typing, and
+  never takes you out of your own transaction. "Live changes" in the menu sets it all.
 - **Every entry and exit in one place.** Ctrl+Shift+E shows the project's tasks, HTTP endpoints and
   exit points, sorted by application and system. Filter by direction, name, address or file, then
   press Enter to go to the node.

@@ -32,6 +32,20 @@ fn options() -> Options {
     }
 }
 
+/// L'IA est annoncée, mais on ne la rejoint qu'à la demande.
+fn by_hand() -> Options {
+    let mut options = options();
+    options.settings.follow_ai = false;
+    options
+}
+
+/// L'application connaît la liste des transactions : la suivante sera nouvelle.
+fn listed(app: &mut App) {
+    app.harness.run_steps(20);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    app.harness.run_steps(5);
+}
+
 fn live(app: &App) -> &Live {
     app.harness.state().editor().unwrap().live()
 }
@@ -208,6 +222,28 @@ fn pausing_changing_speed_and_skipping() {
 }
 
 #[test]
+fn skipping_brings_everything_that_arrived_into_view() {
+    let mut app = App::shop(options());
+    ai::edit_main(&app, |p| {
+        let far = [("Un", 620.0), ("Deux", 800.0), ("Trois", 980.0)];
+        let systems = far.map(|(name, y)| Command::Create(named(p.root(), name, (0.0, y)).into()));
+        all(p, systems.into())
+    });
+    until_playing(&mut app);
+    app.until_button("Passer");
+    press(&mut app, "Passer");
+    app.harness.run_steps(60);
+    let bar = app.harness.get_by_label_contains("Tout est à jour").rect();
+    for name in ["Un", "Deux", "Trois"] {
+        let rect = app
+            .harness
+            .get_by_label_contains(&format!("Système {name}"))
+            .rect();
+        assert!(rect.bottom() <= bar.top(), "{name} : {rect:?} / {bar:?}");
+    }
+}
+
+#[test]
 fn a_second_batch_joins_the_first() {
     let mut app = App::shop(options());
     add(&app, &["Un", "Deux", "Trois"]);
@@ -332,7 +368,7 @@ fn a_deleted_open_graph_is_left_without_a_fuss() {
 
 #[test]
 fn watching_an_ai_starts_from_the_base_and_goes_on() {
-    let mut app = App::shop(options());
+    let mut app = App::shop(by_hand());
     app.harness.run_steps(20);
     std::thread::sleep(std::time::Duration::from_millis(100));
     app.harness.run_steps(5);
@@ -368,7 +404,7 @@ fn watching_an_ai_starts_from_the_base_and_goes_on() {
 
 #[test]
 fn the_ai_is_announced_once_per_transaction() {
-    let mut app = App::shop(options());
+    let mut app = App::shop(by_hand());
     std::thread::sleep(std::time::Duration::from_millis(100));
     app.harness.run_steps(5);
     let mut work = AiWork::begin(&app);
@@ -447,11 +483,106 @@ fn searching_finds_only_what_is_there_and_holds_the_rest() {
 }
 
 #[test]
+fn the_ai_is_followed_without_a_click() {
+    let mut app = App::shop(options());
+    listed(&mut app);
+    let mut work = AiWork::begin(&app);
+    work.create("Facturation", (0.0, 620.0));
+    app.until("inside", App::in_transaction);
+    until_playing(&mut app);
+    assert!(!has(view(&app), "Facturation"), "from the very start");
+    assert!(!app.has("travaille sur"));
+    until_result(&mut app);
+    assert!(has(view(&app), "Facturation"));
+
+    // Partir, c'est refuser : la suite de cette transaction ne ramène pas.
+    act(&mut app, Action::GoTo(None));
+    app.until("back", |a| !a.in_transaction());
+    work.create("Relances", (300.0, 620.0));
+    app.harness.run_steps(400);
+    listed(&mut app);
+    assert!(!app.in_transaction());
+
+    // Une autre transaction, si.
+    AiWork::begin(&app).create("Stock", (600.0, 620.0));
+    app.until("inside again", App::in_transaction);
+}
+
+#[test]
+fn the_next_transaction_of_the_ai_is_followed_too() {
+    let mut app = App::shop(options());
+    listed(&mut app);
+    AiWork::begin(&app).create("Facturation", (0.0, 620.0));
+    app.until("first", |a| has(view(a), "Facturation"));
+    AiWork::begin(&app).create("Stock", (600.0, 620.0));
+    app.until("second", |a| has(view(a), "Stock"));
+}
+
+#[test]
+fn a_transaction_ready_for_review_waits_for_the_end_of_the_replay() {
+    let mut app = App::shop(options());
+    listed(&mut app);
+    let mut work = AiWork::begin(&app);
+    work.create("Facturation", (0.0, 620.0));
+    work.create("Relances", (300.0, 620.0));
+    work.store.submit(work.id).unwrap();
+    app.until("inside", App::in_transaction);
+    until_playing(&mut app);
+    while live(&app).has_bar() {
+        assert!(!app.has("prête à relire"));
+        app.harness.step();
+    }
+    app.until("announced", |a| a.has("prête à relire"));
+}
+
+#[test]
+fn with_reduced_motion_the_ai_is_followed_to_its_result() {
+    let mut options = Options::default();
+    options.settings.follow_ai = true;
+    let mut app = App::shop(options);
+    listed(&mut app);
+    AiWork::begin(&app).create("Facturation", (0.0, 620.0));
+    app.until("inside", App::in_transaction);
+    app.harness.run_steps(3);
+    assert!(!live(&app).is_playing());
+    assert!(has(view(&app), "Facturation"));
+    assert!(app.has("Vous suivez l'IA : « Facturation »"));
+}
+
+#[test]
+fn a_busy_user_is_not_taken_away() {
+    let mut app = App::shop(options());
+    listed(&mut app);
+    act(&mut app, Action::ShowExport);
+    AiWork::begin(&app).create("Facturation", (0.0, 620.0));
+    app.until("announced", |a| a.has("travaille sur"));
+    app.harness.run_steps(300);
+    assert!(!app.in_transaction());
+    app.harness.key_press(Key::Escape);
+    app.harness.run_steps(30);
+    assert!(!app.in_transaction(), "not right under the hands");
+    app.until("then followed", App::in_transaction);
+}
+
+#[test]
+fn a_transaction_of_ones_own_is_not_left() {
+    let mut app = App::shop(options());
+    listed(&mut app);
+    act(&mut app, Action::BeginTransaction("À moi".into()));
+    app.until("inside", App::in_transaction);
+    AiWork::begin(&app).create("Facturation", (0.0, 620.0));
+    app.until("announced", |a| a.has("travaille sur"));
+    app.harness.run_steps(600);
+    assert!(!has(app.project(), "Facturation"));
+}
+
+#[test]
 fn without_replay_the_ai_is_joined_where_it_is() {
     let mut app = App::shop(Options {
         settings: Settings {
             live: LiveChanges::Direct,
             motion: Motion::Full,
+            follow_ai: false,
             ..Settings::default()
         },
         ..Options::default()
@@ -766,6 +897,8 @@ fn a_rich_project_is_composed_by_the_whole_application() {
 
 /// Une IA a composé une facturation ; la lecture est en pause au milieu.
 fn halfway(options: Options) -> App {
+    let mut options = options;
+    options.settings.follow_ai = false;
     let mut app = App::shop(options);
     app.harness.run_steps(20);
     std::thread::sleep(std::time::Duration::from_millis(100));
