@@ -1181,9 +1181,9 @@ pub fn explain_command_error(project: &Project, error: &CommandError) -> String 
             "the {} does not exist (anymore). Call get_overview for the current state.",
             describe_entity(project, *id)
         ),
-        CommandError::RootIsFixed => "the root system is the project itself: it can be renamed \
-                                      but not moved, deleted or given another kind than \
-                                      \"standard\"."
+        CommandError::RootIsFixed => "the root system is the project itself: it can be renamed, \
+                                      described, commented and linked, but not moved, deleted or \
+                                      given another kind than \"standard\"."
             .into(),
         CommandError::KindNotAllowedHere => "this kind of node is not allowed here. The root, \
              standard systems and applications contain anything; an external system contains only \

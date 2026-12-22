@@ -6,6 +6,15 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+### Corrections
+
+- **L'IA sait qu'elle peut présenter votre projet.** ArchiBald lui disait qu'elle pouvait seulement
+  le renommer, et le début des specs restait vide. Il lui demande maintenant d'écrire à quoi sert le
+  projet, avec au besoin un commentaire et des liens.
+- **L'outil en ligne de commande affiche les dates à votre heure**, dans l'historique et la liste des
+  transactions. Elles étaient en temps universel (UTC), sans le dire. Si votre fuseau horaire est
+  introuvable, elles restent en UTC et la mention « UTC » les suit.
+
 ## [0.3.0] - 2026-12-22
 
 ### Ajouts

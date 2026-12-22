@@ -449,8 +449,8 @@ pub struct MemberChanges {
 pub enum Operation {
     /// Add a node inside a system. Every node of the graph is a system with a kind.
     CreateSystem(NewSystem),
-    /// Change a system; same fields as create_system. The root can only be renamed. Changing the
-    /// kind clears what the new kind does not have.
+    /// Change a system; same fields as create_system. The root keeps its kind and its place; its
+    /// other fields present the project. Changing the kind clears what the new kind does not have.
     UpdateSystem(SystemChanges),
     /// Add a class, a struct or an enumeration to a standard system or an application, optionally
     /// with all its attributes (variants for an enumeration) and methods.

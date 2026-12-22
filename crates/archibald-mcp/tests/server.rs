@@ -214,6 +214,39 @@ async fn with_permission_the_ai_applies_after_resolving_conflicts() {
     assert_eq!(get("Customers").description, "kept");
 }
 
+/// L'annonce compte autant que l'effet : une IA à qui on dit que la racine ne peut qu'être renommée
+/// laisse vide la présentation du projet, en tête des specs.
+#[tokio::test]
+async fn the_root_is_described_and_the_ai_knows_it() {
+    let (dir, _location) = project();
+    let client = connect(dir.path(), &[]).await;
+    let instructions = client.peer_info().unwrap().instructions.clone().unwrap();
+    assert!(instructions.contains("Describe the root"), "{instructions}");
+    let tools = client.list_all_tools().await.unwrap();
+    let commit = tools.iter().find(|t| t.name == "commit_changes").unwrap();
+    let schema = serde_json::to_string(&commit.input_schema).unwrap();
+    assert!(!schema.contains("only be renamed"), "{schema}");
+    assert!(schema.contains("The root keeps its kind"), "{schema}");
+
+    ok(call(
+        &client,
+        "commit_changes",
+        json!({"message": "Present the project", "operations": [
+            {"op": "update_system", "target": "/", "description": "Sells records online.",
+             "comment": "One shop per country.",
+             "links": [{"target": "https://example.com/brief", "label": "Brief"}]}]}),
+    )
+    .await);
+    let specs = text(&call(&client, "get_specs", json!({})).await);
+    for expected in [
+        "> Sells records online.",
+        "> One shop per country.",
+        "https://example.com/brief",
+    ] {
+        assert!(specs.contains(expected), "{expected}: {specs}");
+    }
+}
+
 #[tokio::test]
 async fn errors_are_useful_and_write_nothing() {
     let (dir, location) = project();
@@ -236,7 +269,7 @@ async fn errors_are_useful_and_write_nothing() {
         ),
         (
             json!({"message": "m", "operations": [{"op": "delete", "target": "/"}]}),
-            "can be renamed",
+            "can be renamed, described",
         ),
     ];
     for (arguments, expected) in attempts {

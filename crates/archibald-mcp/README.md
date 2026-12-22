@@ -112,5 +112,6 @@ Les consignes du serveur demandent à l'IA :
   dépendance, et de ne pas en créer pour la base de données ni pour les journaux techniques ;
 - de ne jamais recopier un système d'un autre graphe, mais d'y placer une référence ;
 - d'écrire de façon à réduire la charge cognitive du lecteur, avec des termes précis ;
+- de décrire la racine, qui présente le projet en tête des specs, sans remplacer votre texte ;
 - de laisser le langage naturel s'exprimer dans les commentaires et les entrées et sorties ;
 - de respecter les listes marquées exhaustives.

@@ -3,6 +3,7 @@
 use archibald_cli::{Env, run};
 use archibald_core::*;
 use archibald_store::{Location, Store};
+use jiff::{SignedDuration, civil::DateTime, tz::TimeZone};
 use std::path::{Path, PathBuf};
 
 struct Fixture {
@@ -411,6 +412,47 @@ fn history_describes_commits_without_a_message() {
     );
     let limited = cli(&["history", p(&f.path), "-n", "1"]);
     assert_eq!(limited.out.lines().count(), 1);
+}
+
+#[test]
+fn dates_are_in_the_time_zone_of_the_user() {
+    let f = fixture(|_, _| {});
+    let (mut store, project) = open_store(&f);
+    store
+        .commit_signed(
+            None,
+            &rename(&project, "Paiement", "Caisse"),
+            &signature("ana", false, "Renommage"),
+        )
+        .expect("commit");
+    store
+        .begin_transaction(&signature("ana", false, "Essai"))
+        .expect("begin");
+    let zone = Env {
+        time_zone: Some(TimeZone::posix("<+05>-5").expect("time zone")),
+        ..Env::default()
+    };
+    for args in [
+        vec!["history", p(&f.path)],
+        vec!["transaction", "list", p(&f.path)],
+    ] {
+        // Fuseau inconnu : l'heure est en UTC, et le dit.
+        let utc = cli(&args).out;
+        assert!(utc.contains(" UTC  "), "{utc}");
+        let local = cli_with(&zone, &args).out;
+        assert!(!local.contains("UTC"), "{local}");
+        let shift = date_in(&local).duration_since(date_in(&utc));
+        assert_eq!(shift, SignedDuration::from_hours(5), "{utc}{local}");
+    }
+}
+
+/// La première date `AAAA-MM-JJ HH:MM` d'une sortie.
+fn date_in(output: &str) -> DateTime {
+    let words: Vec<_> = output.split_whitespace().collect();
+    words
+        .windows(2)
+        .find_map(|w| DateTime::strptime("%Y-%m-%d %H:%M", format!("{} {}", w[0], w[1])).ok())
+        .unwrap_or_else(|| panic!("no date: {output}"))
 }
 
 #[test]
