@@ -147,6 +147,12 @@ pub fn distance_to_polyline(p: Pos2, points: &[Pos2]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+/// Point d'une courbe de Bézier quadratique, de `a` (`t` = 0) à `b` (`t` = 1).
+pub fn quadratic(a: Pos2, control: Pos2, b: Pos2, t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    (a.to_vec2() * (u * u) + control.to_vec2() * (2.0 * u * t) + b.to_vec2() * (t * t)).to_pos2()
+}
+
 /// Index spatial par cases : retrouve vite les rectangles proches d'un segment.
 #[derive(Clone, Debug, Default)]
 pub struct RectIndex {

@@ -33,8 +33,8 @@ use archibald_core::{Command, DependencyId, EntityId, Fragment, NodeId, Project,
 use archibald_i18n::Lang;
 use camera::Camera;
 use content::EdgeKind;
-use effects::{Arrow, Card, Flourishes, Landing, Moment};
-use egui::{Pos2, Rect, Sense, UiBuilder};
+use effects::{Arrow, Card, EffectsFrame, GestureEffects, Landing};
+use egui::{Painter, Pos2, Rect, Sense, UiBuilder};
 use interaction::Gesture;
 use layout::Measure;
 use paint::{Highlight, Pencil};
@@ -80,8 +80,12 @@ pub struct Selection {
 
 impl Selection {
     fn node(id: NodeId) -> Self {
+        Self::nodes([id])
+    }
+
+    fn nodes(ids: impl IntoIterator<Item = NodeId>) -> Self {
         Self {
-            nodes: BTreeSet::from([id]),
+            nodes: ids.into_iter().collect(),
             dependency: None,
         }
     }
@@ -91,6 +95,10 @@ impl Selection {
             nodes: BTreeSet::new(),
             dependency: Some(id),
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.dependency.is_none()
     }
 }
 
@@ -146,7 +154,7 @@ pub struct CanvasState {
     step: Option<(NodeId, NodeId, egui::Vec2)>,
     menu: Option<menu::OpenMenu>,
     tip: Option<tips::Tip>,
-    anim: anim::Animations,
+    anim: anim::CardTransitions,
     /// Ce que ce graphe a mis dans le presse-papiers, ou y a lu en dernier : le menu peut le
     /// coller, et des nœuds coupés s'affichent estompés.
     clipboard: Option<Fragment>,
@@ -163,7 +171,7 @@ pub struct CanvasState {
     crossed_at: f64,
     /// Des blocs viennent d'être posés, pendant cette image.
     landing: Option<Landing>,
-    flourishes: Flourishes,
+    flourishes: GestureEffects,
     /// La relecture montrait des changements à l'image précédente.
     reviewing: bool,
     /// La prochaine différence du projet se pose sans effet.
@@ -355,7 +363,7 @@ impl CanvasState {
         if atlas_reset || palette_changed {
             scene.texts.fill_with(NodeText::default);
             scene.departed = None;
-            self.flourishes.drop_ghosts();
+            self.flourishes.forget_departed();
         }
         scene
     }
@@ -397,7 +405,7 @@ impl CanvasState {
             } else {
                 next.recentered(clear, view)
             };
-            if self.glide.as_ref().map_or(from, |glide| glide.to) != to {
+            if aim != to {
                 self.glide = Some(Glide {
                     graph,
                     from,
@@ -407,14 +415,16 @@ impl CanvasState {
             }
         }
         let Some(glide) = &self.glide else { return };
-        let t = if input.motion {
+        let progress = if input.motion {
             ((now - glide.start) / GLIDE).clamp(0.0, 1.0) as f32
         } else {
             1.0
         };
-        let camera = glide.from.toward(glide.to, theme::motion::ease_out(t));
+        let camera = glide
+            .from
+            .toward(glide.to, theme::motion::ease_out(progress));
         self.cameras.insert(graph, camera);
-        if t < 1.0 {
+        if progress < 1.0 {
             ui.ctx().request_repaint();
         } else {
             self.glide = None;
@@ -459,7 +469,7 @@ impl CanvasState {
             Item::Edge(id) => self.selection.dependency == Some(id),
             Item::Group(..) => false,
         };
-        if !self.selection_is_empty()
+        if !self.selection.is_empty()
             && !self.current.is_some_and(selected)
             && self.selection != self.known
         {
@@ -469,10 +479,6 @@ impl CanvasState {
         if self.current.is_some_and(|item| !item.exists(scene)) {
             self.current = None;
         }
-    }
-
-    fn selection_is_empty(&self) -> bool {
-        self.selection.nodes.is_empty() && self.selection.dependency.is_none()
     }
 
     /// Sélectionne cet élément dès qu'il apparaît dans le graphe.
@@ -491,7 +497,7 @@ impl CanvasState {
         let (Some(view), Some(rect)) = (self.view, item.rect(scene)) else {
             return;
         };
-        let camera = self.cameras.entry(scene.graph).or_default();
+        let camera = self.camera_mut(scene.graph);
         if center {
             camera.center = rect.center();
         } else {
@@ -507,13 +513,7 @@ impl CanvasState {
         scene: &mut Scene,
         advances: &mut Advances,
     ) {
-        let pencil = Pencil {
-            painter: ui.painter_at(view),
-            view,
-            camera: self.camera(input.graph),
-            palette: input.palette,
-            flagged: input.flagged,
-        };
+        let pencil = self.pencil(ui.painter_at(view), view, input);
         pencil.painter.rect_filled(view, 0, input.palette.table);
         pencil.grid();
         let mut light = self.highlight(ui, scene, &pencil);
@@ -521,7 +521,7 @@ impl CanvasState {
         light.faded = self.cut_nodes(input.project);
         light.faded.extend(self.gesture.dropping());
         light.target = (self.gesture.drop_target()).and_then(|id| scene.rank(NodeId::System(id)));
-        let frame = anim::Frame {
+        let frame = anim::TransitionFrame {
             now: ui.input(|i| i.time),
             motion: input.motion,
             graph: scene.graph,
@@ -541,9 +541,9 @@ impl CanvasState {
             ctx: ui.ctx(),
             advances,
         };
-        let play = &mut self.flourishes;
-        let flowing = pencil.scene(scene, &light, &self.anim, play, &mut measure);
-        if flowing || self.anim.busy() || self.flourishes.busy() {
+        let effects = &mut self.flourishes;
+        let flowing = pencil.scene(scene, &light, &self.anim, effects, &mut measure);
+        if flowing || self.anim.is_running() || self.flourishes.is_running() {
             ui.ctx().request_repaint();
         }
         self.paint_gesture(ui, &pencil, scene, input);
@@ -562,10 +562,10 @@ impl CanvasState {
             && input.motion
         {
             let lives = |id: NodeId| input.project.get(id.into()).is_some();
-            self.flourishes.depart(gone, now, lives);
+            self.flourishes.add_departed(gone, now, lives);
         }
         let (held, drift) = self.gesture.held();
-        let moment = Moment {
+        let frame = EffectsFrame {
             now,
             motion: input.motion,
             effects: input.effects,
@@ -592,7 +592,7 @@ impl CanvasState {
             }),
             EdgeKind::Grouped(_) => None,
         });
-        self.flourishes.update(&moment, cards, arrows);
+        self.flourishes.update(&frame, cards, arrows);
     }
 
     fn highlight(&self, ui: &egui::Ui, scene: &Scene, pencil: &Pencil<'_>) -> Highlight {
@@ -608,7 +608,7 @@ impl CanvasState {
         };
         // Un groupe de dépendances n'existe que dans le graphe : la sélection publique l'ignore.
         if let Some(group @ Item::Group(..)) = self.current
-            && self.selection_is_empty()
+            && self.selection.is_empty()
         {
             light.selected_edge = group.edge_rank(scene);
         }
@@ -636,6 +636,25 @@ impl CanvasState {
 
     fn camera(&self, graph: SystemId) -> Camera {
         self.cameras.get(&graph).copied().unwrap_or_default()
+    }
+
+    fn camera_mut(&mut self, graph: SystemId) -> &mut Camera {
+        self.cameras.entry(graph).or_default()
+    }
+
+    /// Le nœud sous ce point du graphe ; un nœud choisi passe devant ceux qui le recouvrent.
+    fn node_at(&self, scene: &Scene, at: Pos2) -> Option<usize> {
+        scene.node_at(at, |id| self.selection.nodes.contains(&id))
+    }
+
+    fn pencil<'a>(&self, painter: Painter, view: Rect, input: &CanvasInput<'a>) -> Pencil<'a> {
+        Pencil {
+            painter,
+            view,
+            camera: self.camera(input.graph),
+            palette: input.palette,
+            flagged: input.flagged,
+        }
     }
 
     /// Gestes ressentis depuis le dernier appel, dans l'ordre.
@@ -707,7 +726,7 @@ impl CanvasState {
     /// Change le zoom autour du centre de la vue.
     pub fn set_zoom(&mut self, graph: SystemId, zoom: f32) {
         self.stop_following();
-        self.cameras.entry(graph).or_default().zoom = camera::clamp_zoom(zoom);
+        self.camera_mut(graph).zoom = camera::clamp_zoom(zoom);
         self.to_fit.remove(&graph);
     }
 

@@ -2,10 +2,10 @@
 //! ils ont lieu se décide dans `effects`.
 
 use crate::{
-    anim::Look,
-    content::Kind,
-    effects::{BURST_TIME, Burst, Flourishes, Sparks},
-    paint::{Highlight, Pencil, fade, resize},
+    anim::CardLook,
+    content::NodeKind,
+    effects::{BURST_TIME, Burst, GestureEffects, Sparks},
+    paint::{Highlight, Pencil, fade_all, resize},
     text::FontMeasure,
     theme::motion::ease_out,
 };
@@ -23,14 +23,14 @@ const MAX_DOTS: f32 = 500.0;
 const DRAG: f32 = 3.4;
 
 impl Pencil<'_> {
-    pub fn flourishes(&self, play: &Flourishes, out: &mut Vec<Shape>) {
+    pub fn gesture_effects(&self, effects: &GestureEffects, out: &mut Vec<Shape>) {
         if self.zoom() < EFFECT_ZOOM {
             return;
         }
-        if let Some((rect, level)) = play.glow() {
+        if let Some((rect, level)) = effects.glow() {
             self.lit_grid(rect, level, out);
         }
-        for (wave, t) in play.waves() {
+        for (wave, t) in effects.waves() {
             let rect = self.rect(wave.rect);
             let grow = wave.reach * self.zoom() * ease_out(t);
             if !rect.expand(grow).intersects(self.view) {
@@ -41,7 +41,7 @@ impl Pencil<'_> {
             let stroke = Stroke::new(0.4 + 2.2 * rest, ink);
             out.push(self.contour(rect, wave.kind, grow, stroke));
         }
-        for (sparks, t) in play.sparks() {
+        for (sparks, t) in effects.sparks() {
             if self.rect(sparks.rect).expand(80.0).intersects(self.view) {
                 self.sparks(sparks, t, out);
             }
@@ -49,7 +49,7 @@ impl Pencil<'_> {
     }
 
     /// Couleur des effets d'une carte : la sienne si elle en a une.
-    fn echo(&self, kind: Kind) -> Color32 {
+    fn echo(&self, kind: NodeKind) -> Color32 {
         if kind.is_entry_point() {
             self.palette.entry
         } else if kind.is_exit_point() {
@@ -131,33 +131,37 @@ impl Pencil<'_> {
 
     /// Cartes parties : elles se rétractent et s'effacent, ou filent dans le système qui les a
     /// reçues.
-    pub fn ghosts(&self, play: &mut Flourishes, m: &mut FontMeasure<'_>, out: &mut Vec<Shape>) {
-        let now = play.now();
+    pub fn departed_cards(
+        &self,
+        effects: &mut GestureEffects,
+        m: &mut FontMeasure<'_>,
+        out: &mut Vec<Shape>,
+    ) {
+        let now = effects.now();
         let light = Highlight::default();
-        for ghosts in play.ghosts_mut() {
-            let t = ghosts.progress(now);
+        for departed in effects.departed_mut() {
+            let t = departed.progress(now);
             let gone = t * t;
-            for ghost in &ghosts.cards {
-                let rect = ghosts.scene.rects[ghost.rank];
-                let mut look = Look::still(false, false);
-                look.pose = ghost.pose;
-                let (shrink, toward) = match ghost.goal {
+            for card in &departed.cards {
+                let rect = departed.scene.rects[card.rank];
+                let mut look = CardLook {
+                    pose: card.pose,
+                    ..CardLook::still(false, false)
+                };
+                let (shrink, toward) = match card.goal {
                     Some(goal) => (0.85, (goal - rect.center()) * gone),
                     None => (0.4, Vec2::ZERO),
                 };
                 look.pose.offset += toward;
-                let center = self.rect(rect.translate(look.pose.offset)).center();
-                if !self
-                    .rect(rect.translate(look.pose.offset))
-                    .intersects(self.view)
-                {
+                let shown = self.rect(rect.translate(look.pose.offset));
+                if !shown.intersects(self.view) {
                     continue;
                 }
                 let start = out.len();
-                self.node(&mut ghosts.scene, ghost.rank, &light, look, m, out);
-                let scale = ghost.pose.scale * (1.0 - shrink * gone);
-                resize(&mut out[start..], center, scale);
-                out[start..].iter_mut().for_each(|s| fade(s, 1.0 - gone));
+                self.node(&mut departed.scene, card.rank, &light, look, m, out);
+                let scale = card.pose.scale * (1.0 - shrink * gone);
+                resize(&mut out[start..], shown.center(), scale);
+                fade_all(&mut out[start..], 1.0 - gone);
             }
         }
     }

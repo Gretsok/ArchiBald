@@ -6,8 +6,8 @@
 
 use crate::{
     CanvasEvent, CanvasInput, CanvasState, Selection,
-    create::{GUESS_CLASS, GUESS_SYSTEM},
-    geometry::{free_spot, snap_pos, tame},
+    create::{SUPPOSED_SYSTEM, supposed_rect, supposed_rects},
+    geometry::{free_spot, snap_pos},
     interaction::Turn,
 };
 use archibald_core::{Command, Entity, Fragment, NodeId, Position, Project, SystemId, relocate};
@@ -27,14 +27,10 @@ const ARRIVAL_GAP: f32 = 80.0;
 /// forcément affiché.
 pub fn move_into(project: &Project, nodes: &[NodeId], to: SystemId) -> Command {
     let moved: HashSet<_> = nodes.iter().copied().collect();
-    let rect = |p: Position, size| Rect::from_min_size(tame(p.x, p.y), size);
-    let systems = (project.child_systems(to))
-        .filter(|s| !moved.contains(&NodeId::System(s.id)))
-        .map(|s| rect(s.position, GUESS_SYSTEM));
-    let classes = (project.classes_of(to))
-        .filter(|c| !moved.contains(&NodeId::Class(c.id)))
-        .map(|c| rect(c.position, GUESS_CLASS));
-    let content = systems.chain(classes).reduce(|a, b| a.union(b));
+    let content = supposed_rects(project, to)
+        .filter(|(id, _)| !moved.contains(id))
+        .map(|(_, rect)| rect)
+        .reduce(|a, b| a.union(b));
     let at = content.map_or(Pos2::ZERO, |r| {
         snap_pos(pos2(r.right() + ARRIVAL_GAP, r.top()))
     });
@@ -112,10 +108,7 @@ impl CanvasState {
         else {
             return Vec::new();
         };
-        let selection = Selection {
-            nodes: pasted.nodes.iter().copied().collect(),
-            dependency: None,
-        };
+        let selection = Selection::nodes(pasted.nodes.iter().copied());
         self.select_when_ready(input.graph, selection, false);
         if pasted.moved {
             self.clipboard = None;
@@ -208,14 +201,13 @@ impl CanvasState {
 fn extent(fragment: &Fragment) -> Vec2 {
     let places: HashMap<NodeId, Rect> = (fragment.entities.iter())
         .filter_map(|e| match e {
-            Entity::System(s) => Some((NodeId::System(s.id), s.position, GUESS_SYSTEM)),
-            Entity::Class(c) => Some((NodeId::Class(c.id), c.position, GUESS_CLASS)),
+            Entity::System(s) => Some(supposed_rect(NodeId::System(s.id), s.position)),
+            Entity::Class(c) => Some(supposed_rect(NodeId::Class(c.id), c.position)),
             _ => None,
         })
-        .map(|(id, p, size)| (id, Rect::from_min_size(tame(p.x, p.y), size)))
         .collect();
     let rects = fragment.nodes.iter().filter_map(|n| places.get(n).copied());
     rects
         .reduce(|a, b| a.union(b))
-        .map_or(GUESS_SYSTEM, |r| r.size())
+        .map_or(SUPPOSED_SYSTEM, |r| r.size())
 }

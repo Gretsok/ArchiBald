@@ -84,6 +84,10 @@ impl Pen {
         out.push(Shape::line(points, self.stroke));
     }
 
+    fn polygon(&self, points: &[(f32, f32)], out: &mut Vec<Shape>) {
+        self.closed(points.iter().map(|(x, y)| self.at(*x, *y)).collect(), out);
+    }
+
     fn closed(&self, points: Vec<Pos2>, out: &mut Vec<Shape>) {
         out.push(Shape::closed_line(points, self.stroke));
     }
@@ -220,14 +224,14 @@ impl Pen {
                     (12.5, 14.0),
                     (4.0, 14.0),
                 ];
-                self.closed(page.iter().map(|(x, y)| self.at(*x, *y)).collect(), out);
+                self.polygon(&page, out);
                 self.line(&[(9.5, 2.0), (9.5, 5.0), (12.5, 5.0)], out);
                 self.line(&[(6.5, 8.5), (10.0, 8.5)], out);
                 self.line(&[(6.5, 11.0), (10.0, 11.0)], out);
             }
             Icon::Message => {
                 let envelope = [(2.5, 4.0), (13.5, 4.0), (13.5, 12.0), (2.5, 12.0)];
-                self.closed(envelope.iter().map(|(x, y)| self.at(*x, *y)).collect(), out);
+                self.polygon(&envelope, out);
                 self.line(&[(2.5, 4.5), (8.0, 9.0), (13.5, 4.5)], out);
             }
             Icon::Notification => {
@@ -268,7 +272,7 @@ impl Pen {
                     (5.0, 10.5),
                     (2.5, 10.5),
                 ];
-                self.closed(bubble.iter().map(|(x, y)| self.at(*x, *y)).collect(), out);
+                self.polygon(&bubble, out);
             }
             Icon::Link => {
                 let dir = vec2(FRAC_1_SQRT_2, -FRAC_1_SQRT_2);
@@ -314,7 +318,7 @@ impl Pen {
                     (14.0, 12.5),
                     (2.0, 12.5),
                 ];
-                self.closed(folder.iter().map(|(x, y)| self.at(*x, *y)).collect(), out);
+                self.polygon(&folder, out);
             }
             Icon::Refresh => {
                 let mut arc = Vec::new();

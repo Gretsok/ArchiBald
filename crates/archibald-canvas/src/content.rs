@@ -6,7 +6,7 @@ use archibald_core::{
     MetadataContent, MetadataKind, NodeId, Passing, Position, Project, System, SystemId,
     SystemKind, TypeRef, TypeSpec,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Content {
@@ -21,7 +21,7 @@ pub struct NodeContent {
     pub name: String,
     pub description: String,
     pub position: Position,
-    pub body: Body,
+    pub body: NodeBody,
     pub notes: Notes,
 }
 
@@ -31,8 +31,6 @@ pub struct NodeContent {
 pub struct Notes {
     pub comment: bool,
     pub links: usize,
-    /// Libellé (ou cible) du premier lien : la documentation d'un service externe, souvent.
-    pub first_link: Option<String>,
 }
 
 impl Notes {
@@ -40,14 +38,6 @@ impl Notes {
         Self {
             comment: !comment.trim().is_empty(),
             links: links.len(),
-            first_link: links.first().map(|l| {
-                let label = flat(&l.label);
-                if label.is_empty() {
-                    flat(&l.target)
-                } else {
-                    label
-                }
-            }),
         }
     }
 
@@ -57,7 +47,7 @@ impl Notes {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Body {
+pub enum NodeBody {
     // En boîte : un système porte bien plus de champs qu'une classe.
     System(Box<SystemBody>),
     Class(ClassBody),
@@ -79,11 +69,11 @@ pub struct SystemBody {
     pub exit_points: usize,
     /// Métadonnées renseignées : (champ, valeur).
     pub metadata: Vec<(String, String)>,
-    pub externals: Vec<External>,
+    pub outside_dependencies: Vec<OutsideDependency>,
     /// Entrée et sortie d'une action ou d'un point d'entrée ; pour un point de sortie, ce qui est
     /// envoyé et la réponse.
-    pub input: Io,
-    pub output: Io,
+    pub input: InputOrOutput,
+    pub output: InputOrOutput,
     pub schedule: String,
     pub recurrence: String,
     pub method: HttpMethod,
@@ -91,37 +81,45 @@ pub struct SystemBody {
     /// Où écrit un fichier, un message, une notification.
     pub destination: String,
     /// Ce que vise une référence ; `None` hors d'une référence.
-    pub reference: Option<Aim>,
+    pub reference: Option<ReferenceTarget>,
 }
 
 impl SystemBody {
     /// Où écrit un point de sortie : l'adresse d'un appel, la destination des autres.
-    pub fn place(&self) -> &str {
+    pub fn address_or_destination(&self) -> &str {
         match self.kind {
             SystemKind::HttpCall => &self.route,
             _ => &self.destination,
+        }
+    }
+
+    /// Route d'un endpoint ; sans précision, celle de la racine.
+    pub fn route_or_root(&self) -> &str {
+        match self.route.as_str() {
+            "" => "/",
+            route => route,
         }
     }
 }
 
 /// Entrée ou sortie : valeurs typées, puis texte libre.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Io {
-    pub values: Vec<Typed>,
+pub struct InputOrOutput {
+    pub values: Vec<TypedMember>,
     pub text: String,
 }
 
-impl Io {
+impl InputOrOutput {
     pub fn is_empty(&self) -> bool {
         self.values.is_empty() && self.text.is_empty()
     }
 }
 
 /// Cible d'une référence, telle qu'on la montre.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Aim {
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReferenceTarget {
     /// `None` : cible absente ou disparue.
-    pub target: Option<SystemId>,
+    pub id: Option<SystemId>,
     pub name: String,
     pub kind: SystemKind,
     /// Chemin du parent de la cible depuis la racine exclue.
@@ -130,7 +128,7 @@ pub struct Aim {
 
 /// Dépendance entre un nœud (ou son contenu) et un système situé hors du graphe.
 #[derive(Clone, Debug, PartialEq)]
-pub struct External {
+pub struct OutsideDependency {
     pub outgoing: bool,
     /// Le système concerné à l'intérieur du nœud, si ce n'est pas le nœud lui-même.
     pub inner: Option<String>,
@@ -141,7 +139,7 @@ pub struct External {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClassBody {
     pub kind: ClassKind,
-    pub attributes: Vec<Typed>,
+    pub attributes: Vec<TypedMember>,
     pub methods: Vec<MethodContent>,
     pub attributes_exhaustive: bool,
     pub methods_exhaustive: bool,
@@ -149,7 +147,7 @@ pub struct ClassBody {
 
 /// Attribut, paramètre ou valeur de retour.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Typed {
+pub struct TypedMember {
     pub id: EntityId,
     pub name: String,
     /// Morceaux du type, vide s'il n'est pas spécifié ; vrai pour une classe du projet. Une
@@ -159,7 +157,7 @@ pub struct Typed {
     pub comment: bool,
 }
 
-impl Typed {
+impl TypedMember {
     /// Le type en toutes lettres.
     pub fn type_text(&self) -> String {
         self.ty.iter().map(|(text, _)| text.as_str()).collect()
@@ -170,17 +168,25 @@ impl Typed {
 pub struct MethodContent {
     pub id: EntityId,
     pub name: String,
-    pub parameters: Vec<Typed>,
-    pub returns: Option<Typed>,
+    pub parameters: Vec<TypedMember>,
+    pub returns: Option<TypedMember>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Kind {
+pub enum NodeKind {
     System(SystemKind),
     Class(ClassKind),
 }
 
-impl Kind {
+impl NodeKind {
+    /// Un système du genre `parent` peut contenir un tel nœud.
+    pub fn is_accepted_by(self, parent: SystemKind) -> bool {
+        match self {
+            Self::System(kind) => parent.accepts_child(kind),
+            Self::Class(_) => parent.accepts_classes(),
+        }
+    }
+
     pub fn is_entry_point(self) -> bool {
         matches!(self, Self::System(k) if k.is_entry_point())
     }
@@ -205,11 +211,11 @@ pub enum EdgeKind {
         description: String,
     },
     /// Dépendances portées par des systèmes plus profonds que le graphe, par couple de nœuds.
-    Grouped(Vec<Deeper>),
+    Grouped(Vec<DeeperDependency>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Deeper {
+pub struct DeeperDependency {
     pub id: DependencyId,
     pub from: String,
     pub to: String,
@@ -227,16 +233,20 @@ pub struct TypeLink {
 impl NodeContent {
     pub fn system(&self) -> Option<&SystemBody> {
         match &self.body {
-            Body::System(s) => Some(s),
-            Body::Class(_) => None,
+            NodeBody::System(s) => Some(s),
+            NodeBody::Class(_) => None,
         }
     }
 
+    pub fn is_reference(&self) -> bool {
+        self.kind() == NodeKind::System(SystemKind::Reference)
+    }
+
     /// Genre du nœud, pour choisir sa silhouette.
-    pub fn kind(&self) -> Kind {
+    pub fn kind(&self) -> NodeKind {
         match &self.body {
-            Body::System(s) => Kind::System(s.kind),
-            Body::Class(c) => Kind::Class(c.kind),
+            NodeBody::System(s) => NodeKind::System(s.kind),
+            NodeBody::Class(c) => NodeKind::Class(c.kind),
         }
     }
 
@@ -244,30 +254,32 @@ impl NodeContent {
     /// si l'un d'eux est signalé.
     pub fn members(&self) -> Vec<EntityId> {
         let class = match &self.body {
-            Body::Class(class) => class,
-            Body::System(system) => {
+            NodeBody::Class(class) => class,
+            NodeBody::System(system) => {
                 let values = system.input.values.iter().chain(&system.output.values);
                 return values.map(|v| v.id).collect();
             }
         };
         let methods = class.methods.iter().flat_map(|m| {
-            std::iter::once(m.id)
-                .chain(m.parameters.iter().map(|p| p.id))
-                .chain(m.returns.iter().map(|r| r.id))
+            let typed = m.parameters.iter().chain(&m.returns);
+            std::iter::once(m.id).chain(typed.map(|t| t.id))
         });
-        class
-            .attributes
-            .iter()
-            .map(|a| a.id)
-            .chain(methods)
-            .collect()
+        let attributes = class.attributes.iter().map(|a| a.id);
+        attributes.chain(methods).collect()
+    }
+
+    /// Le nœud ou l'un de ses membres est signalé par un diagnostic.
+    pub fn is_flagged(&self, flagged: &HashSet<EntityId>) -> bool {
+        !flagged.is_empty()
+            && (flagged.contains(&self.id.into())
+                || self.members().iter().any(|m| flagged.contains(m)))
     }
 }
 
 impl Content {
     /// Les nœuds sont triés par identifiant, donc par ordre de création.
     pub fn new(project: &Project, graph: SystemId, unnamed: &str) -> Self {
-        let reader = Reader {
+        let reader = ContentReader {
             project,
             graph,
             unnamed,
@@ -286,14 +298,27 @@ impl Content {
     }
 }
 
-struct Reader<'a> {
+/// Lit dans le projet ce que montre un graphe.
+struct ContentReader<'a> {
     project: &'a Project,
     graph: SystemId,
+    /// Ce qu'on écrit à la place d'un nom vide.
     unnamed: &'a str,
 }
 
+/// Ce que contient un système, compté par famille.
+#[derive(Default)]
+struct SystemContents<'a> {
+    systems: usize,
+    references: usize,
+    classes: usize,
+    actions: Vec<&'a System>,
+    entry_points: usize,
+    exit_points: usize,
+}
+
 /// Sur une ligne : un retour ou une tabulation n'a pas de dessin dans les polices.
-pub fn flat(text: &str) -> String {
+pub fn single_line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for word in text.split_whitespace() {
         if !out.is_empty() {
@@ -304,9 +329,9 @@ pub fn flat(text: &str) -> String {
     out
 }
 
-impl Reader<'_> {
-    fn named(&self, name: &str) -> String {
-        let name = flat(name);
+impl ContentReader<'_> {
+    fn name_or_unnamed(&self, name: &str) -> String {
+        let name = single_line(name);
         if name.is_empty() {
             self.unnamed.to_owned()
         } else {
@@ -314,53 +339,51 @@ impl Reader<'_> {
         }
     }
 
-    fn systems(&self) -> Vec<NodeContent> {
+    /// Compte le contenu de chaque système du projet, en un seul passage.
+    fn count_contents(&self) -> HashMap<SystemId, SystemContents<'_>> {
         let project = self.project;
-        let mut systems: HashMap<SystemId, usize> = HashMap::new();
-        let mut actions: HashMap<SystemId, Vec<&System>> = HashMap::new();
-        let mut classes: HashMap<SystemId, usize> = HashMap::new();
-        let mut references: HashMap<SystemId, usize> = HashMap::new();
-        // Par système : (points d'entrée, points de sortie).
-        let mut points: HashMap<SystemId, (usize, usize)> = HashMap::new();
-        let count_point = |points: &mut HashMap<SystemId, (usize, usize)>, owner, exit| {
-            let (entries, exits) = points.entry(owner).or_default();
-            *(if exit { exits } else { entries }) += 1;
-        };
+        let mut contents: HashMap<SystemId, SystemContents<'_>> = HashMap::new();
         for s in project.systems() {
             let Some(parent) = s.parent else { continue };
+            let inside = contents.entry(parent).or_default();
             match s.kind {
-                SystemKind::Action => actions.entry(parent).or_default().push(s),
-                SystemKind::Reference => *references.entry(parent).or_default() += 1,
-                SystemKind::Task | SystemKind::HttpEndpoint => {
-                    count_point(&mut points, parent, false);
-                }
-                SystemKind::HttpCall
-                | SystemKind::File
-                | SystemKind::Message
-                | SystemKind::Notification => count_point(&mut points, parent, true),
-                SystemKind::Standard | SystemKind::Application | SystemKind::External => {
-                    *systems.entry(parent).or_default() += 1;
-                }
+                SystemKind::Action => inside.actions.push(s),
+                SystemKind::Reference => inside.references += 1,
+                kind if kind.is_entry_point() => inside.entry_points += 1,
+                kind if kind.is_exit_point() => inside.exit_points += 1,
+                _ => inside.systems += 1,
             }
         }
         for class in project.classes() {
-            *classes.entry(class.system).or_default() += 1;
+            contents.entry(class.system).or_default().classes += 1;
         }
-        // Ceux des applications du graphe comptent aussi leurs descendants : un seul passage.
+        // Les applications du graphe comptent aussi les points de tous leurs descendants.
         let has_application =
             (project.child_systems(self.graph)).any(|s| s.kind == SystemKind::Application);
         if has_application {
             let is_point = |s: &&System| s.kind.is_entry_point() || s.kind.is_exit_point();
             for s in project.systems().filter(is_point) {
                 // Le parent a déjà compté ce point comme contenu direct.
-                let inner = project.ancestors_or_self(s.id).skip(2);
-                for a in inner.take_while(|a| a.id != self.graph) {
+                let outer = project.ancestors_or_self(s.id).skip(2);
+                for a in outer.take_while(|a| a.id != self.graph) {
                     if a.kind == SystemKind::Application && a.parent == Some(self.graph) {
-                        count_point(&mut points, a.id, s.kind.is_exit_point());
+                        let inside = contents.entry(a.id).or_default();
+                        if s.kind.is_exit_point() {
+                            inside.exit_points += 1;
+                        } else {
+                            inside.entry_points += 1;
+                        }
                     }
                 }
             }
         }
+        contents
+    }
+
+    fn systems(&self) -> Vec<NodeContent> {
+        let project = self.project;
+        let contents = self.count_contents();
+        let nothing = SystemContents::default();
         // Tous les enfants d'un système partagent la même liste de champs hérités ; chacun y ajoute
         // les siens.
         let mut inherited = project.fields_inherited_by(self.graph);
@@ -372,150 +395,146 @@ impl Reader<'_> {
                 .chain(&own)
                 .filter_map(|f| {
                     let value = match &project.metadata_value(s.id, f.id)?.content {
-                        MetadataContent::Text(text) => flat(text),
+                        MetadataContent::Text(text) => single_line(text),
                         MetadataContent::Option(id) => match &f.kind {
                             MetadataKind::Enumeration(options) => {
-                                flat(&options.iter().find(|o| o.id == *id)?.label)
+                                single_line(&options.iter().find(|o| o.id == *id)?.label)
                             }
                             MetadataKind::FreeText => return None,
                         },
                     };
-                    (!value.is_empty()).then(|| (self.named(&f.name), value))
+                    (!value.is_empty()).then(|| (self.name_or_unnamed(&f.name), value))
                 })
                 .collect();
-            let mut own_actions = actions.get(&s.id).cloned().unwrap_or_default();
-            own_actions.sort_by_key(|a| a.id);
-            let io = |direction| self.io(s, direction);
-            let aim = (s.kind == SystemKind::Reference).then(|| self.aim(s));
+            let inside = contents.get(&s.id).unwrap_or(&nothing);
+            let mut actions = inside.actions.clone();
+            actions.sort_by_key(|a| a.id);
+            let reference = (s.kind == SystemKind::Reference).then(|| self.reference_target(s));
             // Une référence porte le nom de sa cible : le sien n'apprend rien.
-            let name = match &aim {
-                Some(aim) if aim.target.is_some() => aim.name.clone(),
-                _ => self.named(&s.name),
+            let name = match &reference {
+                Some(target) if target.id.is_some() => target.name.clone(),
+                _ => self.name_or_unnamed(&s.name),
             };
-            let (entries, exits) = points.get(&s.id).copied().unwrap_or_default();
             NodeContent {
                 id: NodeId::System(s.id),
                 name,
                 description: s.description.trim().to_owned(),
                 position: s.position,
                 notes: Notes::of(&s.comment, &s.links),
-                body: Body::System(Box::new(SystemBody {
+                body: NodeBody::System(Box::new(SystemBody {
                     kind: s.kind,
                     strict: s.strict_dependencies,
-                    systems: systems.get(&s.id).copied().unwrap_or(0),
-                    references: references.get(&s.id).copied().unwrap_or(0),
-                    classes: classes.get(&s.id).copied().unwrap_or(0),
-                    actions: own_actions.iter().map(|a| self.named(&a.name)).collect(),
-                    entry_points: entries,
-                    exit_points: exits,
+                    systems: inside.systems,
+                    references: inside.references,
+                    classes: inside.classes,
+                    actions: actions
+                        .iter()
+                        .map(|a| self.name_or_unnamed(&a.name))
+                        .collect(),
+                    entry_points: inside.entry_points,
+                    exit_points: inside.exit_points,
                     metadata,
-                    externals: Vec::new(),
-                    input: io(IoDirection::Input),
-                    output: io(IoDirection::Output),
-                    schedule: flat(&s.schedule),
-                    recurrence: flat(&s.recurrence),
+                    outside_dependencies: Vec::new(),
+                    input: self.input_or_output(s, IoDirection::Input),
+                    output: self.input_or_output(s, IoDirection::Output),
+                    schedule: single_line(&s.schedule),
+                    recurrence: single_line(&s.recurrence),
                     method: s.http_method,
-                    route: flat(&s.route),
-                    destination: flat(&s.destination),
-                    reference: aim,
+                    route: single_line(&s.route),
+                    destination: single_line(&s.destination),
+                    reference,
                 })),
             }
         };
         project.child_systems(self.graph).map(node).collect()
     }
 
-    fn io(&self, system: &System, direction: IoDirection) -> Io {
+    fn input_or_output(&self, system: &System, direction: IoDirection) -> InputOrOutput {
         if !system.kind.accepts_io(direction) {
-            return Io::default();
+            return InputOrOutput::default();
         }
         let values = self.project.io_values(system.id, direction).into_iter();
         let text = match direction {
             IoDirection::Input => &system.input,
             IoDirection::Output => &system.output,
         };
-        Io {
+        InputOrOutput {
             values: values
-                .map(|v| {
-                    let mut typed = self.typed(EntityId::IoValue(v.id), &v.name, &v.spec);
-                    typed.comment = !v.comment.trim().is_empty();
-                    typed
-                })
+                .map(|v| self.typed(EntityId::IoValue(v.id), &v.name, &v.spec, &v.comment))
                 .collect(),
-            text: flat(text),
+            text: single_line(text),
         }
     }
 
-    fn aim(&self, reference: &System) -> Aim {
+    fn reference_target(&self, reference: &System) -> ReferenceTarget {
         let target = reference.target.and_then(|t| self.project.system(t));
         let Some(target) = target else {
-            return Aim {
-                target: None,
-                name: String::new(),
-                kind: SystemKind::Standard,
-                path: Vec::new(),
-            };
+            return ReferenceTarget::default();
         };
-        let mut path: Vec<String> = (self.project.ancestors_or_self(target.id))
-            .skip(1)
-            .filter(|s| s.parent.is_some())
-            .map(|s| self.named(&s.name))
-            .collect();
-        path.reverse();
-        Aim {
-            target: Some(target.id),
-            name: self.named(&target.name),
+        let mut path = self.names_from_root(target.id);
+        path.pop();
+        ReferenceTarget {
+            id: Some(target.id),
+            name: self.name_or_unnamed(&target.name),
             kind: target.kind,
             path,
         }
     }
 
+    /// Noms des ancêtres de `system` puis le sien, sans la racine, qui n'apprend rien.
+    fn names_from_root(&self, system: SystemId) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .project
+            .ancestors_or_self(system)
+            .filter(|s| s.parent.is_some())
+            .map(|s| self.name_or_unnamed(&s.name))
+            .collect();
+        names.reverse();
+        names
+    }
+
     /// Morceaux d'un type ; récursif, la profondeur d'un type est bornée
     /// ([`archibald_core::MAX_TYPE_DEPTH`]).
     fn type_pieces(&self, ty: &TypeRef, out: &mut Vec<(String, bool)>) {
-        let mut push = |text: String, class: bool| match out.last_mut() {
-            // Les morceaux qui ne sont pas des classes se suivent en un seul.
-            Some((last, false)) if !class => last.push_str(&text),
-            _ => out.push((text, class)),
-        };
+        // Les morceaux qui ne sont pas des classes se suivent en un seul.
+        fn push(out: &mut Vec<(String, bool)>, text: &str, is_class: bool) {
+            match out.last_mut() {
+                Some((last, false)) if !is_class => last.push_str(text),
+                _ => out.push((text.to_owned(), is_class)),
+            }
+        }
         match ty {
             TypeRef::Unspecified => {}
-            TypeRef::External(name) => push(flat(name), false),
+            TypeRef::External(name) => push(out, &single_line(name), false),
             TypeRef::Class(id) => {
                 if let Some(c) = self.project.class(*id) {
-                    push(self.named(&c.name), true);
+                    push(out, &self.name_or_unnamed(&c.name), true);
                 }
             }
             TypeRef::List(item) => {
-                push("List<".into(), false);
+                push(out, "List<", false);
                 self.type_pieces(item, out);
-                Self::close(out, ">");
+                push(out, ">", false);
             }
             TypeRef::Map(key, value) => {
-                push("Map<".into(), false);
+                push(out, "Map<", false);
                 self.type_pieces(key, out);
-                Self::close(out, ", ");
+                push(out, ", ", false);
                 self.type_pieces(value, out);
-                Self::close(out, ">");
+                push(out, ">", false);
             }
         }
     }
 
-    fn close(out: &mut Vec<(String, bool)>, text: &str) {
-        match out.last_mut() {
-            Some((last, false)) => last.push_str(text),
-            _ => out.push((text.to_owned(), false)),
-        }
-    }
-
-    fn typed(&self, id: EntityId, name: &str, spec: &TypeSpec) -> Typed {
+    fn typed(&self, id: EntityId, name: &str, spec: &TypeSpec, comment: &str) -> TypedMember {
         let mut ty = Vec::new();
         self.type_pieces(&spec.ty, &mut ty);
-        Typed {
+        TypedMember {
             id,
-            name: self.named(name),
+            name: self.name_or_unnamed(name),
             ty,
             passing: spec.passing,
-            comment: false,
+            comment: !comment.trim().is_empty(),
         }
     }
 
@@ -525,26 +544,22 @@ impl Reader<'_> {
         let body = ClassBody {
             kind: class.kind,
             attributes: attributes
-                .map(|a| {
-                    let mut typed = self.typed(EntityId::Attribute(a.id), &a.name, &a.spec);
-                    typed.comment = !a.comment.trim().is_empty();
-                    typed
-                })
+                .map(|a| self.typed(EntityId::Attribute(a.id), &a.name, &a.spec, &a.comment))
                 .collect(),
             methods: methods
                 .map(|m| MethodContent {
                     id: EntityId::Method(m.id),
-                    name: self.named(&m.name),
+                    name: self.name_or_unnamed(&m.name),
                     parameters: self
                         .project
                         .parameters_of(m.id)
                         .into_iter()
-                        .map(|p| self.typed(EntityId::Parameter(p.id), &p.name, &p.spec))
+                        .map(|p| self.typed(EntityId::Parameter(p.id), &p.name, &p.spec, ""))
                         .collect(),
                     returns: self
                         .project
                         .return_value(m.id)
-                        .map(|r| self.typed(EntityId::ReturnValue(m.id), "", &r.spec)),
+                        .map(|r| self.typed(EntityId::ReturnValue(m.id), "", &r.spec, "")),
                 })
                 .collect(),
             attributes_exhaustive: class.attributes_exhaustive,
@@ -552,29 +567,17 @@ impl Reader<'_> {
         };
         NodeContent {
             id: NodeId::Class(class.id),
-            name: self.named(&class.name),
+            name: self.name_or_unnamed(&class.name),
             description: class.description.trim().to_owned(),
             position: class.position,
-            body: Body::Class(body),
+            body: NodeBody::Class(body),
             notes: Notes::of(&class.comment, &class.links),
         }
     }
 
     fn name_of(&self, system: SystemId) -> String {
         let name = self.project.system(system).map_or("", |s| &s.name);
-        self.named(name)
-    }
-
-    /// Chemin sans la racine, qui n'apprend rien.
-    fn path_of(&self, system: SystemId) -> String {
-        let mut names: Vec<_> = self
-            .project
-            .ancestors_or_self(system)
-            .filter(|s| s.parent.is_some())
-            .map(|s| self.named(&s.name))
-            .collect();
-        names.reverse();
-        names.join(" / ")
+        self.name_or_unnamed(name)
     }
 
     fn edges(&self, nodes: &mut [NodeContent], rank: &HashMap<NodeId, usize>) -> Vec<EdgeContent> {
@@ -626,7 +629,7 @@ impl Reader<'_> {
                         });
                         continue;
                     }
-                    let deeper = Deeper {
+                    let deeper = DeeperDependency {
                         id: d.id,
                         from: self.name_of(d.from),
                         to: self.name_of(d.to),
@@ -650,15 +653,15 @@ impl Reader<'_> {
                     } else {
                         (d.to, d.from)
                     };
-                    let external = External {
+                    let dependency = OutsideDependency {
                         outgoing,
                         inner: (inner != inside).then(|| self.name_of(inner)),
-                        outer: self.path_of(outer),
+                        outer: self.names_from_root(outer).join(" / "),
                     };
                     if let Some(i) = at(inside)
-                        && let Body::System(body) = &mut nodes[i].body
+                        && let NodeBody::System(body) = &mut nodes[i].body
                     {
-                        body.externals.push(external);
+                        body.outside_dependencies.push(dependency);
                     }
                 }
                 _ => {}
@@ -677,25 +680,21 @@ impl Reader<'_> {
             };
             rank.get(&node).copied()
         };
-        let classes = self
-            .project
-            .type_references()
+        let members = (self.project.type_references())
+            .map(|(member, class, aimed)| (member, NodeId::Class(class), aimed));
+        // Entrées et sorties d'une action : une flèche par classe visée, comme un attribut.
+        let io_values = self.project.all_io_values().flat_map(|v| {
+            let classes = v.spec.classes().into_iter();
+            classes.map(move |c| (EntityId::IoValue(v.id), NodeId::System(v.owner), c))
+        });
+        let links = members
+            .chain(io_values)
             .filter_map(|(member, owner, aimed)| {
-                let from = *rank.get(&NodeId::Class(owner))?;
+                let from = *rank.get(&owner)?;
                 let to = target(aimed)?;
                 (from != to).then_some(TypeLink { from, member, to })
             });
-        // Entrées et sorties d'une action : une flèche par classe visée, comme un attribut.
-        let io = self.project.all_io_values().flat_map(|v| {
-            let classes = v.spec.classes().into_iter();
-            classes.map(move |c| (EntityId::IoValue(v.id), v.owner, c))
-        });
-        let io = io.filter_map(|(member, owner, aimed)| {
-            let from = *rank.get(&NodeId::System(owner))?;
-            let to = target(aimed)?;
-            (from != to).then_some(TypeLink { from, member, to })
-        });
-        classes.chain(io).collect()
+        links.collect()
     }
 }
 
@@ -860,14 +859,14 @@ mod tests {
         assert!(c.edges.is_empty());
         let body = c.nodes[0].system().expect("a system");
         assert_eq!(
-            body.externals,
+            body.outside_dependencies,
             [
-                External {
+                OutsideDependency {
                     outgoing: true,
                     inner: Some("Profond".into()),
                     outer: "B / B1".into()
                 },
-                External {
+                OutsideDependency {
                     outgoing: false,
                     inner: None,
                     outer: "B".into()
@@ -964,7 +963,7 @@ mod tests {
         assert!(matches!(&deeper.kind, EdgeKind::Grouped(list) if list[0].to == "Profond"));
         // Plus rien n'est « hors du graphe ».
         let a1_body = c.nodes[name(a1)].system().expect("système");
-        assert!(a1_body.externals.is_empty());
+        assert!(a1_body.outside_dependencies.is_empty());
         // La référence montre sa cible et le chemin de son parent.
         let aim = c.nodes[name(to_b11)]
             .system()
@@ -1094,7 +1093,7 @@ mod tests {
         w.entities
             .extend([attribute.into(), here.into(), line.into()]);
         let c = w.content(root);
-        let Body::Class(class) = &c.nodes[0].body else {
+        let NodeBody::Class(class) = &c.nodes[0].body else {
             panic!("une classe")
         };
         let typed = &class.attributes[0];

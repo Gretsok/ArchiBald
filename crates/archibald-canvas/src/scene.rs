@@ -3,9 +3,9 @@
 
 use crate::{
     ChangeMark,
-    content::{Body, Content, EdgeKind, flat},
+    content::{Content, EdgeKind, NodeBody, single_line},
     geometry::{Cells, RectIndex, Side, distance_to_polyline, notch_depth, segment_hits, tame},
-    layout::{CLASS_AIM, Face, Measure, NOTCH_DEPTH, NodeLayout, elide, layout_node},
+    layout::{CLASS_NAME_MIDDLE, Face, Measure, NOTCH_DEPTH, NodeLayout, elide, layout_node},
     marks::Marks,
     paint::longest_middle,
     routing::{Link, Route, Router},
@@ -183,8 +183,8 @@ impl Scene {
                 to: ty.to,
                 row: layouts[ty.from].anchor(ty.member),
                 aim: Some(match content.nodes[ty.to].body {
-                    Body::Class(_) => CLASS_AIM,
-                    Body::System(_) => CLASS_AIM + 10.0,
+                    NodeBody::Class(_) => CLASS_NAME_MIDDLE,
+                    NodeBody::System(_) => CLASS_NAME_MIDDLE + 10.0,
                 }),
             };
             if !self.links[content.edges.len()..].contains(&link) {
@@ -409,7 +409,7 @@ impl Scene {
         let mut labels = Vec::with_capacity(self.content.edges.len());
         for (i, edge) in self.content.edges.iter().enumerate() {
             let text = match &edge.kind {
-                EdgeKind::Direct { description, .. } => flat(description),
+                EdgeKind::Direct { description, .. } => single_line(description),
                 EdgeKind::Grouped(list) if list.len() > 1 => format!("×{}", list.len()),
                 EdgeKind::Grouped(_) => String::new(),
             };

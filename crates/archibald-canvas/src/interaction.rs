@@ -2,9 +2,9 @@
 
 use crate::{
     CanvasEvent, CanvasInput, CanvasState, Selection,
-    accessibility::Item,
+    accessibility::{Item, announce},
     clipboard::{DraggedNodes, move_into},
-    content::Kind,
+    content::NodeKind,
     create::{NewNode, corner_under, link_problem},
     effects::Landing,
     feel::{Feel, Felt},
@@ -190,7 +190,7 @@ impl CanvasState {
         let quiet = matches!(self.gesture, Gesture::Move(_));
         let picked = std::mem::take(&mut self.picked) && !quiet;
         let group = matches!(self.current, Some(Item::Group(..)));
-        if picked && (group || !self.selection_is_empty()) {
+        if picked && (group || !self.selection.is_empty()) {
             // Un rectangle de sélection laisse l'élément courant où il était.
             let chosen = |item: &Item| match item {
                 Item::Node(id) => self.selection.nodes.contains(id),
@@ -269,7 +269,7 @@ impl CanvasState {
             self.current = self.first_item(t.scene);
         }
         if self.by_key && arrived {
-            if let (true, Some(Item::Node(id))) = (self.selection_is_empty(), self.current) {
+            if let (true, Some(Item::Node(id))) = (self.selection.is_empty(), self.current) {
                 self.selection = Selection::node(id);
                 self.picked = true;
             }
@@ -407,23 +407,14 @@ impl CanvasState {
             }
             Action::Delete => self.delete(t.events),
             Action::SelectAll => {
-                let nodes = t.scene.content.nodes.iter().map(|n| n.id).collect();
-                self.select(Selection {
-                    nodes,
-                    dependency: None,
-                });
+                let nodes = t.scene.content.nodes.iter().map(|n| n.id);
+                self.select(Selection::nodes(nodes));
             }
-            Action::NewSystem => {
-                let events = self.create_system(t.input);
-                t.events.extend(events);
-            }
-            Action::NewClass => {
-                let events = self.create_class(t.input);
-                t.events.extend(events);
-            }
+            Action::NewSystem => t.events.extend(self.create_system(t.input)),
+            Action::NewClass => t.events.extend(self.create_class(t.input)),
             Action::NewOperation => {
-                let events = self.create_node(t.input, NewNode::System(SystemKind::Action));
-                t.events.extend(events);
+                let new = NewNode::System(SystemKind::Action);
+                t.events.extend(self.create_node(t.input, new));
             }
             Action::NewMenu => {
                 let center = self.camera(graph).center;
@@ -610,7 +601,7 @@ impl CanvasState {
     /// Nœuds visés par une action : la sélection, sinon l'élément courant s'il est bien visible.
     pub(crate) fn target_nodes(&self) -> Vec<NodeId> {
         match self.current {
-            Some(Item::Node(id)) if self.selection_is_empty() && self.by_key => vec![id],
+            Some(Item::Node(id)) if self.selection.is_empty() && self.by_key => vec![id],
             _ => self.selection.nodes.iter().copied().collect(),
         }
     }
@@ -642,8 +633,7 @@ impl CanvasState {
     }
 
     fn zoom_around(&mut self, t: &Turn<'_, '_>, anchor: Pos2, zoom: f32) {
-        let camera = self.cameras.entry(t.input.graph).or_default();
-        camera.zoom_at(t.view, anchor, zoom);
+        self.camera_mut(t.input.graph).zoom_at(t.view, anchor, zoom);
     }
 
     /// Molette : zoom vers le curseur. Pavé tactile : deux doigts déplacent, pincer zoome. Le réglage
@@ -668,7 +658,7 @@ impl CanvasState {
                 i.modifiers.shift,
             )
         });
-        let camera = self.cameras.entry(t.input.graph).or_default();
+        let camera = self.camera_mut(t.input.graph);
         if pinch != 1.0 {
             camera.zoom_at(t.view, pointer, camera.zoom * pinch);
         } else if scroll != Vec2::ZERO {
@@ -739,11 +729,7 @@ impl CanvasState {
     fn update_hover(&mut self, t: &Turn<'_, '_>, over: bool, pointer: Pos2) {
         let camera = self.camera(t.input.graph);
         let at = camera.to_world(t.view, pointer);
-        let on_top = |id| self.selection.nodes.contains(&id);
-        let under = t
-            .scene
-            .node_at(at, on_top)
-            .map(|i| t.scene.content.nodes[i].id);
+        let under = (self.node_at(t.scene, at)).map(|i| t.scene.content.nodes[i].id);
         // Le survol tient jusqu'aux poignées, posées juste à l'extérieur du nœud.
         let reach = (HANDLE_OFFSET + 10.0) / camera.zoom;
         let still = self.hovered.filter(|id| {
@@ -766,8 +752,7 @@ impl CanvasState {
     }
 
     fn pan(&mut self, t: &Turn<'_, '_>) {
-        let camera = self.cameras.entry(t.input.graph).or_default();
-        camera.pan(t.surface.drag_delta());
+        self.camera_mut(t.input.graph).pan(t.surface.drag_delta());
         t.ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
 
@@ -784,13 +769,7 @@ impl CanvasState {
         }
         let camera = self.camera(t.input.graph);
         let from = camera.to_world(t.view, origin);
-        let pencil = Pencil {
-            painter: t.ui.painter().clone(),
-            view: t.view,
-            camera,
-            palette: t.input.palette,
-            flagged: t.input.flagged,
-        };
+        let pencil = self.pencil(t.ui.painter().clone(), t.view, t.input);
         if let Some(i) = self.handle_owner(t.scene, camera.zoom)
             && handle_under(&pencil, t.scene, i, origin).is_some()
             && let NodeId::System(id) = t.scene.content.nodes[i].id
@@ -802,8 +781,7 @@ impl CanvasState {
             return;
         }
         let adding = modifiers.shift || modifiers.command;
-        let on_top = |id| self.selection.nodes.contains(&id);
-        let Some(i) = t.scene.node_at(from, on_top) else {
+        let Some(i) = self.node_at(t.scene, from) else {
             let base = if adding {
                 self.selection.nodes.clone()
             } else {
@@ -844,18 +822,11 @@ impl CanvasState {
             Gesture::Pan => self.pan(t),
             Gesture::Marquee { from, base } => {
                 let area = Rect::from_two_pos(*from, at);
-                let mut nodes = base.clone();
-                let inside = t.scene.rects.iter().zip(&t.scene.content.nodes);
-                nodes.extend(
-                    inside
-                        .filter(|(r, _)| area.intersects(**r))
-                        .map(|(_, n)| n.id),
-                );
+                let nodes = t.scene.rects.iter().zip(&t.scene.content.nodes);
+                let inside = nodes.filter(|(r, _)| area.intersects(**r));
+                let inside = inside.map(|(_, n)| n.id);
                 // Pas de signal à chaque image : il vient quand on relâche.
-                self.selection = Selection {
-                    nodes,
-                    dependency: None,
-                };
+                self.selection = Selection::nodes(base.iter().copied().chain(inside));
                 self.pending = None;
             }
             Gesture::Move(drag) => {
@@ -944,11 +915,7 @@ impl CanvasState {
         if !primary && !secondary {
             return;
         }
-        let on_top = |id| self.selection.nodes.contains(&id);
-        let node = t
-            .scene
-            .node_at(at, on_top)
-            .map(|i| t.scene.content.nodes[i].id);
+        let node = (self.node_at(t.scene, at)).map(|i| t.scene.content.nodes[i].id);
         let zoom = self.camera(t.input.graph).zoom;
         let edge = match node {
             Some(_) => None,
@@ -986,8 +953,8 @@ impl CanvasState {
             }
             (None, None) if double => {
                 let new = NewNode::System(SystemKind::Standard);
-                let events = self.create_node_at(t.input, new, corner_under(at, new));
-                t.events.extend(events);
+                let created = self.create_node_at(t.input, new, corner_under(at, new));
+                t.events.extend(created);
             }
             (None, None) if !modifiers.shift && !modifiers.command => {
                 self.select(Selection::default());
@@ -1015,13 +982,8 @@ impl CanvasState {
     }
 
     fn show_cursor(&self, t: &Turn<'_, '_>, space: bool) {
-        let reference = self
-            .hovered
-            .and_then(|id| t.scene.rank(id))
-            .is_some_and(|i| {
-                t.scene.content.nodes[i].kind()
-                    == crate::content::Kind::System(SystemKind::Reference)
-            });
+        let hovered = self.hovered.and_then(|id| t.scene.rank(id));
+        let reference = hovered.is_some_and(|i| t.scene.content.nodes[i].is_reference());
         let icon = match &self.gesture {
             Gesture::Move(_) => Some(CursorIcon::Move),
             Gesture::Link { by_key: false, .. } => Some(CursorIcon::Crosshair),
@@ -1131,7 +1093,7 @@ impl CanvasState {
                 };
                 if let Some(end) = end.filter(|_| !at_origin) {
                     let kind = scene.rank(NodeId::System(*from)).map(kind);
-                    let kind = kind.unwrap_or(Kind::System(SystemKind::Standard));
+                    let kind = kind.unwrap_or(NodeKind::System(SystemKind::Standard));
                     pencil.rubber_band(origin, kind, end, problem.is_none());
                 }
                 let text = match problem {
@@ -1139,8 +1101,7 @@ impl CanvasState {
                     _ if *by_key => input.lang.tr("canvas.link_hint_keyboard"),
                     _ => input.lang.tr("canvas.link_hint_pointer"),
                 };
-                let rect = pencil.hint(text, problem.is_some() && !at_origin);
-                crate::accessibility::announce(ui, "hint", rect, text);
+                show_hint(ui, pencil, text, problem.is_some() && !at_origin);
             }
             Gesture::Move(MoveNodes {
                 into: Some(into),
@@ -1165,8 +1126,7 @@ impl CanvasState {
                         lang.tr_with("canvas.drop_into_many", &[("n", &n), ("name", name)])
                     }
                 };
-                let rect = pencil.hint(&text, false);
-                crate::accessibility::announce(ui, "hint", rect, &text);
+                show_hint(ui, pencil, &text, false);
             }
             Gesture::None => {
                 let count = self.cut_count(input.project);
@@ -1178,13 +1138,18 @@ impl CanvasState {
                     let n = count.to_string();
                     let text =
                         crate::command_key(ui.ctx().os(), input.lang.tr_with(key, &[("n", &n)]));
-                    let rect = pencil.hint(&text, false);
-                    crate::accessibility::announce(ui, "hint", rect, &text);
+                    show_hint(ui, pencil, &text, false);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Affiche une aide au bas de la vue et la fait lire.
+fn show_hint(ui: &egui::Ui, pencil: &Pencil<'_>, text: &str, is_problem: bool) {
+    let rect = pencil.hint(text, is_problem);
+    announce(ui, "hint", rect, text);
 }
 
 /// Système sous `at` qui peut recevoir les nœuds tenus. Le nœud le plus haut décide : une classe
@@ -1196,19 +1161,14 @@ fn drop_target(scene: &Scene, at: Pos2, held: &[(NodeId, Pos2)]) -> Option<Syste
         .rev()
         .filter(|i| scene.rects[*i].contains(at))
         .find(|i| !is_held(scene.content.nodes[*i].id))?;
-    let NodeId::System(id) = scene.content.nodes[top].id else {
+    let top = &scene.content.nodes[top];
+    let (NodeId::System(id), NodeKind::System(kind)) = (top.id, top.kind()) else {
         return None;
     };
-    let Kind::System(kind) = scene.content.nodes[top].kind() else {
-        return None;
+    let accepts = |(node, _): &(NodeId, Pos2)| {
+        let kind_of_held = scene.rank(*node).map(|i| scene.content.nodes[i].kind());
+        kind_of_held.is_some_and(|held| held.is_accepted_by(kind))
     };
-    let accepts =
-        |(node, _): &(NodeId, Pos2)| match scene.rank(*node).map(|i| scene.content.nodes[i].kind())
-        {
-            Some(Kind::System(child)) => kind.accepts_child(child),
-            Some(Kind::Class(_)) => kind.accepts_classes(),
-            None => false,
-        };
     held.iter().all(accepts).then_some(id)
 }
 

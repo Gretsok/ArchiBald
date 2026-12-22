@@ -6,7 +6,9 @@ use crate::{
     scene::Scene,
     theme,
 };
-use archibald_core::{ClassId, Command, DependencyId, EntityId, NodeId, SystemId, SystemKind};
+use archibald_core::{
+    ClassId, ClassKind, Command, DependencyId, EntityId, NodeId, SystemId, SystemKind,
+};
 use egui::{
     Align, Button, Layout, Popup, PopupKind, Pos2, Rect, RichText, ScrollArea, SetOpenCommand,
     UiBuilder, containers::menu::menu_style, os::OperatingSystem, vec2,
@@ -174,6 +176,7 @@ impl CanvasState {
         scene: &Scene,
         target: Target,
     ) -> Option<Choice> {
+        let os = ui.ctx().os();
         let mut menu = Entries {
             ui,
             input,
@@ -190,7 +193,7 @@ impl CanvasState {
                 let all = creatable(input.project, input.graph);
                 let first = |new: &NewNode| {
                     matches!(new, NewNode::System(SystemKind::Standard))
-                        || *new == NewNode::Class(archibald_core::ClassKind::Class)
+                        || *new == NewNode::Class(ClassKind::Class)
                 };
                 let (main, other): (Vec<NewNode>, Vec<NewNode>) = match all.iter().any(first) {
                     true => all.iter().partition(|n| first(n)),
@@ -200,7 +203,7 @@ impl CanvasState {
                 for new in main {
                     let key = match new {
                         NewNode::System(SystemKind::Standard) => "canvas.menu_new_system",
-                        NewNode::Class(archibald_core::ClassKind::Class) => "canvas.menu_new_class",
+                        NewNode::Class(ClassKind::Class) => "canvas.menu_new_class",
                         other => other.name_key(),
                     };
                     menu.entry(key, new.shortcut(), || Choice::New(new, at));
@@ -215,7 +218,7 @@ impl CanvasState {
                         menu.choice = Some(Choice::New(new, at));
                     }
                 }
-                let paste = command_key(menu.ui.ctx().os(), input.lang.tr("canvas.key_paste"));
+                let paste = command_key(os, input.lang.tr("canvas.key_paste"));
                 menu.ui.add_enabled_ui(self.can_paste(), |ui| {
                     let text = input.lang.tr("canvas.menu_paste");
                     if ui.add(Button::new(text).shortcut_text(paste)).clicked() {
@@ -240,9 +243,9 @@ impl CanvasState {
                     }
                     menu.ui.separator();
                 }
-                let copy = command_key(menu.ui.ctx().os(), input.lang.tr("canvas.key_copy"));
+                let shortcut = |key| command_key(os, input.lang.tr(key));
+                let (copy, cut) = (shortcut("canvas.key_copy"), shortcut("canvas.key_cut"));
                 menu.entry("canvas.menu_copy", &copy, || Choice::Copy);
-                let cut = command_key(menu.ui.ctx().os(), input.lang.tr("canvas.key_cut"));
                 menu.entry("canvas.menu_cut", &cut, || Choice::Cut);
                 menu.ui.separator();
                 let text = if several {
@@ -312,46 +315,40 @@ impl CanvasState {
         name: &str,
         events: &mut Vec<CanvasEvent>,
     ) {
-        let lang = input.lang;
+        let (lang, p) = (input.lang, input.palette);
         let allowed = creatable(input.project, input.graph);
-        let classic = allowed.contains(&NewNode::System(SystemKind::Standard));
+        let action = NewNode::System(SystemKind::Action);
+        // Un système externe ne contient que des actions.
+        let (hint, choices): (_, &[_]) = if allowed.contains(&NewNode::System(SystemKind::Standard))
+        {
+            let system = ("canvas.empty_system", NewNode::System(SystemKind::Standard));
+            let class = ("canvas.empty_class", NewNode::Class(ClassKind::Class));
+            ("canvas.empty_hint", &[system, class])
+        } else if allowed.contains(&action) {
+            ("node.empty_hint_external", &[("node.empty_action", action)])
+        } else {
+            ("node.empty_hint_external", &[])
+        };
         ui.vertical_centered(|ui| {
             let title = lang.tr_with("canvas.empty_title", &[("name", name)]);
             let font = egui::FontId::new(18.0, theme::display());
-            ui.label(RichText::new(title).font(font).color(input.palette.ink));
-            if !classic {
-                // Un système externe ne contient que des actions.
-                let hint = lang.tr("node.empty_hint_external");
-                ui.label(RichText::new(hint).color(input.palette.ink_soft));
-                ui.add_space(10.0);
-                let action = NewNode::System(SystemKind::Action);
-                if allowed.contains(&action) {
-                    let text =
-                        RichText::new(lang.tr("node.empty_action")).color(input.palette.on_accent);
-                    let primary = Button::new(text)
-                        .fill(input.palette.accent)
-                        .shortcut_text(RichText::new("A").color(input.palette.on_accent));
-                    if ui.add(primary.min_size(vec2(190.0, 32.0))).clicked() {
-                        events.extend(self.create_node(input, action));
-                    }
-                }
-                return;
-            }
-            let hint = RichText::new(lang.tr("canvas.empty_hint")).color(input.palette.ink_soft);
-            ui.label(hint);
+            ui.label(RichText::new(title).font(font).color(p.ink));
+            ui.label(RichText::new(lang.tr(hint)).color(p.ink_soft));
             ui.add_space(10.0);
-            let primary = Button::new(
-                RichText::new(lang.tr("canvas.empty_system")).color(input.palette.on_accent),
-            )
-            .fill(input.palette.accent)
-            .shortcut_text(RichText::new("S").color(input.palette.on_accent));
-            let secondary = Button::new(lang.tr("canvas.empty_class")).shortcut_text("C");
-            let width = 190.0;
-            if ui.add(primary.min_size(vec2(width, 32.0))).clicked() {
-                events.extend(self.create_system(input));
-            }
-            if ui.add(secondary.min_size(vec2(width, 32.0))).clicked() {
-                events.extend(self.create_class(input));
+            for (i, (key, new)) in choices.iter().enumerate() {
+                let (text, shortcut) = (lang.tr(key), new.shortcut());
+                // Le premier choix est le plus probable : lui seul est en couleur.
+                let button = if i == 0 {
+                    let on_accent = |text| RichText::new(text).color(p.on_accent);
+                    Button::new(on_accent(text))
+                        .fill(p.accent)
+                        .shortcut_text(on_accent(shortcut))
+                } else {
+                    Button::new(text).shortcut_text(shortcut)
+                };
+                if ui.add(button.min_size(vec2(190.0, 32.0))).clicked() {
+                    events.extend(self.create_node(input, *new));
+                }
             }
         });
     }
@@ -387,11 +384,7 @@ fn new_node_buttons(
                     ui.label(title.color(input.palette.ink_soft));
                 }
             }
-            let mut button = Button::new(input.lang.tr(new.name_key()));
-            if !new.shortcut().is_empty() {
-                button = button.shortcut_text(new.shortcut());
-            }
-            let response = ui.add(button);
+            let response = ui.add(button(input.lang.tr(new.name_key()), new.shortcut()));
             // Au clavier, l'entrée atteinte vient sous les yeux.
             if response.gained_focus() {
                 response.scroll_to_me(None);
@@ -404,6 +397,17 @@ fn new_node_buttons(
     chosen
 }
 
+/// Bouton d'un menu, avec sa touche s'il en a une.
+fn button<'a>(text: &'a str, shortcut: &'a str) -> Button<'a> {
+    let button = Button::new(text);
+    if shortcut.is_empty() {
+        button
+    } else {
+        button.shortcut_text(shortcut)
+    }
+}
+
+/// Menu en cours d'affichage, et le choix qu'on y a fait.
 struct Entries<'a, 'b> {
     ui: &'a mut egui::Ui,
     input: &'a CanvasInput<'b>,
@@ -416,11 +420,7 @@ impl Entries<'_, '_> {
     }
 
     fn button(&mut self, text: String, shortcut: &str, choice: impl FnOnce() -> Choice) {
-        let mut button = Button::new(text);
-        if !shortcut.is_empty() {
-            button = button.shortcut_text(shortcut);
-        }
-        if self.ui.add(button).clicked() {
+        if self.ui.add(button(&text, shortcut)).clicked() {
             self.choice = Some(choice());
         }
     }
@@ -495,7 +495,7 @@ impl Entries<'_, '_> {
         self.entry("canvas.menu_add_attribute", "", attribute);
         // Une structure ou une énumération n'a pas de méthodes.
         let kind = input.project.class(id).map(|c| c.kind);
-        if kind == Some(archibald_core::ClassKind::Class) {
+        if kind == Some(ClassKind::Class) {
             let method = || Choice::Events(add_method(input, id));
             self.entry("canvas.menu_add_method", "", method);
         }
