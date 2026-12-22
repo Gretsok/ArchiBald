@@ -7,7 +7,7 @@ use archibald_core::{DependencyId, NodeId};
 use egui::{Label, Ui};
 
 impl View<'_> {
-    pub(super) fn removed(&mut self, ui: &mut Ui, selection: &Selection) {
+    pub(super) fn show_removed(&mut self, ui: &mut Ui, selection: &Selection) {
         let palette = self.palette;
         ui.horizontal(|ui| {
             widgets::eyebrow(ui, Icon::Close, self.tr("inspector.removed"), palette)
@@ -16,7 +16,7 @@ impl View<'_> {
         widgets::hint(ui, self.tr("inspector.removed_help"));
         ui.add_space(10.0);
         let nodes = selection.nodes.iter().map(|n| self.removed_node(*n));
-        let link = selection.dependency.map(|d| self.removed_link(d));
+        let link = selection.dependency.map(|d| self.removed_dependency(d));
         let elements: Vec<_> = nodes.chain(link).flatten().collect();
         for (name, description) in elements {
             widgets::title_text(ui, &name, 17.0);
@@ -32,12 +32,12 @@ impl View<'_> {
             NodeId::System(id) => self.shown.system(id).map(|s| (&s.name, &s.description)),
             NodeId::Class(id) => self.shown.class(id).map(|c| (&c.name, &c.description)),
         }?;
-        Some((self.name(name), description.clone()))
+        Some((self.shown_name(name), description.clone()))
     }
 
-    fn removed_link(&self, id: DependencyId) -> Option<(String, String)> {
+    fn removed_dependency(&self, id: DependencyId) -> Option<(String, String)> {
         let link = self.shown.dependency(id)?;
-        let name = |id| self.name(self.shown.system(id).map_or("", |s| &s.name));
+        let name = |id| self.shown_name(self.shown.system(id).map_or("", |s| &s.name));
         let title = format!("{} → {}", name(link.from), name(link.to));
         Some((title, link.description.clone()))
     }

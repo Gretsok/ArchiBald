@@ -3,11 +3,75 @@
 
 use crate::{icons::Icon, motion, widgets};
 use archibald_canvas::theme::{Palette, RADIUS_WINDOW};
-use egui::{Context, Frame, Id, Layout, Margin, Modal, ScrollArea, Stroke, Ui, vec2};
+use egui::{
+    Context, Frame, Id, Key, Layout, Margin, Modal, Modifiers, ScrollArea, Stroke, Ui, vec2,
+};
 
 /// Vrai à la première image d'une fenêtre : le moment de donner le focus à son premier champ.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct JustOpened(pub bool);
+
+/// Où en est une fenêtre qui fait choisir un élément du projet.
+pub enum Outcome<T> {
+    Open,
+    Closed,
+    Picked(T),
+}
+
+impl<T> Outcome<T> {
+    /// D'après ce que renvoie [`show`] : le choix fait, et si la fenêtre se ferme.
+    pub fn new((picked, closed): (Option<T>, bool)) -> Self {
+        match picked {
+            Some(target) => Self::Picked(target),
+            None if closed => Self::Closed,
+            None => Self::Open,
+        }
+    }
+}
+
+/// Touches qui parcourent une liste sous un champ de recherche. Retirées de l'entrée avant que le
+/// champ ne les voie : il garde le focus, et la liste avance pendant qu'on tape.
+pub struct ListKeys {
+    up: bool,
+    down: bool,
+    pub enter: bool,
+}
+
+impl ListKeys {
+    pub fn take(ui: &Ui) -> Self {
+        ui.input_mut(|i| {
+            let mut pressed = |key| i.consume_key(Modifiers::NONE, key);
+            Self {
+                down: pressed(Key::ArrowDown),
+                up: pressed(Key::ArrowUp),
+                enter: pressed(Key::Enter),
+            }
+        })
+    }
+
+    /// Vrai si la ligne désignée change : elle doit rester à l'écran.
+    pub fn moves(&self) -> bool {
+        self.up || self.down
+    }
+
+    /// Rang désigné parmi `count` lignes, en partant de `from` ; les deux bouts se rejoignent.
+    pub fn next_index(&self, from: usize, count: usize) -> usize {
+        if count == 0 {
+            return 0;
+        }
+        let forward = usize::from(self.down) + if self.up { count - 1 } else { 0 };
+        (from.min(count - 1) + forward) % count
+    }
+}
+
+/// Liste qui défile à l'intérieur d'une fenêtre, sur toute sa largeur et pas plus haute que
+/// `max_height`.
+pub fn scrolled_list(salt: &str, max_height: f32) -> ScrollArea {
+    ScrollArea::vertical()
+        .id_salt(salt)
+        .max_height(max_height)
+        .auto_shrink([false, true])
+}
 
 /// Affiche la fenêtre ; renvoie le résultat du contenu, et vrai si elle doit se fermer.
 pub fn show<R>(
@@ -21,12 +85,12 @@ pub fn show<R>(
     let palette = Palette::of(ctx);
     let id = Id::unique(("dialog", salt));
     let pass = ctx.cumulative_pass_nr();
-    let last = ctx.data_mut(|d| {
+    let last_shown = ctx.data_mut(|d| {
         let last = d.get_temp::<u64>(id);
         d.insert_temp(id, pass);
         last
     });
-    let just_opened = JustOpened(last.is_none_or(|last| last + 2 < pass));
+    let just_opened = JustOpened(last_shown.is_none_or(|last| last + 2 < pass));
     let opening = motion::appear(ctx, id, motion::OPEN);
 
     let room = ctx.content_rect().size() - vec2(32.0, 32.0);
@@ -50,7 +114,7 @@ pub fn show<R>(
             motion::painted(ui, motion::opening(center, opening), |ui| {
                 frame
                     .show(ui, |ui| {
-                        body(ui, title, close_name, width, room, just_opened, content)
+                        title_and_content(ui, title, close_name, width, room, just_opened, content)
                     })
                     .inner
             })
@@ -70,7 +134,7 @@ pub fn show<R>(
     (response.inner.0, close)
 }
 
-fn body<R>(
+fn title_and_content<R>(
     ui: &mut Ui,
     title: &str,
     close_name: &str,
@@ -100,7 +164,6 @@ fn body<R>(
                 },
             );
         });
-    // Une marge intérieure au défilement : le halo d'un champ au bord n'est pas rogné.
     let body = Frame::new().inner_margin(Margin {
         left: 20,
         right: 20,
@@ -114,6 +177,8 @@ fn body<R>(
                 .max_height((room.y - 90.0).max(120.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    // Une marge intérieure au défilement : le halo d'un champ au bord n'est pas
+                    // rogné.
                     Frame::new()
                         .inner_margin(Margin::same(4))
                         .show(ui, |ui| content(ui, just_opened))

@@ -81,7 +81,7 @@ pub fn keys(ctx: &egui::Context, lang: Lang, key: &'static str) -> String {
     archibald_canvas::command_key(ctx.os(), lang.tr(key))
 }
 
-const PROJECT: [(&str, &str); 14] = [
+const PROJECT_SHORTCUTS: [(&str, &str); 14] = [
     ("keys.new_system", "bar.new_system"),
     ("keys.new_class", "bar.new_class"),
     ("keys.undo", "bar.undo"),
@@ -98,7 +98,7 @@ const PROJECT: [(&str, &str); 14] = [
     ("keys.help", "shortcuts.title"),
 ];
 
-const GRAPH: [(&str, &str); 15] = [
+const GRAPH_SHORTCUTS: [(&str, &str); 15] = [
     ("keys.arrows", "shortcuts.arrows"),
     ("keys.nudge", "shortcuts.nudge"),
     ("keys.enter", "shortcuts.enter"),
@@ -116,7 +116,7 @@ const GRAPH: [(&str, &str); 15] = [
     ("keys.fit", "shortcuts.fit"),
 ];
 
-const TYPING: [(&str, &str); 3] = [
+const TYPING_SHORTCUTS: [(&str, &str); 3] = [
     ("keys.enter", "shortcuts.validate"),
     ("keys.newline", "shortcuts.newline"),
     ("keys.escape", "shortcuts.cancel"),
@@ -128,9 +128,9 @@ pub fn show(ctx: &Context, lang: Lang) -> bool {
     let close = lang.tr("app.close");
     let ((), closed) = dialog::show(ctx, "shortcuts", title, close, 520.0, |ui, _| {
         let groups: [(&'static str, &[(&'static str, &'static str)]); 3] = [
-            ("shortcuts.in_project", &PROJECT),
-            ("shortcuts.in_graph", &GRAPH),
-            ("shortcuts.in_field", &TYPING),
+            ("shortcuts.in_project", &PROJECT_SHORTCUTS),
+            ("shortcuts.in_graph", &GRAPH_SHORTCUTS),
+            ("shortcuts.in_field", &TYPING_SHORTCUTS),
         ];
         for (index, (title, lines)) in groups.into_iter().enumerate() {
             if index > 0 {
@@ -149,7 +149,7 @@ pub fn show(ctx: &Context, lang: Lang) -> bool {
                 .show(ui, |ui| {
                     for (shortcut, text) in lines {
                         let shortcut = keys(ui.ctx(), lang, shortcut);
-                        ui.horizontal(|ui| keycaps(ui, &shortcut))
+                        ui.horizontal(|ui| show_keycaps(ui, &shortcut))
                             .response
                             .widget_info(|| WidgetInfo::labeled(Role::Label, true, &shortcut));
                         ui.add(Label::new(lang.tr(text)).wrap());
@@ -163,7 +163,7 @@ pub fn show(ctx: &Context, lang: Lang) -> bool {
 
 /// Une combinaison dessinée en touches de clavier. Une description (« + et -, Ctrl+molette »)
 /// reste en toutes lettres.
-fn keycaps(ui: &mut Ui, text: &str) {
+fn show_keycaps(ui: &mut Ui, text: &str) {
     let palette = Palette::of(ui.ctx());
     let parts: Vec<_> = text.split('+').collect();
     let described = parts.iter().any(|p| p.trim().is_empty() || p.contains(','));

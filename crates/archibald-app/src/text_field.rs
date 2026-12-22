@@ -126,7 +126,7 @@ impl<'a> Field<'a> {
         if wanted {
             response.scroll_to_me(Some(Align::Center));
         }
-        settle(ui, &response, key, text, state.drafts);
+        update_draft(ui, &response, key, text, state.drafts);
         if self.repeat && enter && response.lost_focus() {
             response.request_focus();
         }
@@ -135,7 +135,13 @@ impl<'a> Field<'a> {
 }
 
 /// Met à jour le brouillon d'après ce qui vient de se passer dans le champ.
-pub fn settle(ui: &Ui, response: &Response, key: FieldKey, text: String, drafts: &mut Drafts) {
+pub fn update_draft(
+    ui: &Ui,
+    response: &Response,
+    key: FieldKey,
+    text: String,
+    drafts: &mut Drafts,
+) {
     if response.changed() {
         drafts.edit(key, text);
     }

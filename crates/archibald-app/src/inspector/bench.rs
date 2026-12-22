@@ -16,26 +16,26 @@ use archibald_canvas::theme::{self, Palette};
 use archibald_core::{
     Attribute, AttributeId, Class, ClassId, ClassKind, Command, CommandError, ContextLink,
     ContextLinkId, Entity, EntityId, HttpMethod, IoDirection, IoValue, IoValueId, LinkKind,
-    Position, Project, System, SystemId, SystemKind, TypeRef, TypeSpec, Workspace,
+    MetadataField, MetadataFieldId, MetadataKind, MetadataScope, Position, Project, System,
+    SystemId, SystemKind, TypeRef, TypeSpec, Workspace,
 };
 use archibald_i18n::Lang;
 use archibald_store::Location;
 use egui::accesskit::Role;
 use egui_kittest::{
-    Harness, SnapshotResults,
+    Harness, SnapshotOptions, SnapshotResult, SnapshotResults,
     kittest::{NodeT, Queryable},
 };
 use std::collections::HashSet;
 
-pub struct Bench {
-    pub workspace: Workspace,
+struct Bench {
+    workspace: Workspace,
     drafts: Drafts,
     focus: Option<FieldKey>,
     expanded: HashSet<EntityId>,
-    pub subject: Subject,
-    lang: Lang,
-    pub errors: Vec<CommandError>,
-    pub revealed: Vec<EntityId>,
+    subject: Subject,
+    errors: Vec<CommandError>,
+    revealed: Vec<EntityId>,
 }
 
 impl Bench {
@@ -50,7 +50,7 @@ impl Bench {
     }
 
     fn frame(&mut self, ui: &mut egui::Ui) {
-        let labels = ClassLabels::new(self.workspace.project(), self.lang);
+        let labels = ClassLabels::new(self.workspace.project(), Lang::Fr);
         let palette = Palette::of(ui.ctx());
         let mut out = Vec::new();
         let project = self.workspace.project();
@@ -58,7 +58,7 @@ impl Bench {
             project,
             shown: project,
             labels: &labels,
-            lang: self.lang,
+            lang: Lang::Fr,
             palette,
             fields: FieldState {
                 drafts: &mut self.drafts,
@@ -83,7 +83,7 @@ impl Bench {
         }
         validate_orphans(ui.ctx(), &mut self.drafts);
         for ready in self.drafts.take_ready() {
-            let labels = ClassLabels::new(self.workspace.project(), self.lang);
+            let labels = ClassLabels::new(self.workspace.project(), Lang::Fr);
             if let Some(command) = draft::command(self.workspace.project(), &labels, &ready) {
                 self.execute(command);
             }
@@ -92,20 +92,20 @@ impl Bench {
 }
 
 /// Projet d'exemple : une boutique avec un nœud de chaque genre.
-pub struct Shop {
-    pub project: Project,
-    pub server: SystemId,
-    pub orders: SystemId,
-    pub pay: SystemId,
-    pub reindex: SystemId,
-    pub endpoint: SystemId,
+struct Shop {
+    project: Project,
+    server: SystemId,
+    orders: SystemId,
+    pay: SystemId,
+    reindex: SystemId,
+    endpoint: SystemId,
     /// Appel HTTP, fichier, message, notification.
-    pub exits: [SystemId; 4],
-    pub bank: SystemId,
-    pub reference: SystemId,
-    pub order: ClassId,
-    pub line: ClassId,
-    pub status: ClassId,
+    exits: [SystemId; 4],
+    bank: SystemId,
+    reference: SystemId,
+    order: ClassId,
+    line: ClassId,
+    status: ClassId,
 }
 
 fn create(workspace: &mut Workspace, entity: impl Into<Entity>) {
@@ -174,7 +174,7 @@ fn attribute(workspace: &mut Workspace, class: ClassId, name: &str, ty: TypeRef,
     );
 }
 
-pub fn shop() -> Shop {
+fn shop() -> Shop {
     let mut w = Workspace::new(Project::new("Boutique"));
     let root = w.project().root();
     let server = system(
@@ -337,19 +337,35 @@ pub fn shop() -> Shop {
     }
 }
 
-pub fn bench(
-    project: Project,
-    subject: Subject,
-    lang: Lang,
-    dark: bool,
-) -> Harness<'static, Bench> {
+/// L'inspecteur en clair, sur le projet d'exemple.
+fn inspect(shop: &Shop, subject: Subject) -> Harness<'static, Bench> {
+    bench(shop.project.clone(), subject, false)
+}
+
+fn click(h: &mut Harness<'_, Bench>, label: &str) {
+    h.get_by_label(label).click();
+    h.run();
+}
+
+fn click_role(h: &mut Harness<'_, Bench>, role: Role, label: &str) {
+    h.get_by_role_and_label(role, label).click();
+    h.run();
+}
+
+/// Même tolérance que les écrans complets (`tests/common`) : le lissage d'un glyphe varie de
+/// quelques pixels d'un système à l'autre.
+fn snapshot(h: &mut Harness<'_, Bench>, name: &str) -> SnapshotResult {
+    let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(16);
+    h.try_snapshot_options(name, &options)
+}
+
+fn bench(project: Project, subject: Subject, dark: bool) -> Harness<'static, Bench> {
     let state = Bench {
         workspace: Workspace::new(project),
         drafts: Drafts::default(),
         focus: None,
         expanded: HashSet::new(),
         subject,
-        lang,
         errors: Vec::new(),
         revealed: Vec::new(),
     };
@@ -385,7 +401,7 @@ pub fn bench(
     harness
 }
 
-fn has_named(h: &Harness<'_, Bench>, role: Role, name: &str) -> usize {
+fn count_named(h: &Harness<'_, Bench>, role: Role, name: &str) -> usize {
     h.query_all_by(|n| n.role() == role && n.label().as_deref() == Some(name))
         .count()
 }
@@ -393,44 +409,28 @@ fn has_named(h: &Harness<'_, Bench>, role: Role, name: &str) -> usize {
 #[test]
 fn every_kind_has_its_own_fields() {
     let shop = shop();
-    let lang = Lang::Fr;
-    let h = bench(
-        shop.project.clone(),
-        Subject::System(shop.endpoint),
-        lang,
-        false,
-    );
+    let h = inspect(&shop, Subject::System(shop.endpoint));
     assert!(h.query_by_label("Méthode HTTP").is_some());
     assert!(h.query_by_label_contains("Route").is_some());
     assert!(h.query_by_label("Quand").is_none());
 
-    let h = bench(
-        shop.project.clone(),
-        Subject::System(shop.reindex),
-        lang,
-        false,
-    );
+    let h = inspect(&shop, Subject::System(shop.reindex));
     assert!(h.query_by_label("Quand").is_some());
     assert!(h.query_by_label("Répétition").is_some());
 
-    let h = bench(shop.project.clone(), Subject::System(shop.pay), lang, false);
+    let h = inspect(&shop, Subject::System(shop.pay));
     assert_eq!(
-        has_named(&h, Role::MultilineTextInput, "Entrée en langage naturel"),
+        count_named(&h, Role::MultilineTextInput, "Entrée en langage naturel"),
         1
     );
     assert_eq!(
-        has_named(&h, Role::MultilineTextInput, "Sortie en langage naturel"),
+        count_named(&h, Role::MultilineTextInput, "Sortie en langage naturel"),
         1
     );
-    assert_eq!(has_named(&h, Role::TextInput, "Nom de commande"), 1);
-    assert_eq!(has_named(&h, Role::TextInput, "Type de reçus"), 1);
+    assert_eq!(count_named(&h, Role::TextInput, "Nom de commande"), 1);
+    assert_eq!(count_named(&h, Role::TextInput, "Type de reçus"), 1);
 
-    let h = bench(
-        shop.project.clone(),
-        Subject::System(shop.reference),
-        lang,
-        false,
-    );
+    let h = inspect(&shop, Subject::System(shop.reference));
     assert!(h.query_by_label_contains("Aller à la cible").is_some());
     assert!(
         h.query_by_label("Responsabilité").is_none(),
@@ -442,15 +442,15 @@ fn every_kind_has_its_own_fields() {
 fn exit_points_name_what_leaves_and_where_it_goes() {
     let shop = shop();
     let [call, file, message, notification] = shop.exits;
-    let h = bench(shop.project.clone(), Subject::System(call), Lang::Fr, false);
-    assert_eq!(has_named(&h, Role::ComboBox, "Méthode HTTP"), 1);
-    assert_eq!(has_named(&h, Role::TextInput, "Adresse"), 1);
-    assert_eq!(has_named(&h, Role::TextInput, "Route"), 0);
+    let h = inspect(&shop, Subject::System(call));
+    assert_eq!(count_named(&h, Role::ComboBox, "Méthode HTTP"), 1);
+    assert_eq!(count_named(&h, Role::TextInput, "Adresse"), 1);
+    assert_eq!(count_named(&h, Role::TextInput, "Route"), 0);
     for title in ["→ Ce qui est envoyé", "← Réponse"] {
-        assert_eq!(has_named(&h, Role::Heading, title), 1, "{title}");
+        assert_eq!(count_named(&h, Role::Heading, title), 1, "{title}");
     }
     assert_eq!(
-        has_named(&h, Role::MultilineTextInput, "Réponse en langage naturel"),
+        count_named(&h, Role::MultilineTextInput, "Réponse en langage naturel"),
         1
     );
 
@@ -459,9 +459,9 @@ fn exit_points_name_what_leaves_and_where_it_goes() {
         (message, "Canal"),
         (notification, "Moyen et destinataire"),
     ] {
-        let h = bench(shop.project.clone(), Subject::System(id), Lang::Fr, false);
-        assert_eq!(has_named(&h, Role::TextInput, label), 1, "{label}");
-        assert_eq!(has_named(&h, Role::Heading, "→ Contenu"), 1, "{label}");
+        let h = inspect(&shop, Subject::System(id));
+        assert_eq!(count_named(&h, Role::TextInput, label), 1, "{label}");
+        assert_eq!(count_named(&h, Role::Heading, "→ Contenu"), 1, "{label}");
         assert!(h.query_by_label("Méthode HTTP").is_none(), "{label}");
         let headings = h.query_all_by(|n| {
             n.role() == Role::Heading && n.label().is_some_and(|l| l.starts_with('←'))
@@ -476,44 +476,35 @@ fn a_destination_is_typed_and_written() {
     let mut w = Workspace::new(shop.project.clone());
     let file = system(&mut w, shop.server, "Exporter", SystemKind::File, |_| {});
     shop.project = w.project().clone();
-    let mut h = bench(shop.project, Subject::System(file), Lang::Fr, false);
-    h.get_by_role_and_label(Role::TextInput, "Chemin ou nom")
-        .click();
-    h.run();
+    let mut h = inspect(&shop, Subject::System(file));
+    click_role(&mut h, Role::TextInput, "Chemin ou nom");
     h.get_by_role_and_label(Role::TextInput, "Chemin ou nom")
         .type_text("exports/{jour}.csv");
     // Sans valider : ouvrir le choix du genre suffit, la saisie n'est ni perdue ni gardée à part.
-    h.get_by_label("Genre").click();
-    h.run();
-    h.get_by_role_and_label(Role::RadioButton, "Message")
-        .click();
-    h.run();
+    click(&mut h, "Genre");
+    click_role(&mut h, Role::RadioButton, "Message");
     let system = h.state().project().system(file).unwrap().clone();
     assert_eq!(system.kind, SystemKind::Message, "nothing to lose");
     assert_eq!(system.destination, "exports/{jour}.csv");
     assert!(!h.state().drafts.is_dirty());
     assert!(h.state().errors.is_empty(), "{:?}", h.state().errors);
-    assert_eq!(has_named(&h, Role::TextInput, "Canal"), 1);
+    assert_eq!(count_named(&h, Role::TextInput, "Canal"), 1);
 }
 
 #[test]
 fn leaving_an_http_call_announces_the_answer_and_the_address() {
     let shop = shop();
     let [call, ..] = shop.exits;
-    let mut h = bench(shop.project, Subject::System(call), Lang::Fr, false);
-    h.get_by_label("Genre").click();
-    h.run();
-    h.get_by_role_and_label(Role::RadioButton, "Fichier")
-        .click();
-    h.run();
+    let mut h = inspect(&shop, Subject::System(call));
+    click(&mut h, "Genre");
+    click_role(&mut h, Role::RadioButton, "Fichier");
     let kind = |h: &Harness<'_, Bench>| h.state().project().system(call).unwrap().kind;
     assert_eq!(kind(&h), SystemKind::HttpCall, "asks first");
     assert!(
         h.query_by_label_contains("la réponse, la méthode et l'adresse")
             .is_some()
     );
-    h.get_by_label("Changer le genre").click();
-    h.run();
+    click(&mut h, "Changer le genre");
     assert_eq!(kind(&h), SystemKind::File);
     let project = h.state().project();
     assert!(project.io_values(call, IoDirection::Output).is_empty());
@@ -532,7 +523,7 @@ fn every_kind_is_offered_by_family_and_reached_with_the_keyboard() {
         |_| {},
     );
     shop.project = w.project().clone();
-    let mut h = bench(shop.project, Subject::System(draft), Lang::Fr, false);
+    let mut h = inspect(&shop, Subject::System(draft));
     h.get_by_label("Genre").focus();
     h.run();
     h.key_press(egui::Key::Space);
@@ -578,7 +569,6 @@ fn every_kind_is_offered_by_family_and_reached_with_the_keyboard() {
 #[test]
 fn comments_and_links_are_on_every_node_and_member() {
     let shop = shop();
-    let lang = Lang::Fr;
     for subject in [
         Subject::System(shop.orders),
         Subject::System(shop.bank),
@@ -587,7 +577,7 @@ fn comments_and_links_are_on_every_node_and_member() {
         Subject::Class(shop.status),
         Subject::Open(shop.project.root()),
     ] {
-        let h = bench(shop.project.clone(), subject.clone(), lang, false);
+        let h = inspect(&shop, subject.clone());
         let comments = h
             .query_all_by(|n| {
                 n.role() == Role::MultilineTextInput
@@ -598,11 +588,10 @@ fn comments_and_links_are_on_every_node_and_member() {
         assert!(h.query_by_label("Lien web").is_some(), "{subject:?}");
     }
     // Un membre déplié a son commentaire, nommé d'après lui.
-    let mut h = bench(shop.project.clone(), Subject::Class(shop.line), lang, false);
-    h.get_by_label("Déplier quantité").click();
-    h.run();
+    let mut h = inspect(&shop, Subject::Class(shop.line));
+    click(&mut h, "Déplier quantité");
     assert_eq!(
-        has_named(&h, Role::MultilineTextInput, "Commentaire de quantité"),
+        count_named(&h, Role::MultilineTextInput, "Commentaire de quantité"),
         1
     );
 }
@@ -610,9 +599,8 @@ fn comments_and_links_are_on_every_node_and_member() {
 #[test]
 fn a_comment_is_typed_and_written_by_a_command() {
     let shop = shop();
-    let mut h = bench(shop.project, Subject::Class(shop.order), Lang::Fr, false);
-    h.get_by_label("Commentaire de Commande").click();
-    h.run();
+    let mut h = inspect(&shop, Subject::Class(shop.order));
+    click(&mut h, "Commentaire de Commande");
     h.get_by_label("Commentaire de Commande")
         .type_text("Toujours en euros");
     h.key_press(egui::Key::Enter);
@@ -625,11 +613,9 @@ fn a_comment_is_typed_and_written_by_a_command() {
 #[test]
 fn a_kind_change_that_erases_asks_first() {
     let shop = shop();
-    let mut h = bench(shop.project, Subject::System(shop.reindex), Lang::Fr, false);
-    h.get_by_label("Genre").click();
-    h.run();
-    h.get_by_label("Action").click();
-    h.run();
+    let mut h = inspect(&shop, Subject::System(shop.reindex));
+    click(&mut h, "Genre");
+    click(&mut h, "Action");
     assert_eq!(
         h.state().project().system(shop.reindex).unwrap().kind,
         SystemKind::Task,
@@ -639,8 +625,7 @@ fn a_kind_change_that_erases_asks_first() {
         h.query_by_label_contains("le moment et la répétition")
             .is_some()
     );
-    h.get_by_label("Changer le genre").click();
-    h.run();
+    click(&mut h, "Changer le genre");
     let system = h.state().project().system(shop.reindex).unwrap().clone();
     assert_eq!(system.kind, SystemKind::Action);
     assert!(system.schedule.is_empty());
@@ -649,13 +634,12 @@ fn a_kind_change_that_erases_asks_first() {
 #[test]
 fn only_allowed_kinds_are_offered() {
     let shop = shop();
-    let mut h = bench(shop.project, Subject::System(shop.orders), Lang::Fr, false);
-    h.get_by_label("Genre").click();
-    h.run();
+    let mut h = inspect(&shop, Subject::System(shop.orders));
+    click(&mut h, "Genre");
     for refused in ["Tâche", "Endpoint HTTP", "Renvoi"] {
-        assert_eq!(has_named(&h, Role::RadioButton, refused), 0, "{refused}");
+        assert_eq!(count_named(&h, Role::RadioButton, refused), 0, "{refused}");
     }
-    assert_eq!(has_named(&h, Role::RadioButton, "Application"), 1);
+    assert_eq!(count_named(&h, Role::RadioButton, "Application"), 1);
 }
 
 #[test]
@@ -665,17 +649,14 @@ fn a_system_becomes_a_reference_once_its_target_is_chosen() {
     let office = w.project().system(shop.reference).unwrap().parent.unwrap();
     let draft = system(&mut w, office, "Paiement", SystemKind::Standard, |_| {});
     shop.project = w.project().clone();
-    let mut h = bench(shop.project, Subject::System(draft), Lang::Fr, false);
-    h.get_by_label("Genre").click();
-    h.run();
-    h.get_by_label("Renvoi").click();
-    h.run();
+    let mut h = inspect(&shop, Subject::System(draft));
+    click(&mut h, "Genre");
+    click(&mut h, "Renvoi");
     assert_eq!(
         h.state().project().system(draft).unwrap().kind,
         SystemKind::Standard
     );
-    h.get_by_label("Filtrer les systèmes").click();
-    h.run();
+    click(&mut h, "Filtrer les systèmes");
     h.get_by_label("Filtrer les systèmes").type_text("Payer");
     h.run();
     h.get_by_label_contains("Payer la commande").click();
@@ -689,23 +670,16 @@ fn a_system_becomes_a_reference_once_its_target_is_chosen() {
 #[test]
 fn go_to_target_reveals_it() {
     let shop = shop();
-    let mut h = bench(
-        shop.project,
-        Subject::System(shop.reference),
-        Lang::Fr,
-        false,
-    );
-    h.get_by_label("Aller à la cible").click();
-    h.run();
+    let mut h = inspect(&shop, Subject::System(shop.reference));
+    click(&mut h, "Aller à la cible");
     assert_eq!(h.state().revealed, [EntityId::System(shop.orders)]);
 }
 
 #[test]
 fn typed_inputs_are_added_with_collections() {
     let shop = shop();
-    let mut h = bench(shop.project, Subject::System(shop.pay), Lang::Fr, false);
-    h.get_by_label("Ajouter une valeur d'entrée").click();
-    h.run();
+    let mut h = inspect(&shop, Subject::System(shop.pay));
+    click(&mut h, "Ajouter une valeur d'entrée");
     h.get_by_label("Ajouter une valeur d'entrée")
         .type_text("lignes: List<Ligne>");
     h.key_press(egui::Key::Enter);
@@ -723,14 +697,13 @@ fn typed_inputs_are_added_with_collections() {
 #[test]
 fn a_class_in_a_collection_adds_the_dependency() {
     let shop = shop();
-    let mut h = bench(shop.project, Subject::System(shop.bank), Lang::Fr, false);
+    let mut h = inspect(&shop, Subject::System(shop.bank));
     let mut w = Workspace::new(h.state().project().clone());
     let refund = system(&mut w, shop.bank, "Rembourser", SystemKind::Action, |_| {});
     h.state_mut().workspace = w;
     h.state_mut().subject = Subject::System(refund);
     h.run();
-    h.get_by_label("Ajouter une valeur de sortie").click();
-    h.run();
+    click(&mut h, "Ajouter une valeur de sortie");
     h.get_by_label("Ajouter une valeur de sortie")
         .type_text("lignes: Map<String, List<Ligne>>");
     h.key_press(egui::Key::Enter);
@@ -747,15 +720,9 @@ fn a_class_in_a_collection_adds_the_dependency() {
 #[test]
 fn context_links_are_added_and_local_paths_only_in_sqlite() {
     let shop = shop();
-    let mut h = bench(
-        shop.project.clone(),
-        Subject::Class(shop.order),
-        Lang::Fr,
-        false,
-    );
+    let mut h = inspect(&shop, Subject::Class(shop.order));
     assert!(h.query_by_label("Chemin local").is_some());
-    h.get_by_label("Lien web").click();
-    h.run();
+    click(&mut h, "Lien web");
     h.get_by_label("Nouveau lien web")
         .type_text("https://exemple.fr/doc");
     h.key_press(egui::Key::Enter);
@@ -764,7 +731,7 @@ fn context_links_are_added_and_local_paths_only_in_sqlite() {
     assert_eq!(links.len(), 1);
     assert_eq!(links[0].target, "https://exemple.fr/doc");
 
-    let h = bench(shop.project, Subject::Class(shop.order), Lang::Fr, false);
+    let h = inspect(&shop, Subject::Class(shop.order));
     let config = archibald_store::PostgresConfig {
         host: "h".into(),
         port: 5432,
@@ -782,13 +749,55 @@ fn context_links_are_added_and_local_paths_only_in_sqlite() {
 #[test]
 fn variants_of_an_enumeration_have_their_own_words() {
     let shop = shop();
-    let h = bench(shop.project, Subject::Class(shop.status), Lang::Fr, false);
+    let h = inspect(&shop, Subject::Class(shop.status));
     assert!(h.query_by_label("Variantes").is_some());
     assert_eq!(
-        has_named(&h, Role::TextInput, "Donnée associée de Expédiée"),
+        count_named(&h, Role::TextInput, "Donnée associée de Expédiée"),
         1
     );
     assert!(h.query_by_label("Méthodes").is_none(), "no behaviour");
+}
+
+/// Une liste fermée montre le choix en cours, y compris dans une ligne dépliée, que les captures ne
+/// montrent pas.
+#[test]
+fn closed_lists_show_the_current_choice() {
+    let mut shop = shop();
+    let mut h = inspect(&shop, Subject::Class(shop.line));
+    click(&mut h, "Déplier quantité");
+    let value = |h: &Harness<'_, Bench>, name| {
+        let list = h.get_by_role_and_label(Role::ComboBox, name);
+        list.accesskit_node().value()
+    };
+    let shown = value(&h, "Passage de quantité");
+    assert_eq!(
+        shown.as_deref(),
+        Some(Lang::Fr.tr("inspector.passing_none"))
+    );
+
+    let mut w = Workspace::new(shop.project.clone());
+    let field = MetadataField {
+        id: MetadataFieldId::new(),
+        owner: shop.server,
+        name: "Équipe".into(),
+        description: String::new(),
+        kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
+        required: false,
+        order: 0,
+    };
+    create(&mut w, field);
+    shop.project = w.project().clone();
+    let mut h = inspect(&shop, Subject::System(shop.server));
+    click(&mut h, "Déplier Équipe");
+    let lists = h.query_all_by(|n| n.role() == Role::ComboBox);
+    let shown: Vec<_> = lists.filter_map(|n| n.accesskit_node().value()).collect();
+    assert!(
+        shown
+            .iter()
+            .any(|v| v == Lang::Fr.tr("inspector.free_text")),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -813,14 +822,9 @@ fn snapshots_of_every_kind() {
     ];
     for (name, subject) in subjects {
         for (dark, theme) in [(false, "light"), (true, "dark")] {
-            let mut h = bench(shop.project.clone(), subject.clone(), Lang::Fr, dark);
+            let mut h = bench(shop.project.clone(), subject.clone(), dark);
             h.run();
-            // Même tolérance que les écrans complets (`tests/common`) : le lissage d'un glyphe varie
-            // de quelques pixels d'un système à l'autre.
-            let options = egui_kittest::SnapshotOptions::new()
-                .threshold(1.5)
-                .max_failed_pixels(16);
-            shots.add(h.try_snapshot_options(format!("inspector_{name}_fr_{theme}"), &options));
+            shots.add(snapshot(&mut h, &format!("inspector_{name}_fr_{theme}")));
         }
     }
 }
@@ -830,35 +834,24 @@ fn snapshots_of_the_choice_of_a_kind() {
     let shop = shop();
     let mut shots = SnapshotResults::new();
     for (dark, theme) in [(false, "light"), (true, "dark")] {
-        let mut h = bench(
-            shop.project.clone(),
-            Subject::System(shop.exits[0]),
-            Lang::Fr,
-            dark,
-        );
-        h.get_by_label("Genre").click();
-        h.run();
+        let mut h = bench(shop.project.clone(), Subject::System(shop.exits[0]), dark);
+        click(&mut h, "Genre");
         h.remove_cursor();
         h.run();
-        let options = egui_kittest::SnapshotOptions::new()
-            .threshold(1.5)
-            .max_failed_pixels(16);
-        shots.add(h.try_snapshot_options(format!("inspector_kinds_fr_{theme}"), &options));
+        shots.add(snapshot(&mut h, &format!("inspector_kinds_fr_{theme}")));
         // Le clic n'atteint la dernière ligne que si la liste la montre sans défiler. Puis ce que
         // le changement efface, dit avec les mots du genre quitté.
-        h.get_by_role_and_label(Role::RadioButton, "Notification")
-            .click();
-        h.run();
+        click_role(&mut h, Role::RadioButton, "Notification");
         h.remove_cursor();
         h.run();
-        shots.add(h.try_snapshot_options(format!("inspector_losses_fr_{theme}"), &options));
+        shots.add(snapshot(&mut h, &format!("inspector_losses_fr_{theme}")));
     }
 }
 
 #[test]
 fn a_context_link_opens_and_is_edited_in_place() {
     let shop = shop();
-    let mut h = bench(shop.project, Subject::System(shop.orders), Lang::Fr, false);
+    let mut h = inspect(&shop, Subject::System(shop.orders));
     h.get_by_label("Ouvrir le lien web Wiki des commandes")
         .click();
     h.step();
@@ -874,15 +867,13 @@ fn a_context_link_opens_and_is_edited_in_place() {
         .collect();
     assert_eq!(opened, ["https://wiki.exemple.fr/commandes"]);
     h.run();
-    h.get_by_label("Déplier Wiki des commandes").click();
-    h.run();
+    click(&mut h, "Déplier Wiki des commandes");
     assert_eq!(
-        has_named(&h, Role::TextInput, "Cible du lien Wiki des commandes"),
+        count_named(&h, Role::TextInput, "Cible du lien Wiki des commandes"),
         1
     );
     let label = "Libellé du lien Wiki des commandes";
-    h.get_by_label(label).click();
-    h.run();
+    click(&mut h, label);
     h.get_by_label(label).type_text(" (v2)");
     h.key_press(egui::Key::Enter);
     h.run();

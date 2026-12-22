@@ -3,19 +3,19 @@
 use crate::{
     action::Action,
     background::Background,
-    dialog::{self, JustOpened},
+    dialog,
     icons::Icon,
-    review::{Group, Review, Subject, can_take_incoming, has_contents},
+    review::{Review, Subject, SystemChanges, can_take_incoming, has_contents},
     session::worker::{ReviewData, Waker},
     time_text,
     widgets::{self, Look},
 };
-use archibald_canvas::theme::{self, Palette, motion::QUICK};
+use archibald_canvas::theme::{self, Palette};
 use archibald_core::{Conflict, EntityId, Resolution};
 use archibald_export::{ChangeAction, ChangeLine, describe_conflict};
 use archibald_i18n::Lang;
 use archibald_store::Signature;
-use egui::{Context, FontId, Frame, Label, Margin, RichText, ScrollArea, Stroke, Ui};
+use egui::{Context, FontId, Frame, Label, Margin, RichText, Stroke, Ui};
 
 /// Au-delà, la liste n'est plus lisible et ralentirait l'affichage.
 const MAX_LINES: usize = 400;
@@ -105,19 +105,17 @@ impl ReviewDialog {
             Subject::Revert(_) => "review.revert_title",
         };
         let close = lang.tr("app.close");
-        let (done, closed) =
-            dialog::show(ctx, "review", lang.tr(title), close, 760.0, |ui, opened| {
-                self.content(ui, lang, now_ms, opened, out)
-            });
+        let (done, closed) = dialog::show(ctx, "review", lang.tr(title), close, 760.0, |ui, _| {
+            self.show_content(ui, lang, now_ms, out)
+        });
         !(done || closed)
     }
 
-    fn content(
+    fn show_content(
         &mut self,
         ui: &mut Ui,
         lang: Lang,
         now_ms: i64,
-        JustOpened(_): JustOpened,
         out: &mut Vec<Action>,
     ) -> bool {
         let Some(review) = &mut self.review else {
@@ -150,43 +148,39 @@ impl ReviewDialog {
         let height = list_height(ui, 330.0, 460.0);
         let mut chosen = None;
         let transaction = self.subject.transaction();
-        ScrollArea::vertical()
-            .id_salt("changes")
-            .max_height(height)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                let revert = transaction.is_none();
-                let conflicts: Vec<_> = review.choices().collect();
-                if !conflicts.is_empty() {
-                    widgets::heading(ui, lang.tr("review.conflicts"));
-                    widgets::hint(ui, lang.tr("review.conflicts_help"));
-                    ui.add_space(8.0);
-                }
-                for (conflict, choice) in conflicts {
-                    let text = describe_conflict(review.main(), conflict, lang);
-                    ui.push_id(conflict.entity, |ui| {
-                        let picked = show_conflict(ui, lang, conflict, &text, choice, revert);
-                        chosen = picked.map(|r| (conflict.entity, r)).or(chosen);
-                    });
-                    ui.add_space(10.0);
-                }
-                let mut go = |entity| out.push(Action::RevealIn(transaction, entity));
-                if review.groups.is_empty() {
-                    ui.label(lang.tr("review.empty"));
-                }
-                show_groups(ui, lang, &review.groups, &mut go);
-            });
+        dialog::scrolled_list("changes", height).show(ui, |ui| {
+            let revert = transaction.is_none();
+            let conflicts: Vec<_> = review.choices().collect();
+            if !conflicts.is_empty() {
+                widgets::heading(ui, lang.tr("review.conflicts"));
+                widgets::hint(ui, lang.tr("review.conflicts_help"));
+                ui.add_space(8.0);
+            }
+            for (conflict, choice) in conflicts {
+                let text = describe_conflict(review.main(), conflict, lang);
+                ui.push_id(conflict.entity, |ui| {
+                    let picked = show_conflict(ui, lang, conflict, &text, choice, revert);
+                    chosen = picked.map(|r| (conflict.entity, r)).or(chosen);
+                });
+                ui.add_space(10.0);
+            }
+            let mut go = |entity| out.push(Action::RevealIn(transaction, entity));
+            if review.groups.is_empty() {
+                ui.label(lang.tr("review.empty"));
+            }
+            show_changes(ui, lang, &review.groups, &mut go);
+        });
         if let Some((entity, resolution)) = chosen {
             review.choose(entity, resolution);
         }
         ui.add_space(4.0);
         if self.confirm_discard {
-            return self.discard_confirmation(ui, lang, out);
+            return self.show_discard_confirmation(ui, lang, out);
         }
-        self.decision(ui, lang, out)
+        self.show_decision(ui, lang, out)
     }
 
-    fn decision(&mut self, ui: &mut Ui, lang: Lang, out: &mut Vec<Action>) -> bool {
+    fn show_decision(&mut self, ui: &mut Ui, lang: Lang, out: &mut Vec<Action>) -> bool {
         let Some(review) = &self.review else {
             return false;
         };
@@ -195,21 +189,19 @@ impl ReviewDialog {
             0 if review.count() == 0 => Some(lang.tr("review.nothing_to_apply").to_owned()),
             0 if self.reading => Some(lang.tr("review.reading").to_owned()),
             0 => None,
-            1 => Some(lang.tr("review.unsettled_one").to_owned()),
-            n => Some(lang.tr_with("review.unsettled_many", &[("n", &n.to_string())])),
+            n => {
+                let (one, many) = ("review.unsettled_one", "review.unsettled_many");
+                Some(widgets::count_text(lang, n, one, many))
+            }
         };
         if let Some(reason) = &blocked {
             ui.add_space(8.0);
             widgets::caution(ui, reason);
         }
-        let dropped = match review.dropped() {
-            0 => None,
-            1 => Some(lang.tr("review.dropped_one").to_owned()),
-            n => Some(lang.tr_with("review.dropped_many", &[("n", &n.to_string())])),
-        };
-        if let Some(text) = dropped {
+        if review.dropped() > 0 {
+            let (one, many) = ("review.dropped_one", "review.dropped_many");
             ui.add_space(6.0);
-            widgets::alert(ui, &text);
+            widgets::alert(ui, &widgets::count_text(lang, review.dropped(), one, many));
         }
         let is_transaction = self.subject.transaction().is_some();
         let mut done = false;
@@ -239,7 +231,12 @@ impl ReviewDialog {
         done
     }
 
-    fn discard_confirmation(&mut self, ui: &mut Ui, lang: Lang, out: &mut Vec<Action>) -> bool {
+    fn show_discard_confirmation(
+        &mut self,
+        ui: &mut Ui,
+        lang: Lang,
+        out: &mut Vec<Action>,
+    ) -> bool {
         ui.add(Label::new(lang.tr("review.discard_text")).wrap());
         dialog::buttons(ui, |ui| {
             if widgets::button(ui, Look::Accent, None, lang.tr("review.keep")).clicked() {
@@ -358,7 +355,12 @@ fn show_conflict(
 }
 
 /// Changements par système ; `go` reçoit l'élément choisi.
-pub fn show_groups(ui: &mut Ui, lang: Lang, groups: &[Group], go: &mut dyn FnMut(EntityId)) {
+pub fn show_changes(
+    ui: &mut Ui,
+    lang: Lang,
+    groups: &[SystemChanges],
+    go: &mut dyn FnMut(EntityId),
+) {
     let mut left = MAX_LINES;
     for group in groups {
         if left == 0 {
@@ -368,7 +370,7 @@ pub fn show_groups(ui: &mut Ui, lang: Lang, groups: &[Group], go: &mut dyn FnMut
         widgets::heading(ui, &group.title);
         ui.add_space(2.0);
         for line in group.lines.iter().take(left) {
-            show_line(ui, lang, line, go);
+            show_change(ui, lang, line, go);
         }
         left = left.saturating_sub(group.lines.len());
     }
@@ -379,7 +381,7 @@ pub fn show_groups(ui: &mut Ui, lang: Lang, groups: &[Group], go: &mut dyn FnMut
     }
 }
 
-fn show_line(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(EntityId)) {
+fn show_change(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(EntityId)) {
     let palette = Palette::of(ui.ctx());
     // Le signe et le mot portent l'information ; la couleur ne fait que la renforcer.
     let (sign, word, color) = match line.action {
@@ -392,19 +394,7 @@ fn show_line(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(Enti
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     if ui.is_rect_visible(rect) {
-        let hover = crate::motion::toggle(
-            ui.ctx(),
-            response.id.with("hover"),
-            response.hovered(),
-            QUICK,
-        );
-        if hover > 0.0 {
-            let fill = palette.sheet_alt.gamma_multiply(hover);
-            ui.painter().rect_filled(rect, 8, fill);
-        }
-        if response.has_focus() {
-            widgets::focus_ring_inside(ui, rect, 8);
-        }
+        widgets::row_background(ui, &response, rect, 8, 0.0);
         // Pastille du signe, teintée de la couleur du changement.
         let badge = egui::Rect::from_center_size(
             egui::pos2(rect.left() + 14.0, rect.center().y),
@@ -434,12 +424,7 @@ fn show_line(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(Enti
             title
         };
         let room = (word_rect.left() - badge.right() - 22.0).max(20.0);
-        let galley = egui::WidgetText::from(title).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            room,
-            egui::TextStyle::Body.resolve(ui.style()),
-        );
+        let galley = widgets::elided_line(ui, title, room, egui::TextStyle::Body);
         let at = egui::pos2(
             badge.right() + 10.0,
             rect.center().y - galley.size().y / 2.0,

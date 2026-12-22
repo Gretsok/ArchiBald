@@ -32,9 +32,9 @@ impl Subject {
     }
 }
 
-/// Changements d'un même système.
+/// Changements d'un même système, sous son chemin.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Group {
+pub struct SystemChanges {
     pub title: String,
     pub lines: Vec<ChangeLine>,
 }
@@ -43,7 +43,7 @@ pub struct Review {
     main: Snapshot,
     transaction: Option<Transaction>,
     changes: ChangeSet,
-    pub groups: Vec<Group>,
+    pub groups: Vec<SystemChanges>,
     /// Conflits rencontrés, réglés ou non.
     conflicts: Vec<Conflict>,
     unsettled: Vec<EntityId>,
@@ -65,7 +65,8 @@ impl Review {
         let ReviewData { main, transaction } = data;
         let (changes, transaction, groups) = match (subject, transaction) {
             (Subject::Transaction(_), Some(snapshot)) => {
-                let groups = group(&snapshot.base, &snapshot.project, &snapshot.changes, lang);
+                let groups =
+                    group_by_system(&snapshot.base, &snapshot.project, &snapshot.changes, lang);
                 (snapshot.changes, Some(snapshot.transaction), groups)
             }
             (Subject::Revert(commit), _) => {
@@ -79,7 +80,7 @@ impl Review {
                 } else {
                     &main.project
                 };
-                let groups = group(&main.project, after, &changes, lang);
+                let groups = group_by_system(&main.project, after, &changes, lang);
                 (changes, None, groups)
             }
             (Subject::Transaction(_), None) => return None,
@@ -198,7 +199,7 @@ impl Review {
                 return false;
             };
             let refused = self.resolutions.get(&entity.id()) == Some(&Resolution::KeepTarget);
-            !refused && !landed(change, result.get(entity.id()).as_ref())
+            !refused && !is_applied(change, result.get(entity.id()).as_ref())
         });
         dropped.count()
     }
@@ -219,7 +220,7 @@ impl Review {
 }
 
 /// Vrai si le résultat contient ce que voulait ce changement.
-fn landed(change: &Change, result: Option<&Entity>) -> bool {
+fn is_applied(change: &Change, result: Option<&Entity>) -> bool {
     match (&change.before, &change.after, result) {
         (_, None, result) => result.is_none(),
         (_, Some(_), None) => false,
@@ -227,12 +228,12 @@ fn landed(change: &Change, result: Option<&Entity>) -> bool {
         (Some(before), Some(after), Some(result)) => {
             // Champ par champ : la version principale a pu changer les autres.
             let value = |entity: &Entity| serde_json::to_value(entity).unwrap_or_default();
-            fields_landed(&value(before), &value(after), &value(result))
+            are_fields_applied(&value(before), &value(after), &value(result))
         }
     }
 }
 
-fn fields_landed(before: &Value, after: &Value, result: &Value) -> bool {
+fn are_fields_applied(before: &Value, after: &Value, result: &Value) -> bool {
     if before == after || after == result {
         return true;
     }
@@ -242,7 +243,7 @@ fn fields_landed(before: &Value, after: &Value, result: &Value) -> bool {
     let keys = old.keys().chain(new.keys());
     // La fusion renumérote : la place dans la liste n'est pas une information perdue.
     keys.filter(|key| *key != "order")
-        .all(|key| fields_landed(&before[key], &after[key], &result[key]))
+        .all(|key| are_fields_applied(&before[key], &after[key], &result[key]))
 }
 
 /// Vrai si l'élément contesté a un contenu, que le choix garde ou emporte avec lui.
@@ -257,9 +258,14 @@ pub fn can_take_incoming(conflict: &Conflict) -> bool {
 }
 
 /// Lignes décrivant les changements, réunies par système dans l'ordre où ils apparaissent.
-pub fn group(before: &Project, after: &Project, changes: &ChangeSet, lang: Lang) -> Vec<Group> {
+pub fn group_by_system(
+    before: &Project,
+    after: &Project,
+    changes: &ChangeSet,
+    lang: Lang,
+) -> Vec<SystemChanges> {
     let home = |id| [after, before].into_iter().find_map(|p| system_of(p, id));
-    let mut groups: Vec<Group> = Vec::new();
+    let mut groups: Vec<SystemChanges> = Vec::new();
     let mut group_of = HashMap::new();
     for line in describe_changes(before, after, changes, lang) {
         let system = home(line.entity);
@@ -270,7 +276,7 @@ pub fn group(before: &Project, after: &Project, changes: &ChangeSet, lang: Lang)
                 _ => archibald_export::display_name(lang, after.name()),
             };
             let lines = Vec::new();
-            groups.push(Group { title, lines });
+            groups.push(SystemChanges { title, lines });
             groups.len() - 1
         });
         groups[group].lines.push(line);
@@ -462,7 +468,7 @@ mod tests {
         let changes = ChangeSet(all.into_iter().rev().map(Change::created).collect());
         after.apply(&changes);
         let start = std::time::Instant::now();
-        let groups = group(&before, &after, &changes, Lang::Fr);
+        let groups = group_by_system(&before, &after, &changes, Lang::Fr);
         // Il faudrait des minutes si tout était comparé à tout.
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
         assert_eq!(groups.len(), 60);

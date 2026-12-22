@@ -3,47 +3,40 @@
 use super::View;
 use crate::{
     action::{Action, PickerPurpose},
-    draft::{FieldKey, Slot},
+    draft::Slot,
     icons::Icon,
-    text_field::{Field, Label},
     widgets::{self, Look},
 };
 use archibald_core::{Command, Dependency, EntityId, System};
 use egui::Ui;
 
 impl View<'_> {
-    pub(super) fn links(&mut self, ui: &mut Ui, system: &System) {
+    pub(super) fn dependencies_section(&mut self, ui: &mut Ui, system: &System) {
         widgets::section(ui, self.tr("inspector.dependencies"));
-        let explanation = self.tr("inspector.strict_help");
-        let strict = self.check(
-            ui,
-            system.strict_dependencies,
-            self.tr("inspector.strict"),
-            explanation,
-        );
+        let help = "inspector.strict_help";
+        let strict = system.strict_dependencies;
+        let changed = self.changed_checkbox(ui, strict, "inspector.strict", help);
         ui.horizontal(|ui| {
             ui.add_space(28.0);
-            widgets::hint(ui, explanation);
+            widgets::hint(ui, self.tr(help));
         });
-        if let Some(strict) = strict {
-            let mut system = system.clone();
-            system.strict_dependencies = strict;
-            self.update(system);
+        if let Some(strict) = changed {
+            self.update(system, |s| s.strict_dependencies = strict);
         }
         ui.add_space(10.0);
 
         let project = self.project;
         let sorted = |outgoing: bool| {
-            let mut v: Vec<_> = project
+            let mut found: Vec<_> = project
                 .dependencies()
                 .filter(|d| if outgoing { d.from } else { d.to } == system.id)
                 .collect();
             let other = |d: &&Dependency| if outgoing { d.to } else { d.from };
-            v.sort_by_cached_key(|d| crate::rank::fold(&self.system_name(other(d))));
-            v
+            found.sort_by_cached_key(|d| crate::rank::fold(&self.system_name(other(d))));
+            found
         };
         let (outgoing, incoming) = (sorted(true), sorted(false));
-        self.link_list(ui, &outgoing, true);
+        self.dependency_list(ui, &outgoing, true);
         ui.add_space(4.0);
         let add = self.tr("inspector.add_dependency");
         if widgets::button(ui, Look::Outline, Some(Icon::Plus), add).clicked() {
@@ -53,11 +46,11 @@ impl View<'_> {
         }
         if !incoming.is_empty() {
             ui.add_space(14.0);
-            self.link_list(ui, &incoming, false);
+            self.dependency_list(ui, &incoming, false);
         }
     }
 
-    fn link_list(&mut self, ui: &mut Ui, links: &[&Dependency], outgoing: bool) {
+    fn dependency_list(&mut self, ui: &mut Ui, links: &[&Dependency], outgoing: bool) {
         let (title, icon) = if outgoing {
             ("inspector.outgoing", Icon::ArrowRight)
         } else {
@@ -70,10 +63,8 @@ impl View<'_> {
         for link in links {
             let other = if outgoing { link.to } else { link.from };
             let name = self.system_name(other);
-            let more = self
-                .lang
-                .tr_with("inspector.more_about", &[("name", &name)]);
-            let go = self.lang.tr_with("inspector.go_to", &[("name", &name)]);
+            let more = self.tr_about("inspector.more_about", &name);
+            let go = self.tr_about("inspector.go_to", &name);
             ui.push_id(link.id, |ui| {
                 let clicked = widgets::row(
                     ui,
@@ -91,16 +82,13 @@ impl View<'_> {
                 if clicked {
                     self.out.push(Action::Reveal(EntityId::System(other)));
                 }
-                let label = self
-                    .lang
-                    .tr_with("inspector.dependency_description", &[("name", &name)]);
-                let key = FieldKey::new(EntityId::Dependency(link.id), Slot::Description);
+                let label = self.tr_about("inspector.dependency_description", &name);
+                let target = EntityId::Dependency(link.id);
                 ui.horizontal(|ui| {
                     // Sous le nom, alignée sur lui : la raison appartient à cette ligne.
                     ui.add_space(37.0);
-                    Field::new(key, &link.description, Label::Named(&label))
-                        .hint(self.tr("inspector.why"))
-                        .show(ui, &mut self.fields);
+                    let texts = (&*label, "inspector.why");
+                    self.line_field(ui, target, Slot::Description, &link.description, texts);
                 });
                 ui.add_space(6.0);
             });
@@ -113,7 +101,7 @@ impl View<'_> {
             self.out.push(Action::Reveal(target));
         }
         if widgets::menu_item(ui, self.tr("inspector.reverse"), None, true) {
-            self.execute(reversed(link));
+            self.execute(reverse_dependency(link));
         }
         ui.separator();
         if widgets::menu_item(ui, self.tr("inspector.delete"), None, true) {
@@ -122,7 +110,7 @@ impl View<'_> {
     }
 }
 
-pub(super) fn reversed(link: &Dependency) -> Command {
+pub(super) fn reverse_dependency(link: &Dependency) -> Command {
     let mut link = link.clone();
     std::mem::swap(&mut link.from, &mut link.to);
     Command::Update(link.into())

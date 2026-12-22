@@ -124,64 +124,58 @@ impl Drafts {
 /// Commande qui écrit cette saisie. `None` si l'élément n'existe plus ou si rien ne change.
 pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option<Command> {
     let FieldKey { target, slot } = draft.key;
-    if !admits(project, target, slot) {
+    if !accepts_slot(project, target, slot) {
         return None;
     }
     let text = draft.text.trim();
-    match slot {
-        Slot::Name
-        | Slot::Description
-        | Slot::Comment
-        | Slot::Input
-        | Slot::Output
-        | Slot::Schedule
-        | Slot::Recurrence
-        | Slot::Route
-        | Slot::Destination => {
+    match (slot, target) {
+        (
+            Slot::Name
+            | Slot::Description
+            | Slot::Comment
+            | Slot::Input
+            | Slot::Output
+            | Slot::Schedule
+            | Slot::Recurrence
+            | Slot::Route
+            | Slot::Destination,
+            _,
+        ) => {
             let before = project.get(target);
             let mut entity = before
                 .clone()
                 .or_else(|| default_return_value(project, target))?;
-            *text_of(&mut entity, slot)? = text.to_owned();
-            put(before, entity)
+            text.clone_into(text_of(&mut entity, slot)?);
+            write_command(before, entity)
         }
-        Slot::Type => {
+        (Slot::Type, _) => {
             let ty = labels.parse(text, system_of(project, target)?);
             with_type_spec(project, target, |spec| spec.ty = ty)
         }
-        Slot::Value => match target {
-            EntityId::MetadataValue(system, field) => Some(Command::SetMetadata {
-                system,
-                field,
-                content: (!text.is_empty()).then(|| MetadataContent::Text(text.to_owned())),
-            }),
-            _ => None,
-        },
-        Slot::Option(option) => with_options(project, target, |options| {
-            if text.is_empty() {
-                // Une option vide serait impossible à choisir : l'ancien nom reste.
-                return;
-            }
-            if let Some(o) = options.iter_mut().find(|o| o.id == option) {
-                text.clone_into(&mut o.label);
-            }
+        (Slot::Value, EntityId::MetadataValue(system, field)) => Some(Command::SetMetadata {
+            system,
+            field,
+            content: (!text.is_empty()).then(|| MetadataContent::Text(text.to_owned())),
         }),
-        Slot::LinkTarget(link) => with_links(project, target, |links| {
-            // Un lien sans cible ne mènerait nulle part : l'ancienne reste.
-            if text.is_empty() {
-                return;
-            }
-            if let Some(l) = links.iter_mut().find(|l| l.id == link) {
-                text.clone_into(&mut l.target);
-            }
-        }),
-        Slot::LinkLabel(link) => with_links(project, target, |links| {
+        // Seul le libellé d'un lien peut être vide. Une option sans nom serait impossible à choisir
+        // et un lien sans cible ne mènerait nulle part : l'ancien texte reste.
+        (Slot::LinkLabel(link), _) => with_links(project, target, |links| {
             if let Some(l) = links.iter_mut().find(|l| l.id == link) {
                 text.clone_into(&mut l.label);
             }
         }),
         _ if text.is_empty() => None,
-        Slot::NewLink(kind) => with_links(project, target, |links| {
+        (Slot::Option(option), _) => with_options(project, target, |options| {
+            if let Some(o) = options.iter_mut().find(|o| o.id == option) {
+                text.clone_into(&mut o.label);
+            }
+        }),
+        (Slot::LinkTarget(link), _) => with_links(project, target, |links| {
+            if let Some(l) = links.iter_mut().find(|l| l.id == link) {
+                text.clone_into(&mut l.target);
+            }
+        }),
+        (Slot::NewLink(kind), _) => with_links(project, target, |links| {
             links.push(ContextLink {
                 id: ContextLinkId::new(),
                 kind,
@@ -189,11 +183,14 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 label: String::new(),
             });
         }),
-        Slot::NewIoValue(direction) => {
-            let EntityId::System(owner) = target else {
-                return None;
-            };
-            let (name, spec) = split_typed(project, labels, target, text)?;
+        (Slot::NewOption, _) => with_options(project, target, |options| {
+            options.push(MetadataOption {
+                id: MetadataOptionId::new(),
+                label: text.to_owned(),
+            });
+        }),
+        (Slot::NewIoValue(direction), EntityId::System(owner)) => {
+            let (name, spec) = split_name_and_type(project, labels, target, text)?;
             let last = project.io_values(owner, direction).last().map(|v| v.order);
             create(IoValue {
                 id: IoValueId::new(),
@@ -203,20 +200,11 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 description: String::new(),
                 comment: String::new(),
                 spec,
-                order: next(last),
+                order: order_after(last),
             })
         }
-        Slot::NewOption => with_options(project, target, |options| {
-            options.push(MetadataOption {
-                id: MetadataOptionId::new(),
-                label: text.to_owned(),
-            });
-        }),
-        Slot::NewAttribute => {
-            let EntityId::Class(class) = target else {
-                return None;
-            };
-            let (name, spec) = split_typed(project, labels, target, text)?;
+        (Slot::NewAttribute, EntityId::Class(class)) => {
+            let (name, spec) = split_name_and_type(project, labels, target, text)?;
             let last = project.attributes_of(class).last().map(|a| a.order);
             create(Attribute {
                 id: AttributeId::new(),
@@ -224,14 +212,11 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 name,
                 description: String::new(),
                 spec,
-                order: next(last),
+                order: order_after(last),
                 comment: String::new(),
             })
         }
-        Slot::NewMethod => {
-            let EntityId::Class(class) = target else {
-                return None;
-            };
+        (Slot::NewMethod, EntityId::Class(class)) => {
             // « calculer() » et « calculer » désignent la même méthode.
             let name = text.strip_suffix("()").unwrap_or(text).to_owned();
             let last = project.methods_of(class).last().map(|m| m.order);
@@ -240,15 +225,12 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 class,
                 name,
                 description: String::new(),
-                order: next(last),
+                order: order_after(last),
                 comment: String::new(),
             })
         }
-        Slot::NewParameter => {
-            let EntityId::Method(method) = target else {
-                return None;
-            };
-            let (name, spec) = split_typed(project, labels, target, text)?;
+        (Slot::NewParameter, EntityId::Method(method)) => {
+            let (name, spec) = split_name_and_type(project, labels, target, text)?;
             let last = project.parameters_of(method).last().map(|p| p.order);
             create(Parameter {
                 id: ParameterId::new(),
@@ -256,14 +238,11 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 name,
                 description: String::new(),
                 spec,
-                order: next(last),
+                order: order_after(last),
                 comment: String::new(),
             })
         }
-        Slot::NewField | Slot::NewOwnField => {
-            let EntityId::System(owner) = target else {
-                return None;
-            };
+        (Slot::NewField | Slot::NewOwnField, EntityId::System(owner)) => {
             let scope = match slot {
                 Slot::NewOwnField => MetadataScope::Own,
                 _ => MetadataScope::Descendants,
@@ -277,15 +256,17 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 kind: MetadataKind::FreeText,
                 scope,
                 required: false,
-                order: next(last),
+                order: order_after(last),
             })
         }
+        // Ce champ n'existe pas sur cet élément.
+        _ => None,
     }
 }
 
 /// Faux si le genre du système n'a plus ce champ : la saisie date d'avant un changement de genre,
 /// l'écrire n'aurait pas d'effet ou serait refusé.
-fn admits(project: &Project, target: EntityId, slot: Slot) -> bool {
+fn accepts_slot(project: &Project, target: EntityId, slot: Slot) -> bool {
     let EntityId::System(id) = target else {
         return true;
     };
@@ -303,7 +284,7 @@ fn admits(project: &Project, target: EntityId, slot: Slot) -> bool {
     }
 }
 
-fn next(last: Option<i32>) -> i32 {
+fn order_after(last: Option<i32>) -> i32 {
     last.map_or(0, |order| order.saturating_add(1))
 }
 
@@ -313,7 +294,7 @@ fn create(entity: impl Into<Entity>) -> Option<Command> {
 
 /// Crée ou remplace ; rien si l'élément est déjà ainsi. Un retour vidé de tout contenu disparaît :
 /// la méthode ne renvoie plus rien.
-fn put(before: Option<Entity>, entity: Entity) -> Option<Command> {
+fn write_command(before: Option<Entity>, entity: Entity) -> Option<Command> {
     let empty_return = matches!(
         &entity,
         Entity::ReturnValue(r)
@@ -328,53 +309,53 @@ fn put(before: Option<Entity>, entity: Entity) -> Option<Command> {
     }
 }
 
+/// Un retour n'existe dans le projet qu'une fois décrit : on part alors d'un retour vide.
 fn default_return_value(project: &Project, id: EntityId) -> Option<Entity> {
-    match id {
-        EntityId::ReturnValue(method) => project.method(method).map(|_| {
-            Entity::ReturnValue(ReturnValue {
-                method,
-                description: String::new(),
-                spec: TypeSpec::default(),
-                comment: String::new(),
-            })
-        }),
-        _ => None,
-    }
+    let EntityId::ReturnValue(method) = id else {
+        return None;
+    };
+    project.method(method)?;
+    Some(Entity::ReturnValue(ReturnValue {
+        method,
+        description: String::new(),
+        spec: TypeSpec::default(),
+        comment: String::new(),
+    }))
 }
 
+/// Le texte que ce champ écrit dans l'élément ; `None` si l'élément n'a pas ce champ.
 fn text_of(entity: &mut Entity, slot: Slot) -> Option<&mut String> {
-    Some(match (entity, slot) {
-        (Entity::System(e), Slot::Name) => &mut e.name,
-        (Entity::System(e), Slot::Description) => &mut e.description,
-        (Entity::System(e), Slot::Comment) => &mut e.comment,
-        (Entity::System(e), Slot::Input) => &mut e.input,
-        (Entity::System(e), Slot::Output) => &mut e.output,
-        (Entity::System(e), Slot::Schedule) => &mut e.schedule,
-        (Entity::System(e), Slot::Recurrence) => &mut e.recurrence,
-        (Entity::System(e), Slot::Route) => &mut e.route,
-        (Entity::System(e), Slot::Destination) => &mut e.destination,
-        (Entity::MetadataField(e), Slot::Name) => &mut e.name,
-        (Entity::MetadataField(e), Slot::Description) => &mut e.description,
-        (Entity::Class(e), Slot::Name) => &mut e.name,
-        (Entity::Class(e), Slot::Description) => &mut e.description,
-        (Entity::Class(e), Slot::Comment) => &mut e.comment,
-        (Entity::Attribute(e), Slot::Name) => &mut e.name,
-        (Entity::Attribute(e), Slot::Description) => &mut e.description,
-        (Entity::Attribute(e), Slot::Comment) => &mut e.comment,
-        (Entity::Method(e), Slot::Name) => &mut e.name,
-        (Entity::Method(e), Slot::Description) => &mut e.description,
-        (Entity::Method(e), Slot::Comment) => &mut e.comment,
-        (Entity::Parameter(e), Slot::Name) => &mut e.name,
-        (Entity::Parameter(e), Slot::Description) => &mut e.description,
-        (Entity::Parameter(e), Slot::Comment) => &mut e.comment,
-        (Entity::IoValue(e), Slot::Name) => &mut e.name,
-        (Entity::IoValue(e), Slot::Description) => &mut e.description,
-        (Entity::IoValue(e), Slot::Comment) => &mut e.comment,
-        (Entity::Dependency(e), Slot::Description) => &mut e.description,
-        (Entity::ReturnValue(e), Slot::Description) => &mut e.description,
-        (Entity::ReturnValue(e), Slot::Comment) => &mut e.comment,
-        _ => return None,
-    })
+    let (name, description, comment) = match entity {
+        Entity::System(e) => {
+            return Some(match slot {
+                Slot::Name => &mut e.name,
+                Slot::Description => &mut e.description,
+                Slot::Comment => &mut e.comment,
+                Slot::Input => &mut e.input,
+                Slot::Output => &mut e.output,
+                Slot::Schedule => &mut e.schedule,
+                Slot::Recurrence => &mut e.recurrence,
+                Slot::Route => &mut e.route,
+                Slot::Destination => &mut e.destination,
+                _ => return None,
+            });
+        }
+        Entity::Class(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::Attribute(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::Method(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::Parameter(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::IoValue(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::ReturnValue(e) => (None, &mut e.description, Some(&mut e.comment)),
+        Entity::MetadataField(e) => (Some(&mut e.name), &mut e.description, None),
+        Entity::Dependency(e) => (None, &mut e.description, None),
+        Entity::MetadataValue(_) => return None,
+    };
+    match slot {
+        Slot::Name => name,
+        Slot::Description => Some(description),
+        Slot::Comment => comment,
+        _ => None,
+    }
 }
 
 /// Système de l'élément qui porte un type : celui de sa classe, ou le propriétaire d'une entrée
@@ -399,7 +380,7 @@ pub fn with_links(
         Entity::Class(e) => edit(&mut e.links),
         _ => return None,
     }
-    put(Some(before), entity)
+    write_command(Some(before), entity)
 }
 
 /// Modifie le type ou le passage d'un attribut, d'un paramètre ou d'un retour.
@@ -419,7 +400,7 @@ pub fn with_type_spec(
         Entity::IoValue(e) => &mut e.spec,
         _ => return None,
     });
-    put(before, entity)
+    write_command(before, entity)
 }
 
 /// Modifie les options d'un champ de métadonnées de type liste.
@@ -437,11 +418,11 @@ pub fn with_options(
         }) => edit(options),
         _ => return None,
     }
-    put(Some(before), entity)
+    write_command(Some(before), entity)
 }
 
 /// « quantité: u32 » crée d'un coup le nom et le type.
-fn split_typed(
+fn split_name_and_type(
     project: &Project,
     labels: &ClassLabels,
     owner: EntityId,
