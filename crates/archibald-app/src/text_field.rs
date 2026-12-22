@@ -107,7 +107,10 @@ impl<'a> Field<'a> {
             edit = edit.font(font);
         }
         let margin = if self.strong {
-            edit = edit.font(egui::FontId::new(18.0, archibald_canvas::theme::display()));
+            edit = edit.font(egui::FontId::new(
+                18.0,
+                archibald_canvas::theme::title_font(),
+            ));
             egui::Margin::symmetric(10, 6)
         } else {
             widgets::field_margin()

@@ -175,10 +175,10 @@ proptest! {
         check_kinds(transaction.project());
 
         let none = Resolutions::new();
-        let forward = merge(&base, &log.net(), &none).expect("aucune divergence");
+        let forward = merge(&base, &log.net_effect(), &none).expect("aucune divergence");
         prop_assert_eq!(&check_merged(&base, &forward), transaction.project());
 
-        let net = log.net();
+        let net = log.net_effect();
         let mut choices = choices.into_iter().cycle();
         let mut resolutions = Resolutions::new();
         let mut rounds = 0;

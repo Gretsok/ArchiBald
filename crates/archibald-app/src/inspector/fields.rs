@@ -34,7 +34,7 @@ impl View<'_> {
     }
 
     fn field_list(&mut self, ui: &mut Ui, owner: SystemId, scope: MetadataScope) {
-        let fields = self.project.fields_of(owner, scope);
+        let fields = self.project.fields_with_scope(owner, scope);
         let ids: Vec<_> = fields
             .iter()
             .map(|f| EntityId::MetadataField(f.id))

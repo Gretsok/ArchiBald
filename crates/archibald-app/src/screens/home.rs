@@ -14,7 +14,7 @@ use crate::{
     top_bar::preferences_menu,
     widgets::{self, Look},
 };
-use archibald_canvas::theme::{self, Palette, motion::QUICK};
+use archibald_canvas::theme::{self, Palette, motion::QUICK_DURATION};
 use archibald_i18n::Lang;
 use archibald_store::{Location, PostgresConfig};
 use egui::{
@@ -685,7 +685,7 @@ fn recent_card(
     let popup: Option<egui::Id> = ui.data(|d| d.get_temp(more_id));
     let menu_open = popup.is_some_and(|popup| Popup::is_id_open(&ctx, popup));
     let hot = enabled && (ui.rect_contains_pointer(rect) || menu_open);
-    let hover = motion::toggle(&ctx, ui.scope_id().with("hover"), hot, QUICK);
+    let hover = motion::toggle(&ctx, ui.scope_id().with("hover"), hot, QUICK_DURATION);
     let press = motion::press_scale(&ctx, response.id, response.is_pointer_button_down_on());
     let arrive = theme::motion::ease_out(arrival);
     let lift = -2.0 * hover + 10.0 * (1.0 - arrive);
@@ -714,7 +714,7 @@ fn recent_card(
 
             let tile =
                 Rect::from_center_size(pos2(main.left() + 32.0, main.center().y), vec2(36.0, 36.0));
-            let tint = palette.table.lerp_to_gamma(palette.halo(), hover);
+            let tint = palette.table.lerp_to_gamma(palette.selection_halo(), hover);
             painter.rect_filled(tile, theme::RADIUS_CONTROL, tint);
             let icon = match recent.location {
                 SavedLocation::Sqlite { .. } => Icon::System,
@@ -738,7 +738,7 @@ fn recent_card(
                 let galley = text.into_galley(ui, Some(TextWrapMode::Truncate), width, font);
                 ui.painter().galley(at, galley, color);
             };
-            let title = FontId::new(15.0, theme::display());
+            let title = FontId::new(15.0, theme::title_font());
             paint_text(
                 pos2(left, top),
                 &name,

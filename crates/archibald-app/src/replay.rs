@@ -7,8 +7,8 @@
 use crate::{diff::ProjectDiff, settings::Speed};
 use archibald_canvas::ChangeMark;
 use archibald_core::{
-    Change, ChangeSet, Command, Entity, EntityId, Position, Project, Step, StepKind, SystemId,
-    Workspace, story,
+    Change, ChangeSet, Command, Entity, EntityId, Position, Project, StoryStep, StoryStepKind,
+    SystemId, Workspace, steps_between,
 };
 use archibald_export::display_name;
 use archibald_i18n::Lang;
@@ -34,7 +34,7 @@ const GRAPH_LOOKAHEAD: usize = 4;
 /// Une étape, telle que la liste la montre. Le nom est retenu : l'élément peut avoir disparu depuis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedChange {
-    pub kind: StepKind,
+    pub kind: StoryStepKind,
     pub subject: EntityId,
     name: ChangeName,
 }
@@ -46,13 +46,13 @@ enum ChangeName {
 }
 
 impl ListedChange {
-    fn new(before: &Project, after: &Project, step: &Step) -> Self {
+    fn new(before: &Project, after: &Project, step: &StoryStep) -> Self {
         // Ce qui est supprimé n'existe plus que dans l'ancien projet.
         let system_name = |id: SystemId| {
             let found = after.system(id).or_else(|| before.system(id));
             found.map_or_else(String::new, |s| s.name.clone())
         };
-        let find = |id| after.get(id).or_else(|| before.get(id));
+        let find = |id| after.entity(id).or_else(|| before.entity(id));
         let name = match find(step.subject) {
             Some(Entity::System(system)) => ChangeName::Single(system.name),
             Some(Entity::Class(class)) => ChangeName::Single(class.name),
@@ -83,7 +83,7 @@ pub struct ChangeBatch {
     /// Époque de la session où le projet est arrivé.
     pub epoch: u64,
     pub diff: ProjectDiff,
-    steps: Vec<Step>,
+    steps: Vec<StoryStep>,
     /// Les mêmes étapes, telles que la liste les montre.
     changes: Vec<ListedChange>,
     /// Le projet d'avant la première étape.
@@ -94,7 +94,7 @@ pub struct ChangeBatch {
 
 impl ChangeBatch {
     pub fn new(epoch: u64, before: Project, after: &Project, from_base: bool) -> Self {
-        let steps = story(&before, after);
+        let steps = steps_between(&before, after);
         let listed = |step| ListedChange::new(&before, after, step);
         Self {
             epoch,
@@ -140,7 +140,7 @@ enum Scene {
 pub enum ReplayEvent {
     /// La suite se passe dans ce graphe.
     GraphChanged(SystemId),
-    StepPlayed(Box<Step>),
+    StepPlayed(Box<StoryStep>),
     /// Tout est à jour. `first_time` : faux si un lot suivant avait relancé la même lecture.
     Finished {
         first_time: bool,
@@ -171,7 +171,7 @@ struct Playback {
     changes: Vec<ListedChange>,
     /// Combien de `changes` sont déjà visibles.
     played_count: usize,
-    queue: VecDeque<Step>,
+    queue: VecDeque<StoryStep>,
     /// Écart entre deux étapes à vitesse normale, fixé à l'arrivée de chaque lot.
     step_gap: f64,
     next_step_at: Option<f64>,
@@ -200,7 +200,7 @@ impl Playback {
     /// Applique l'étape à la scène. Dans une transaction, tient aussi les marques à jour, telles
     /// qu'elles seront à la fin : ce qui est supprimé reste montré, sinon le graphe changerait
     /// d'aspect au moment de rendre la main au vrai projet.
-    fn apply_step(&mut self, step: &Step) {
+    fn apply_step(&mut self, step: &StoryStep) {
         let Scene::Playing(project) = &mut self.scene else {
             return;
         };
@@ -211,7 +211,7 @@ impl Playback {
         let changed_ids = || step.changes.0.iter().filter_map(Change::entity_id);
         // Créé puis supprimé dans la transaction : il n'en reste rien.
         let vanishes = changed_ids().any(|id| self.marks.get(&id) == Some(&ChangeMark::Added));
-        if step.kind == StepKind::Removed && !vanishes {
+        if step.kind == StoryStepKind::Removed && !vanishes {
             let removed = changed_ids().map(|id| (id, ChangeMark::Removed));
             self.marks.extend(removed);
             return;
@@ -239,7 +239,7 @@ impl Playback {
             .marks
             .iter()
             .filter(|(_, m)| **m == ChangeMark::Removed);
-        let still_shown: Vec<_> = removed.filter_map(|(id, _)| project.get(*id)).collect();
+        let still_shown: Vec<_> = removed.filter_map(|(id, _)| project.entity(*id)).collect();
         if !still_shown.is_empty() && !project.is_valid() {
             let deletions = still_shown.into_iter().map(Change::deleted);
             project.apply(&ChangeSet(deletions.collect()));
@@ -458,12 +458,11 @@ impl Replay {
     }
 
     /// Ce qui reste à voir arriver dans ce graphe, si la vue suit.
-    pub fn upcoming_steps_in(&self, graph: SystemId) -> impl Iterator<Item = &Step> {
+    pub fn upcoming_steps_in(&self, graph: SystemId) -> impl Iterator<Item = &StoryStep> {
         let follows = self.playback.follows_changes;
-        self.playback
-            .queue
-            .iter()
-            .filter(move |step| follows && step.graph == graph && step.kind != StepKind::Removed)
+        self.playback.queue.iter().filter(move |step| {
+            follows && step.graph == graph && step.kind != StoryStepKind::Removed
+        })
     }
 
     /// Va au résultat. `None` si l'on y est déjà ; sinon le nombre d'étapes passées.
@@ -590,12 +589,12 @@ impl Replay {
         let Some(scene) = self.scene() else {
             return false;
         };
-        let is_gone = |id: EntityId| actual.get(id).is_none();
+        let is_gone = |id: EntityId| actual.entity(id).is_none();
         match command {
             Command::Batch(commands) => {
                 (commands.iter()).any(|command| self.is_command_outdated(command, actual))
             }
-            Command::Update(entity) => scene.get(entity.id()) != actual.get(entity.id()),
+            Command::Update(entity) => scene.entity(entity.id()) != actual.entity(entity.id()),
             Command::MoveNodes(moves) => moves.iter().any(|(node, _)| is_gone((*node).into())),
             Command::Delete(ids) => {
                 let changes_soon = |id: EntityId| {
@@ -615,7 +614,7 @@ impl Replay {
 }
 
 /// Où se passe cette étape dans son graphe, si elle porte sur un nœud.
-pub fn position_of_step(step: &Step) -> Option<Position> {
+pub fn position_of_step(step: &StoryStep) -> Option<Position> {
     let position = |change: &Change| match change.after.as_ref().or(change.before.as_ref())? {
         Entity::System(e) if step.subject == EntityId::System(e.id) => Some(e.position),
         Entity::Class(e) if step.subject == EntityId::Class(e.id) => Some(e.position),

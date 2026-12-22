@@ -169,7 +169,7 @@ fn write_system_branch(
         return;
     }
     let own = project.own_fields(id).into_iter().map(|f| (f, ", own"));
-    let passed = project.fields_defined_by(id).into_iter();
+    let passed = project.fields_transmitted_by(id).into_iter();
     for (f, scope) in own.chain(passed.map(|f| (f, ""))) {
         let kind = match &f.kind {
             MetadataKind::FreeText => "text".into(),
@@ -303,7 +303,7 @@ pub fn diagnostic_json(project: &Project, diagnostic: &Diagnostic, lang: Lang) -
             Severity::Warning => "warning",
             Severity::Error => "error",
         },
-        "message": one_line(&archibald_export::describe(project, diagnostic, lang), 300),
+        "message": one_line(&archibald_export::describe_diagnostic(project, diagnostic, lang), 300),
         "target": entity_json(project, diagnostic.target),
     })
 }
@@ -337,7 +337,7 @@ fn without_position(entity: Entity) -> Entity {
 }
 
 fn get_without_position(project: &Project, id: EntityId) -> Option<Entity> {
-    project.get(id).map(without_position)
+    project.entity(id).map(without_position)
 }
 
 /// Changements entre deux états, en phrases courtes.
@@ -353,7 +353,7 @@ pub fn describe_differences(before: &Project, after: &Project) -> Vec<String> {
         out.push(format!("{verb} {}", describe_entity(after, id)));
     }
     for id in before.entities().iter().map(Entity::id) {
-        if after.get(id).is_none() {
+        if after.entity(id).is_none() {
             out.push(format!("deleted {}", describe_entity(before, id)));
         }
     }
@@ -400,7 +400,7 @@ pub fn describe_changes(changes: &ChangeSet, names: &[&Project]) -> Vec<String> 
             }
             _ => "modified",
         };
-        let known = names.iter().find(|p| p.get(id).is_some());
+        let known = names.iter().find(|p| p.entity(id).is_some());
         let what = match known {
             Some(project) => describe_without_id(project, id),
             None => {
@@ -481,7 +481,7 @@ fn write_node_line(out: &mut String, project: &Project, system: &System, level: 
 
 /// Les références d'un système ; pour une référence, sa cible et les autres renvois vers elle.
 pub fn references_json(project: &Project, system: SystemId) -> Value {
-    let target = project.resolve(system);
+    let target = project.reference_target_or_self(system);
     let place = |id: SystemId| {
         let mut entry = entity_json(project, EntityId::System(id));
         let parent = project.system(id).and_then(|s| s.parent);

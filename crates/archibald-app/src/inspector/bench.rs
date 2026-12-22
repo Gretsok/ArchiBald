@@ -75,7 +75,7 @@ impl Bench {
                 Action::Reveal(id) => self.revealed.push(id),
                 // Comme l'éditeur : le renvoi mène à sa cible, le même chemin que le double-clic.
                 Action::GoToTarget(reference) => {
-                    let target = self.project().resolve(reference);
+                    let target = self.project().reference_target_or_self(reference);
                     self.revealed.push(EntityId::System(target));
                 }
                 _ => {}
@@ -381,7 +381,7 @@ fn bench(project: Project, subject: Subject, dark: bool) -> Harness<'static, Ben
         .with_max_steps(400)
         .renderer(gpu::renderer())
         .with_context_setup(|ctx| {
-            theme::install(ctx);
+            theme::install_theme(ctx);
             crate::widgets::install(ctx);
             motion::set_enabled(ctx, false);
             super::set_location(
@@ -709,7 +709,7 @@ fn a_class_in_a_collection_adds_the_dependency() {
     h.key_press(egui::Key::Enter);
     h.run();
     let project = h.state().project();
-    assert!(project.dependency_satisfied(refund, shop.orders));
+    assert!(project.can_use_types_of(refund, shop.orders));
     assert!(
         project
             .dependencies()

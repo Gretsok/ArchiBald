@@ -50,7 +50,7 @@ pub fn is_named(name: &str, wanted: &str) -> bool {
 /// Pour comparer sans tenir compte de la casse ni des accents : une IA écrit souvent sans eux, ou
 /// les décompose en une lettre et un accent combinant, que le cœur garde.
 pub fn fold(text: &str) -> String {
-    archibald_core::fold(text).replace(|c| matches!(c, '\u{300}'..='\u{36f}'), "")
+    archibald_core::fold_case_and_accents(text).replace(|c| matches!(c, '\u{300}'..='\u{36f}'), "")
 }
 
 #[cfg(test)]

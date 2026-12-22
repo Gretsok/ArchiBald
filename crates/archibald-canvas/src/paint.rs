@@ -676,7 +676,7 @@ impl GraphPainter<'_> {
         if selected {
             out.push(Shape::line(
                 path.clone(),
-                Stroke::new(width + 7.0, p.halo()),
+                Stroke::new(width + 7.0, p.selection_halo()),
             ));
         }
         let stroke = Stroke::new(width, color);
@@ -786,7 +786,7 @@ impl GraphPainter<'_> {
             StrokeKind::Inside,
         )));
         let size = LABEL_SIZE * step_zoom(zoom_step(self.zoom()));
-        let font = FontId::new(size, theme::medium());
+        let font = FontId::new(size, theme::medium_font());
         // Un texte sur deux lignes : chacune centrée sur la flèche.
         let mut job = LayoutJob::simple(text.to_owned(), font, ink, f32::INFINITY);
         job.halign = Align::Center;
@@ -957,7 +957,7 @@ impl GraphPainter<'_> {
 
         // Halo de la sélection, sous la carte : il ne déborde que dehors.
         if lift > 0.0 {
-            let halo = Stroke::new(5.0 * lift, p.halo());
+            let halo = Stroke::new(5.0 * lift, p.selection_halo());
             out.push(shape.stroked(rect, 2.0, halo, StrokeKind::Outside));
         }
         if !removed && zoom >= SHADOW_ZOOM {
@@ -1580,7 +1580,7 @@ impl GraphPainter<'_> {
     fn draw_inner_change_count(&self, center: Pos2, count: usize, out: &mut Vec<Shape>) {
         let p = self.palette;
         let soft = self.sign_scale();
-        let font = FontId::new(11.0 * soft, theme::semibold());
+        let font = FontId::new(11.0 * soft, theme::semibold_font());
         let galley = self
             .painter
             .layout_no_wrap(count.to_string(), font, p.modified);
@@ -1710,7 +1710,7 @@ impl GraphPainter<'_> {
         let radius = self.corner_radius(RADIUS_CARD);
         let shape = Silhouette::new(kind, self.zoom(), radius, 0.0);
         if valid {
-            let halo = Stroke::new(5.0, p.halo());
+            let halo = Stroke::new(5.0, p.selection_halo());
             let ring = Stroke::new(2.0, p.accent);
             let out = [(2.0, halo), (0.0, ring)];
             let out = out.map(|(gap, ink)| shape.stroked(rect, gap, ink, StrokeKind::Outside));
@@ -1735,7 +1735,7 @@ impl GraphPainter<'_> {
     pub fn draw_hint(&self, text: &str, problem: bool) -> Rect {
         let p = self.palette;
         let color = if problem { p.error } else { p.ink };
-        let font = FontId::new(13.0, theme::medium());
+        let font = FontId::new(13.0, theme::medium_font());
         let width = (self.view.width() - 64.0).max(80.0);
         let galley = self.painter.layout(text.to_owned(), font, color, width);
         let size = galley.size() + vec2(32.0, 16.0);

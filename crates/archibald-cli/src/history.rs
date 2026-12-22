@@ -6,12 +6,12 @@ use crate::{
 };
 use archibald_core::{ChangeSet, Conflict, Project, Resolution, Resolutions, merge};
 use archibald_export::{
-    ChangeAction, ChangeLine, describe_changes, describe_conflict, one_line, summarize,
+    ChangeAction, ChangeLine, describe_changes, describe_conflict, one_line, summarize_changes,
 };
 use archibald_i18n::Lang;
 use archibald_store::{
-    Commit, LoggedCommit, Revision, Signature, Store, StoreError, Transaction, TransactionId,
-    TransactionStatus,
+    LoggedCommit, Revision, RevisionChange, Signature, Store, StoreError, Transaction,
+    TransactionId, TransactionStatus,
 };
 use clap::{Args, Subcommand};
 use std::io::Write;
@@ -148,7 +148,7 @@ pub(crate) fn find_transaction(
     opened: &mut OpenProject,
     query: &str,
 ) -> Result<TransactionId, Failure> {
-    let all = opened.with_store(|s| s.transactions(true))?;
+    let all = opened.with_store(|s| s.list_transactions(true))?;
     find_by_id(opened.lang, query, all.iter().map(|t| (t.id.0, t.id)))
 }
 
@@ -236,7 +236,7 @@ fn write_change_lines(lang: Lang, lines: &[ChangeLine], indent: &str, out: &mut 
 /// Texte d'un commit : son message, ou une description de son contenu.
 fn describe_commit(lang: Lang, commit: &LoggedCommit, before: &Project, after: &Project) -> String {
     if commit.signature.message.trim().is_empty() {
-        one_line(&summarize(before, after, &commit.changes, lang))
+        one_line(&summarize_changes(before, after, &commit.changes, lang))
     } else {
         one_line(&commit.signature.message)
     }
@@ -303,7 +303,7 @@ fn describe_title(lang: Lang, t: &Transaction) -> String {
 fn list_transactions(a: &ListArgs, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let mut opened = open_project(&a.common, env, Access::Read)?;
     let lang = opened.lang;
-    let all = opened.with_store(|s| s.transactions(a.all))?;
+    let all = opened.with_store(|s| s.list_transactions(a.all))?;
     if all.is_empty() {
         return print_result(lang, out, &format!("{}\n", lang.tr("export.cli_tx_empty")));
     }
@@ -326,8 +326,8 @@ fn show_transaction(a: &TransactionArgs, env: &Env, out: &mut dyn Write) -> Resu
     let mut opened = open_project(&a.common, env, Access::Read)?;
     let lang = opened.lang;
     let id = find_transaction(&mut opened, &a.id)?;
-    let snap = opened.with_store(|s| s.transaction(id))?;
-    let log = opened.with_store(|s| s.transaction_log(id))?;
+    let snap = opened.with_store(|s| s.read_transaction(id))?;
+    let log = opened.with_store(|s| s.read_transaction_commits(id))?;
     let t = &snap.transaction;
     let labeled = |key: &'static str, value: &str| {
         let args = [("label", lang.tr(key)), ("value", value)];
@@ -385,7 +385,7 @@ fn discard_transaction(
     let mut opened = open_project(&a.common, env, Access::Write)?;
     let lang = opened.lang;
     let id = find_transaction(&mut opened, &a.id)?;
-    opened.with_store(|s| s.discard(id))?;
+    opened.with_store(|s| s.discard_transaction(id))?;
     report(
         out,
         &lang.tr_with("export.cli_discarded", &[("id", &short_id(id.0))]),
@@ -466,11 +466,11 @@ fn merge_into_main_version<V>(
     preferred_side: Option<Resolution>,
     conflict_hint: &'static str,
     read_incoming: impl Fn(&mut OpenProject) -> Result<(ChangeSet, V), Failure>,
-    write: impl Fn(&mut Store, Revision, &ChangeSet, V) -> Result<Commit, StoreError>,
+    write: impl Fn(&mut Store, Revision, &ChangeSet, V) -> Result<RevisionChange, StoreError>,
 ) -> Result<Option<i64>, Failure> {
     for _ in 0..ATTEMPTS {
         let (changes, version) = read_incoming(opened)?;
-        let main = opened.with_store(|s| s.load())?;
+        let main = opened.with_store(|s| s.read_project())?;
         let merged = match merge_resolving(&main.project, &changes, preferred_side) {
             Ok(merged) => merged,
             Err(conflicts) => {
@@ -527,7 +527,7 @@ fn apply_transaction(a: &ApplyArgs, env: &Env, out: &mut dyn Write) -> Result<i3
         a.conflicts.preferred_side(),
         "export.cli_conflict_hint_apply",
         |opened| {
-            let snapshot = opened.with_store(|s| s.transaction(id))?;
+            let snapshot = opened.with_store(|s| s.read_transaction(id))?;
             match snapshot.transaction.status {
                 TransactionStatus::Applied | TransactionStatus::Discarded => {
                     Err(lang.tr("export.cli_tx_closed").to_owned())
@@ -537,7 +537,9 @@ fn apply_transaction(a: &ApplyArgs, env: &Env, out: &mut dyn Write) -> Result<i3
                 }
             }
         },
-        |store, main, merged, commits| store.apply(id, commits, main, merged, &signature),
+        |store, main, merged, commits| {
+            store.apply_transaction(id, commits, main, merged, &signature)
+        },
     )?;
     Ok(report_merge(
         lang,
@@ -577,7 +579,7 @@ pub(crate) fn revert_commit(
     let lang = opened.lang;
     let commit = find_commit(&mut opened, &a.commit)?;
     let id = commit.id.0;
-    let undo = commit.changes.net().inverse();
+    let undo = commit.changes.net_effect().inverse();
     let message = a.message.clone().unwrap_or_else(|| {
         // Texte du commit annulé : son message, sinon sa description.
         let after = &opened.snapshot.project;

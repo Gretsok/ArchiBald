@@ -78,21 +78,21 @@ impl Fragment {
 
         let mut entities: Vec<Entity> = Vec::new();
         for id in &systems {
-            entities.extend(project.get(EntityId::System(*id)));
+            entities.extend(project.entity(EntityId::System(*id)));
             for scope in [MetadataScope::Descendants, MetadataScope::Own] {
-                let fields = project.fields_of(*id, scope).into_iter();
+                let fields = project.fields_with_scope(*id, scope).into_iter();
                 entities.extend(fields.cloned().map(Entity::from));
             }
         }
         for id in &classes {
-            entities.extend(project.get(EntityId::Class(*id)));
+            entities.extend(project.entity(EntityId::Class(*id)));
             let attributes = project.attributes_of(*id).into_iter();
             entities.extend(attributes.cloned().map(Entity::from));
             for method in project.methods_of(*id) {
                 entities.push(method.clone().into());
                 let parameters = project.parameters_of(method.id).into_iter();
                 entities.extend(parameters.cloned().map(Entity::from));
-                entities.extend(project.get(EntityId::ReturnValue(method.id)));
+                entities.extend(project.entity(EntityId::ReturnValue(method.id)));
             }
         }
         for id in &systems {
@@ -145,11 +145,11 @@ impl Fragment {
         if self.cut && self.origin == project.root() {
             let present: Vec<_> = (self.nodes.iter().copied())
                 .filter(|n| *n != NodeId::System(project.root()))
-                .filter(|n| project.get((*n).into()).is_some())
+                .filter(|n| project.entity((*n).into()).is_some())
                 .collect();
             if !present.is_empty() {
                 return Some(PasteOutcome {
-                    command: relocate(project, &present, graph, at),
+                    command: move_nodes_command(project, &present, graph, at),
                     nodes: present,
                     moved: true,
                 });
@@ -188,9 +188,14 @@ impl Fragment {
 
 /// Déplace ces nœuds dans `graph` en une étape d'annulation, le coin haut-gauche de l'ensemble
 /// en `at` : leurs écarts sont conservés.
-pub fn relocate(project: &Project, nodes: &[NodeId], graph: SystemId, at: Position) -> Command {
+pub fn move_nodes_command(
+    project: &Project,
+    nodes: &[NodeId],
+    graph: SystemId,
+    at: Position,
+) -> Command {
     let mut entities: Vec<_> = (nodes.iter())
-        .filter_map(|n| project.get((*n).into()))
+        .filter_map(|n| project.entity((*n).into()))
         .collect();
     let shift = Shift::new(entities.iter().filter_map(Entity::position), at);
     for entity in &mut entities {

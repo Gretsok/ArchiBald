@@ -129,7 +129,7 @@ impl NewNode {
 
 /// Ce qu'on peut créer dans le graphe de `graph`, selon les règles de son genre : rien n'est
 /// proposé qui serait refusé.
-pub fn creatable(project: &Project, graph: SystemId) -> Vec<NewNode> {
+pub fn creatable_nodes(project: &Project, graph: SystemId) -> Vec<NewNode> {
     let Some(kind) = project.system(graph).map(|s| s.kind) else {
         return Vec::new();
     };
@@ -145,7 +145,7 @@ impl CanvasState {
     /// demande son nom. Là où un système classique est refusé (dans un système externe), crée le
     /// premier genre permis ; rien si aucun ne l'est.
     pub fn create_system(&mut self, input: &CanvasInput<'_>) -> Vec<CanvasEvent> {
-        let allowed = creatable(input.project, input.graph);
+        let allowed = creatable_nodes(input.project, input.graph);
         let found = allowed
             .into_iter()
             .find(|n| matches!(n, NewNode::System(_)));
@@ -170,7 +170,7 @@ impl CanvasState {
         new: NewNode,
         at: Pos2,
     ) -> Vec<CanvasEvent> {
-        if !creatable(input.project, input.graph).contains(&new) {
+        if !creatable_nodes(input.project, input.graph).contains(&new) {
             return Vec::new();
         }
         if new == NewNode::System(SystemKind::Reference) {
@@ -205,7 +205,10 @@ impl CanvasState {
         if link_problem(input.project, from, NodeId::System(to)).is_some() {
             return Vec::new();
         }
-        let (from, to) = (input.project.resolve(from), input.project.resolve(to));
+        let (from, to) = (
+            input.project.reference_target_or_self(from),
+            input.project.reference_target_or_self(to),
+        );
         let dependency = Dependency {
             id: DependencyId::new(),
             from,
@@ -280,7 +283,10 @@ pub(crate) fn link_problem(project: &Project, from: SystemId, to: NodeId) -> Opt
     let NodeId::System(to) = to else {
         return Some("canvas.link_to_class");
     };
-    let (from, to) = (project.resolve(from), project.resolve(to));
+    let (from, to) = (
+        project.reference_target_or_self(from),
+        project.reference_target_or_self(to),
+    );
     // Une référence sans cible ne représente plus rien.
     let lost = |id| {
         project
@@ -449,11 +455,11 @@ mod tests {
         let (root_id, ib, ia) = (root.id, bank.id, action.id);
         let project =
             Project::from_entities([root.into(), bank.into(), action.into()]).expect("racine");
-        assert_eq!(creatable(&project, root_id), NewNode::ALL);
+        assert_eq!(creatable_nodes(&project, root_id), NewNode::ALL);
         assert_eq!(
-            creatable(&project, ib),
+            creatable_nodes(&project, ib),
             [NewNode::System(SystemKind::Action)]
         );
-        assert!(creatable(&project, ia).is_empty());
+        assert!(creatable_nodes(&project, ia).is_empty());
     }
 }

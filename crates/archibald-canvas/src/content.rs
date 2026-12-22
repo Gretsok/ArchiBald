@@ -387,7 +387,7 @@ impl ContentReader<'_> {
         // Tous les enfants d'un système partagent la même liste de champs hérités ; chacun y ajoute
         // les siens.
         let mut inherited = project.fields_inherited_by(self.graph);
-        inherited.extend(project.fields_defined_by(self.graph));
+        inherited.extend(project.fields_transmitted_by(self.graph));
         let node = |s: &System| {
             let own = project.own_fields(s.id);
             let metadata = inherited
@@ -595,7 +595,7 @@ impl ContentReader<'_> {
         // Une référence plus proche de `s` que son ancêtre visible le représente mieux : la
         // dépendance va à « Comptabilité » plutôt qu'au « Back-office » qui la contient.
         let place = |s: SystemId| {
-            let visible = self.project.visible_in(self.graph, s);
+            let visible = self.project.node_representing(self.graph, s);
             if visible == Some(s) {
                 return Some((s, true));
             }
@@ -676,11 +676,11 @@ impl ContentReader<'_> {
             let node = if system == self.graph {
                 NodeId::Class(class)
             } else {
-                NodeId::System(self.project.visible_in(self.graph, system)?)
+                NodeId::System(self.project.node_representing(self.graph, system)?)
             };
             rank.get(&node).copied()
         };
-        let members = (self.project.type_references())
+        let members = (self.project.class_member_type_uses())
             .map(|(member, class, aimed)| (member, NodeId::Class(class), aimed));
         // Entrées et sorties d'une action : une flèche par classe visée, comme un attribut.
         let io_values = self.project.all_io_values().flat_map(|v| {

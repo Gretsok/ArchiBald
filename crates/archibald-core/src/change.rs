@@ -53,7 +53,7 @@ impl ChangeSet {
     ///
     /// Seule exception à cet ordre : deux dépendances qui ont échangé leurs extrémités, impossible
     /// à écrire en un changement chacune. [`merge`](crate::merge) sait le faire.
-    pub fn net(&self) -> Self {
+    pub fn net_effect(&self) -> Self {
         let changes: Vec<_> = (self.initial_and_final_states().into_values())
             .filter(|(before, after)| before != after)
             .map(|(before, after)| Change {

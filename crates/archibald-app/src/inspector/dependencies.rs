@@ -32,7 +32,9 @@ impl View<'_> {
                 .filter(|d| if outgoing { d.from } else { d.to } == system.id)
                 .collect();
             let other = |d: &&Dependency| if outgoing { d.to } else { d.from };
-            found.sort_by_cached_key(|d| crate::rank::fold(&self.system_name(other(d))));
+            found.sort_by_cached_key(|d| {
+                crate::rank::fold_case_and_accents(&self.system_name(other(d)))
+            });
             found
         };
         let (outgoing, incoming) = (sorted(true), sorted(false));

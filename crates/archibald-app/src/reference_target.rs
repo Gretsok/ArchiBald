@@ -71,7 +71,11 @@ impl ReferenceTargetDialog {
             .filter_map(|(row, name)| Some((rank::rank(&self.filter, name)?, row, name.as_str())))
             .collect();
         found.sort_by_cached_key(|(score, row, name)| {
-            (row.refused.is_some(), *score, rank::fold(name))
+            (
+                row.refused.is_some(),
+                *score,
+                rank::fold_case_and_accents(name),
+            )
         });
         found
             .into_iter()

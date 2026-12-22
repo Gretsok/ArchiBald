@@ -13,7 +13,7 @@ use crate::{
     widgets::{self, Look},
 };
 use archibald_canvas::{
-    DraggedNodes, NewNode, creatable, move_into,
+    DraggedNodes, NewNode, creatable_nodes, move_into_system_command,
     theme::{self, Palette},
 };
 use archibald_core::{ClassKind, EntityId, Project, SystemId, SystemKind};
@@ -100,8 +100,8 @@ impl TopBar<'_> {
             .collect();
         path.reverse();
 
-        let font = FontId::new(13.5, theme::medium());
-        let current_font = FontId::new(13.5, theme::semibold());
+        let font = FontId::new(13.5, theme::medium_font());
+        let current_font = FontId::new(13.5, theme::semibold_font());
         let last = path.len() - 1;
         let galleys: Vec<_> = path
             .iter()
@@ -181,7 +181,9 @@ impl TopBar<'_> {
             x += width;
             let response = breadcrumb_segment(ui, rect, name, &galleys[index], current, palette);
             if !current && let Some(dragged) = response.dnd_release_payload::<DraggedNodes>() {
-                out.push(Action::Execute(move_into(project, &dragged.0, *id)));
+                out.push(Action::Execute(move_into_system_command(
+                    project, &dragged.0, *id,
+                )));
             }
             if response.clicked() {
                 out.push(if current {
@@ -283,7 +285,7 @@ impl TopBar<'_> {
     /// Les autres genres de nœuds permis dans le graphe ouvert : la liste, l'ordre et les mots du
     /// menu du graphe (`creatable`), sans les deux qui ont leur bouton.
     fn new_node_menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {
-        let others: Vec<NewNode> = creatable(self.project, self.graph)
+        let others: Vec<NewNode> = creatable_nodes(self.project, self.graph)
             .into_iter()
             .filter(|new| {
                 !matches!(
@@ -334,7 +336,7 @@ impl TopBar<'_> {
             let name = newer_text.clone();
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_label(name));
-            let font = FontId::new(10.5, theme::semibold());
+            let font = FontId::new(10.5, theme::semibold_font());
             let galley = ui.painter().layout_no_wrap(n.clone(), font, palette.panel);
             let size = vec2((galley.size().x + 8.0).max(16.0), 16.0);
             let center = pos2(response.rect.right() - 2.0, response.rect.top() + 2.0);

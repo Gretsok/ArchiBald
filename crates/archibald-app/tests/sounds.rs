@@ -91,7 +91,7 @@ fn moving_into_a_system_drops() {
     let mut app = App::shop(Options::default());
     let node = NodeId::System(ai::system(app.project(), "Paiement").id);
     let orders = ai::system(app.project(), "Commandes").id;
-    let into = archibald_canvas::move_into(app.project(), &[node], orders);
+    let into = archibald_canvas::move_into_system_command(app.project(), &[node], orders);
     app.perform_and_wait(Action::Execute(into));
     assert_eq!(ai::system(app.project(), "Paiement").parent, Some(orders));
     assert_eq!(app.take_cues(), [Cue::Drop]);

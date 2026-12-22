@@ -11,23 +11,26 @@ mod release;
 mod settings;
 
 pub use choose::{
-    Installed, Offer, OfferKind, ProjectRequirement, VersionChoice, VersionLine, VersionRequest,
-    WantedVersion, choose_version, offers,
+    InstalledVersion, ProjectRequirement, ProposedUpdate, UpdateKind, VersionChoice, VersionLine,
+    VersionRequest, WantedVersion, choose_version, find_updates,
 };
-pub use github::{Client, REPOSITORY};
-pub use install::{HOME_VARIABLE, Layout, MANIFEST, Manifest, extract_archive, matches_sha256};
+pub use github::{REPOSITORY, ReleaseClient};
+pub use install::{
+    HOME_VARIABLE, InstallFolder, MANIFEST, Manifest, extract_archive, matches_sha256,
+};
 pub use release::{
-    ArchiveKind, Asset, CHECKSUMS, Family, Platform, Release, expected_sha256, parse_releases,
+    ArchiveKind, Asset, CHECKSUMS, Platform, Release, ReleaseFamily, expected_sha256,
+    parse_releases,
 };
 pub use semver::Version;
-pub use settings::Settings;
+pub use settings::LauncherSettings;
 
 /// Donné par le lanceur à la version qu'il démarre : son dossier, où elle trouve `archibald-mcp`
 /// à confier à une IA et `archibald` pour rouvrir un projet dans une autre version.
-pub const LAUNCHER_VARIABLE: &str = "ARCHIBALD_LAUNCHER";
+pub const LAUNCHER_FOLDER_VARIABLE: &str = "ARCHIBALD_LAUNCHER";
 
 #[derive(Debug, thiserror::Error)]
-pub enum Error {
+pub enum VersionError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("network error: {0}")]
@@ -50,7 +53,7 @@ pub enum Error {
     NoHome,
 }
 
-impl Error {
+impl VersionError {
     /// Le message pour l'utilisateur, dans sa langue. Le détail technique (système, réseau) reste
     /// tel quel : il sert à qui aidera.
     pub fn describe(&self, lang: archibald_i18n::Lang) -> String {
@@ -88,19 +91,19 @@ mod tests {
     fn every_error_is_described_in_every_language() {
         let v = Version::new(0, 3, 1);
         let errors = [
-            Error::Io(std::io::Error::other("disque plein")),
-            Error::Network("timeout".into()),
-            Error::Answer("x".into()),
-            Error::Checksum,
-            Error::NoArchive(v.clone()),
-            Error::Archive("x".into()),
-            Error::Manifest("x".into()),
-            Error::AlreadyInstalled(v.clone()),
-            Error::UnexpectedVersion {
+            VersionError::Io(std::io::Error::other("disque plein")),
+            VersionError::Network("timeout".into()),
+            VersionError::Answer("x".into()),
+            VersionError::Checksum,
+            VersionError::NoArchive(v.clone()),
+            VersionError::Archive("x".into()),
+            VersionError::Manifest("x".into()),
+            VersionError::AlreadyInstalled(v.clone()),
+            VersionError::UnexpectedVersion {
                 expected: v.clone(),
                 found: Version::new(0, 3, 2),
             },
-            Error::NoHome,
+            VersionError::NoHome,
         ];
         for lang in Lang::ALL {
             for error in &errors {
@@ -109,6 +112,10 @@ mod tests {
                 assert!(!text.contains('{'), "{lang:?}: {text}");
             }
         }
-        assert!(Error::Checksum.describe(Lang::Fr).contains("SHA-256"));
+        assert!(
+            VersionError::Checksum
+                .describe(Lang::Fr)
+                .contains("SHA-256")
+        );
     }
 }

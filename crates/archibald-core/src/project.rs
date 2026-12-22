@@ -260,7 +260,7 @@ impl Project {
         self.systems.get(&self.root).map_or("", |s| &s.name)
     }
 
-    pub fn get(&self, id: EntityId) -> Option<Entity> {
+    pub fn entity(&self, id: EntityId) -> Option<Entity> {
         match id {
             EntityId::System(id) => self.system(id).cloned().map(Entity::from),
             EntityId::MetadataField(id) => self.metadata_field(id).cloned().map(Entity::from),
@@ -386,7 +386,7 @@ impl Project {
     }
 
     /// Cible d'une référence ; tout autre système (ou un identifiant inconnu) est rendu tel quel.
-    pub fn resolve(&self, system: SystemId) -> SystemId {
+    pub fn reference_target_or_self(&self, system: SystemId) -> SystemId {
         match self.system(system) {
             Some(System {
                 kind: SystemKind::Reference,
@@ -418,7 +418,7 @@ impl Project {
             }
             let mut children: Vec<_> = self
                 .child_systems(id)
-                .map(|s| (crate::fold(&s.name), s.id))
+                .map(|s| (crate::fold_case_and_accents(&s.name), s.id))
                 .collect();
             children.sort();
             // À l'envers : le premier nom sort le premier de la pile.
@@ -429,7 +429,7 @@ impl Project {
 
     /// Système qui utilise le type porté par `id` : celui de la classe d'un attribut, paramètre ou
     /// retour, ou le propriétaire d'une entrée / sortie.
-    pub fn type_user(&self, id: EntityId) -> Option<SystemId> {
+    pub fn system_using_type(&self, id: EntityId) -> Option<SystemId> {
         match id {
             EntityId::IoValue(id) => self.io_value(id).map(|v| v.owner),
             _ => self
@@ -451,7 +451,7 @@ impl Project {
     }
 
     /// Champs de `owner` d'une portée donnée, dans l'ordre de leur liste.
-    pub fn fields_of(&self, owner: SystemId, scope: MetadataScope) -> Vec<&MetadataField> {
+    pub fn fields_with_scope(&self, owner: SystemId, scope: MetadataScope) -> Vec<&MetadataField> {
         let ids = self.index.fields.of(owner);
         let fields = ids.filter_map(|id| self.metadata_field(id));
         let mut v: Vec<_> = fields.filter(|f| f.scope == scope).collect();
@@ -460,13 +460,13 @@ impl Project {
     }
 
     /// Champs définis par `owner` pour ses descendants : ceux qu'il leur transmet.
-    pub fn fields_defined_by(&self, owner: SystemId) -> Vec<&MetadataField> {
-        self.fields_of(owner, MetadataScope::Descendants)
+    pub fn fields_transmitted_by(&self, owner: SystemId) -> Vec<&MetadataField> {
+        self.fields_with_scope(owner, MetadataScope::Descendants)
     }
 
     /// Champs propres à `system` : lui seul les renseigne, ils ne se transmettent pas.
     pub fn own_fields(&self, system: SystemId) -> Vec<&MetadataField> {
-        self.fields_of(system, MetadataScope::Own)
+        self.fields_with_scope(system, MetadataScope::Own)
     }
 
     pub fn is_reference(&self, system: SystemId) -> bool {
@@ -488,7 +488,7 @@ impl Project {
         owners.reverse();
         owners
             .into_iter()
-            .flat_map(|o| self.fields_defined_by(o))
+            .flat_map(|o| self.fields_transmitted_by(o))
             .collect()
     }
 
@@ -515,7 +515,7 @@ impl Project {
 
     /// Le nœud visible dans le graphe de `graph` qui représente `system` (lui-même ou son
     /// ancêtre enfant direct de `graph`). `None` si `system` est hors de `graph` ou est `graph`.
-    pub fn visible_in(&self, graph: SystemId, system: SystemId) -> Option<SystemId> {
+    pub fn node_representing(&self, graph: SystemId, system: SystemId) -> Option<SystemId> {
         self.ancestors_or_self(system)
             .find(|s| s.parent == Some(graph))
             .map(|s| s.id)
@@ -539,7 +539,9 @@ impl Project {
     /// paramètre ou retour ; classe qui le possède ; classe visée). Une collection donne une ligne
     /// par classe visée. Les entrées et sorties, qui n'appartiennent à aucune classe :
     /// [`Project::type_uses`].
-    pub fn type_references(&self) -> impl Iterator<Item = (EntityId, ClassId, ClassId)> + '_ {
+    pub fn class_member_type_uses(
+        &self,
+    ) -> impl Iterator<Item = (EntityId, ClassId, ClassId)> + '_ {
         let each = |id, owner: Option<ClassId>, spec: &TypeSpec| {
             let targets = owner.map(|_| spec.classes()).unwrap_or_default();
             targets
@@ -563,7 +565,7 @@ impl Project {
     /// (élément typé ; système qui l'utilise ; classe visée).
     pub fn type_uses(&self) -> impl Iterator<Item = (EntityId, SystemId, ClassId)> + '_ {
         let classes = self
-            .type_references()
+            .class_member_type_uses()
             .filter_map(move |(id, owner, target)| Some((id, self.class(owner)?.system, target)));
         let io = self.io_values.values().flat_map(|v| {
             let targets = v.spec.classes().into_iter();
@@ -574,7 +576,7 @@ impl Project {
 
     /// Vrai si `from` a le droit d'utiliser un type de `to` : même système, l'un contient l'autre,
     /// ou une dépendance relie `from` (ou un ancêtre) à `to` (ou un ancêtre).
-    pub fn dependency_satisfied(&self, from: SystemId, to: SystemId) -> bool {
+    pub fn can_use_types_of(&self, from: SystemId, to: SystemId) -> bool {
         if self.is_ancestor_or_self(from, to) || self.is_ancestor_or_self(to, from) {
             return true;
         }

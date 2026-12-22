@@ -2,7 +2,7 @@
 //! défaut : jamais d'erreur au démarrage pour un réglage.
 
 use archibald_i18n::Lang;
-use archibald_sound::{Timbre, Tuning};
+use archibald_sound::{SoundSettings, Timbre};
 use archibald_store::{Location, PostgresConfig};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -111,11 +111,11 @@ pub enum Effects {
 impl Effects {
     pub const ALL: [Self; 3] = [Self::None, Self::Light, Self::Generous];
 
-    pub fn canvas_level(self) -> archibald_canvas::Effects {
+    pub fn canvas_level(self) -> archibald_canvas::EffectsIntensity {
         match self {
-            Self::None => archibald_canvas::Effects::None,
-            Self::Light => archibald_canvas::Effects::Light,
-            Self::Generous => archibald_canvas::Effects::Generous,
+            Self::None => archibald_canvas::EffectsIntensity::None,
+            Self::Light => archibald_canvas::EffectsIntensity::Light,
+            Self::Generous => archibald_canvas::EffectsIntensity::Generous,
         }
     }
 
@@ -374,8 +374,8 @@ impl Settings {
         self.recents.truncate(MAX_RECENTS);
     }
 
-    pub fn sound_tuning(&self) -> Tuning {
-        Tuning {
+    pub fn sound_tuning(&self) -> SoundSettings {
+        SoundSettings {
             volume: if self.sound { self.volume } else { 0 },
             timbre: self.timbre,
         }

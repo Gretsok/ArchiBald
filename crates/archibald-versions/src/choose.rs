@@ -35,7 +35,7 @@ impl fmt::Display for VersionLine {
 
 /// Une version de l'application installée, et le format de données qu'elle écrit.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Installed {
+pub struct InstalledVersion {
     pub version: Version,
     pub format: i64,
 }
@@ -82,16 +82,17 @@ pub enum WantedVersion {
 /// version par défaut si elle sait l'ouvrir : si elle écrit un format plus récent, l'application
 /// demandera avant de le mettre à jour. Les préversions ne sont choisies que si on les nomme
 /// (explicitement ou comme version par défaut).
-pub fn choose_version(installed: &[Installed], request: &VersionRequest) -> VersionChoice {
+pub fn choose_version(installed: &[InstalledVersion], request: &VersionRequest) -> VersionChoice {
     let find = |v: &Version| installed.iter().find(|i| &i.version == v);
-    let newest = |accepts: &dyn Fn(&Installed) -> bool| {
+    let newest = |accepts: &dyn Fn(&InstalledVersion) -> bool| {
         installed
             .iter()
             .filter(|i| accepts(i))
             .max_by(|a, b| a.version.cmp(&b.version))
     };
-    let newest_stable =
-        |accepts: &dyn Fn(&Installed) -> bool| newest(&|i| i.version.pre.is_empty() && accepts(i));
+    let newest_stable = |accepts: &dyn Fn(&InstalledVersion) -> bool| {
+        newest(&|i| i.version.pre.is_empty() && accepts(i))
+    };
     let default = request.default.as_ref().and_then(find);
     let (chosen, wanted) = match (&request.explicit, request.project) {
         (Some(version), _) => (find(version), WantedVersion::Exact(version.clone())),
@@ -124,7 +125,7 @@ pub fn choose_version(installed: &[Installed], request: &VersionRequest) -> Vers
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OfferKind {
+pub enum UpdateKind {
     /// Correctif d'une lignée installée : toujours sûr, proposé même sur un projet figé.
     Patch,
     /// Nouvelle mineure de la même majeure : proposée seulement hors projet figé.
@@ -132,8 +133,8 @@ pub enum OfferKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Offer {
-    pub kind: OfferKind,
+pub struct ProposedUpdate {
+    pub kind: UpdateKind,
     pub release: Release,
 }
 
@@ -141,18 +142,26 @@ pub struct Offer {
 /// correctif de chaque lignée installée, et, si `pinned` est faux, la dernière mineure de la
 /// majeure la plus récente installée. Jamais de majeure ni de préversion : on va les chercher
 /// dans les réglages ou sur GitHub.
-pub fn offers(installed: &[Version], available: &[Release], pinned: bool) -> Vec<Offer> {
+pub fn find_updates(
+    installed: &[Version],
+    available: &[Release],
+    pinned: bool,
+) -> Vec<ProposedUpdate> {
     let stable: Vec<&Version> = installed.iter().filter(|v| v.pre.is_empty()).collect();
     let lines: BTreeSet<VersionLine> = stable.iter().copied().map(VersionLine::of).collect();
     let mut offers = Vec::new();
     let mut offer = |kind, release: Option<&Release>| {
-        offers.extend(release.cloned().map(|release| Offer { kind, release }));
+        offers.extend(
+            release
+                .cloned()
+                .map(|release| ProposedUpdate { kind, release }),
+        );
     };
     for line in &lines {
         let newest = installed.iter().filter(|v| line.contains(v)).max();
         let patch = Release::latest_stable(available, |r| line.contains(&r.version));
         offer(
-            OfferKind::Patch,
+            UpdateKind::Patch,
             patch.filter(|p| Some(&p.version) > newest),
         );
     }
@@ -163,7 +172,7 @@ pub fn offers(installed: &[Version], available: &[Release], pinned: bool) -> Vec
                 && r.version.minor > newest.minor
                 && !lines.contains(&VersionLine::of(&r.version))
         });
-        offer(OfferKind::Minor, minor);
+        offer(UpdateKind::Minor, minor);
     }
     offers
 }
@@ -171,14 +180,14 @@ pub fn offers(installed: &[Version], available: &[Release], pinned: bool) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release::Family;
+    use crate::release::ReleaseFamily;
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()
     }
 
-    fn inst(s: &str, format: i64) -> Installed {
-        Installed {
+    fn inst(s: &str, format: i64) -> InstalledVersion {
+        InstalledVersion {
             version: v(s),
             format,
         }
@@ -190,7 +199,7 @@ mod tests {
 
     fn release(s: &str) -> Release {
         Release {
-            family: Family::App,
+            family: ReleaseFamily::App,
             version: v(s),
             prerelease: !v(s).pre.is_empty(),
             notes: String::new(),
@@ -199,7 +208,7 @@ mod tests {
         }
     }
 
-    fn setup() -> Vec<Installed> {
+    fn setup() -> Vec<InstalledVersion> {
         vec![
             inst("0.3.1", 4),
             inst("0.3.2", 4),
@@ -321,7 +330,7 @@ mod tests {
         .map(release)
         .collect();
         let shown = |pinned| {
-            offers(&installed, &available, pinned)
+            find_updates(&installed, &available, pinned)
                 .into_iter()
                 .map(|o| (o.kind, o.release.version.to_string()))
                 .collect::<Vec<_>>()
@@ -329,19 +338,19 @@ mod tests {
         assert_eq!(
             shown(false),
             [
-                (OfferKind::Patch, "0.3.3".to_owned()),
-                (OfferKind::Patch, "0.5.1".to_owned()),
-                (OfferKind::Minor, "0.7.0".to_owned()),
+                (UpdateKind::Patch, "0.3.3".to_owned()),
+                (UpdateKind::Patch, "0.5.1".to_owned()),
+                (UpdateKind::Minor, "0.7.0".to_owned()),
             ]
         );
         assert_eq!(
             shown(true),
             [
-                (OfferKind::Patch, "0.3.3".to_owned()),
-                (OfferKind::Patch, "0.5.1".to_owned()),
+                (UpdateKind::Patch, "0.3.3".to_owned()),
+                (UpdateKind::Patch, "0.5.1".to_owned()),
             ]
         );
         // À jour : rien à proposer.
-        assert!(offers(&[v("1.0.0")], &available, false).is_empty());
+        assert!(find_updates(&[v("1.0.0")], &available, false).is_empty());
     }
 }

@@ -10,7 +10,9 @@ use crate::{
     geometry::{free_spot, snap_pos},
     interaction::InputFrame,
 };
-use archibald_core::{Command, Entity, Fragment, NodeId, Position, Project, SystemId, relocate};
+use archibald_core::{
+    Command, Entity, Fragment, NodeId, Position, Project, SystemId, move_nodes_command,
+};
 use egui::{Context, Pos2, Rect, Vec2, pos2};
 use std::collections::{HashMap, HashSet};
 
@@ -25,7 +27,7 @@ const ARRIVAL_GAP: f32 = 80.0;
 /// Déplace ces nœuds dans `to` en une étape d'annulation : à droite de ce qu'il contient déjà,
 /// à hauteur de son contenu, leurs écarts conservés. Les tailles sont supposées : `to` n'est pas
 /// forcément affiché.
-pub fn move_into(project: &Project, nodes: &[NodeId], to: SystemId) -> Command {
+pub fn move_into_system_command(project: &Project, nodes: &[NodeId], to: SystemId) -> Command {
     let moved: HashSet<_> = nodes.iter().copied().collect();
     let content = supposed_rects(project, to)
         .filter(|(id, _)| !moved.contains(id))
@@ -34,7 +36,7 @@ pub fn move_into(project: &Project, nodes: &[NodeId], to: SystemId) -> Command {
     let at = content.map_or(Pos2::ZERO, |r| {
         snap_pos(pos2(r.right() + ARRIVAL_GAP, r.top()))
     });
-    relocate(project, nodes, to, Position::new(at.x, at.y))
+    move_nodes_command(project, nodes, to, Position::new(at.x, at.y))
 }
 
 /// Ce que le presse-papiers demande au graphe.
@@ -165,7 +167,7 @@ impl CanvasState {
     pub(crate) fn cut_count(&self, project: &Project) -> usize {
         let cut = self.cut_nodes(project);
         cut.into_iter()
-            .filter(|n| project.get((*n).into()).is_some())
+            .filter(|n| project.entity((*n).into()).is_some())
             .count()
     }
 

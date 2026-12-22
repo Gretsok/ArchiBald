@@ -9,7 +9,7 @@ use crate::{
     search::{self, SearchEntry},
     widgets,
 };
-use archibald_canvas::theme::{self, Palette, motion::QUICK};
+use archibald_canvas::theme::{self, Palette, motion::QUICK_DURATION};
 use archibald_core::{EntityId, Project};
 use archibald_i18n::Lang;
 use egui::{Align2, Context, Rect, Role, Sense, TextStyle, Ui, WidgetInfo, pos2, vec2};
@@ -38,7 +38,12 @@ impl Picker {
             }
             PickerPurpose::Move { nodes } => search::move_targets(project, nodes, lang),
         };
-        entries.sort_by_cached_key(|e| (kind_rank(e.kind), crate::rank::fold(&e.name)));
+        entries.sort_by_cached_key(|e| {
+            (
+                kind_rank(e.kind),
+                crate::rank::fold_case_and_accents(&e.name),
+            )
+        });
         Self {
             purpose,
             found: search::matching_entries(&entries, "", MAX_RESULTS),
@@ -153,7 +158,12 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &SearchEntry, highlighted: bool) ->
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let lit = motion::toggle(ui.ctx(), response.id.with("lit"), highlighted, QUICK);
+    let lit = motion::toggle(
+        ui.ctx(),
+        response.id.with("lit"),
+        highlighted,
+        QUICK_DURATION,
+    );
     widgets::row_background(ui, &response, rect, theme::RADIUS_CONTROL, lit);
     if lit > 0.0 {
         // Repère d'accent en marge : la ligne choisie se voit sans dépendre du seul fond.
@@ -167,7 +177,7 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &SearchEntry, highlighted: bool) ->
         pos2(rect.left() + 12.0, rect.center().y - 15.0),
         vec2(30.0, 30.0),
     );
-    let tint = palette.table.lerp_to_gamma(palette.halo(), lit);
+    let tint = palette.table.lerp_to_gamma(palette.selection_halo(), lit);
     ui.painter().rect_filled(tile, 9, tint);
     kind_icon(entry.kind).paint(ui.painter(), tile.shrink(7.0), palette.ink);
 
@@ -184,7 +194,7 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &SearchEntry, highlighted: bool) ->
         palette.ink_soft,
     );
     let name_width = inner.width() - kind_rect.width() - 12.0;
-    let name_font = egui::FontId::new(14.0, theme::semibold());
+    let name_font = egui::FontId::new(14.0, theme::semibold_font());
     let name = widgets::elided_line(ui, &entry.name, name_width, name_font);
     ui.painter().galley(inner.min, name, palette.ink);
     let place = widgets::elided_line(ui, &entry.place, inner.width(), small);

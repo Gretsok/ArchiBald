@@ -15,7 +15,7 @@ pub(super) fn compute_merge(
     changes: &ChangeSet,
     resolutions: &Resolutions,
 ) -> Result<ChangeSet, Vec<Conflict>> {
-    let net = changes.net().0.into_iter();
+    let net = changes.net_effect().0.into_iter();
     let changes: Changes = net.filter_map(|c| Some((c.entity_id()?, c))).collect();
     let resolutions = with_required_entities_recreated(target, &changes, resolutions);
 
@@ -41,7 +41,7 @@ pub(super) fn compute_merge(
             entity: id,
             kind,
             base: change.and_then(|c| c.before.clone()),
-            target: target.get(id),
+            target: target.entity(id),
             incoming: change.and_then(|c| c.after.clone()),
         }
     };
@@ -61,11 +61,11 @@ fn with_required_entities_recreated(
     let mut pending: Vec<_> = taken.map(|(id, _)| *id).collect();
     while let Some(id) = pending.pop() {
         let incoming = changes.get(&id).and_then(|c| c.after.as_ref());
-        let Some(incoming) = incoming.filter(|_| target.get(id).is_none()) else {
+        let Some(incoming) = incoming.filter(|_| target.entity(id).is_none()) else {
             continue;
         };
         for parent in incoming.required_entities() {
-            if target.get(parent).is_none() && !out.contains_key(&parent) {
+            if target.entity(parent).is_none() && !out.contains_key(&parent) {
                 out.insert(parent, Resolution::TakeIncoming);
                 pending.push(parent);
             }
@@ -195,7 +195,7 @@ impl<'a> MergeSolver<'a> {
 
     fn entities_required_in_target(&self, id: EntityId) -> Vec<EntityId> {
         self.target
-            .get(id)
+            .entity(id)
             .map_or(Vec::new(), |e| e.required_entities())
     }
 
@@ -211,7 +211,9 @@ impl<'a> MergeSolver<'a> {
     }
 
     fn actually_deletes(&self, id: EntityId) -> bool {
-        self.requests_deletion(id) && self.target.get(id).is_some() && !self.survives_deletion(id)
+        self.requests_deletion(id)
+            && self.target.entity(id).is_some()
+            && !self.survives_deletion(id)
     }
 
     /// Suppressions les plus hautes qui emportent `id`, ou lui-même.
@@ -244,17 +246,17 @@ impl<'a> MergeSolver<'a> {
     fn build_candidate(&mut self) -> Project {
         let mut result = self.target.clone();
         for (id, change) in self.changes {
-            let before = self.target.get(*id);
+            let before = self.target.entity(*id);
             let after = self.merged_state(*id, change, before.clone());
             result.apply_change(&Change { before, after });
         }
         for id in &self.cascade_deleted {
-            if let Some(entity) = result.get(*id) {
+            if let Some(entity) = result.entity(*id) {
                 result.apply_change(&Change::deleted(entity));
             }
         }
         for (id, classes) in &self.detached_types {
-            if let Some(mut entity) = result.get(*id) {
+            if let Some(mut entity) = result.entity(*id) {
                 if let Some(spec) = entity.type_spec_mut() {
                     for (class, name) in classes {
                         spec.ty = spec.ty.with_class_as_external(*class, name);
@@ -328,7 +330,7 @@ impl<'a> MergeSolver<'a> {
         let Some(before) = before.filter(|_| !self.takes_incoming(id)) else {
             return Some(incoming.clone());
         };
-        let refused = |o: &EntityId| self.dropped.contains(o) && self.target.get(*o).is_none();
+        let refused = |o: &EntityId| self.dropped.contains(o) && self.target.entity(*o).is_none();
         if incoming.required_entities().iter().any(refused) {
             self.drop_change(id);
         } else if !differs_only_by_layout(before, incoming) {
@@ -366,7 +368,7 @@ impl<'a> MergeSolver<'a> {
         });
         let kept = |class: ClassId| {
             let id = EntityId::Class(class);
-            self.target.get(id).is_some() && !self.actually_deletes(id)
+            self.target.entity(id).is_some() && !self.actually_deletes(id)
         };
         let obsolete = current.type_spec().is_some_and(|s| s.ty != old.ty)
             || deleted.iter().any(|(class, _)| kept(*class));
@@ -385,7 +387,7 @@ impl<'a> MergeSolver<'a> {
     fn check_references(&mut self, result: &Project) {
         let mut suspects: BTreeSet<_> = self.changes.keys().copied().collect();
         for id in self.changes.keys().chain(&self.cascade_deleted) {
-            if result.get(*id).is_none() {
+            if result.entity(*id).is_none() {
                 suspects.extend(result.owned_by(*id));
                 if let EntityId::Class(class) = id {
                     suspects.extend(result.typed_by(*class));
@@ -393,18 +395,18 @@ impl<'a> MergeSolver<'a> {
             }
         }
         for id in suspects {
-            let Some(entity) = result.get(id) else {
+            let Some(entity) = result.entity(id) else {
                 continue;
             };
             for owner in entity.required_entities() {
-                if result.get(owner).is_none() && self.must_follow_deletion(id, owner) {
+                if result.entity(owner).is_none() && self.must_follow_deletion(id, owner) {
                     self.cascade_deleted.insert(id);
                     self.progressed = true;
                 }
             }
             for class in entity.typed_classes() {
                 let class_id = EntityId::Class(class);
-                if result.get(class_id).is_none() && self.must_follow_deletion(id, class_id) {
+                if result.entity(class_id).is_none() && self.must_follow_deletion(id, class_id) {
                     let gone = self.target.class(class);
                     let name = gone.map(|c| c.name.clone()).unwrap_or_default();
                     let detached = self.detached_types.entry(id).or_default();
@@ -571,7 +573,7 @@ impl<'a> MergeSolver<'a> {
                 .is_some_and(|path| !path[1..].contains(&field.owner))
             {
                 let mut guilty = vec![id];
-                if self.target.get(id).is_some() {
+                if self.target.entity(id).is_some() {
                     // Elle s'appliquait dans le projet : c'est un déplacement qui l'en empêche.
                     let mut path =
                         Self::path_to_root(self.target, value.system).unwrap_or_default();
@@ -612,7 +614,7 @@ impl<'a> MergeSolver<'a> {
 
     /// Le changement crée cette entité, absente du projet.
     fn creates(&self, id: EntityId) -> bool {
-        self.has_active_change(id) && self.target.get(id).is_none()
+        self.has_active_change(id) && self.target.entity(id).is_none()
     }
 
     /// Ce que chaque genre admet, et les règles des références.
@@ -780,8 +782,8 @@ impl<'a> MergeSolver<'a> {
         let changes = touched
             .into_iter()
             .map(|id| Change {
-                before: self.target.get(id),
-                after: result.get(id),
+                before: self.target.entity(id),
+                after: result.entity(id),
             })
             .filter(|c| c.before != c.after)
             .collect();

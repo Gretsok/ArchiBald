@@ -27,9 +27,9 @@ pub fn step_zoom(step: i32) -> f32 {
 pub fn family(face: Face) -> FontFamily {
     match face {
         Face::Sans => FontFamily::Proportional,
-        Face::Medium => theme::medium(),
-        Face::Strong | Face::Label => theme::semibold(),
-        Face::Title => theme::display(),
+        Face::Medium => theme::medium_font(),
+        Face::Strong | Face::Label => theme::semibold_font(),
+        Face::Title => theme::title_font(),
         Face::Mono => FontFamily::Monospace,
     }
 }

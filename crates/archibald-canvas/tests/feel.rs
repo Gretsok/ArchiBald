@@ -3,7 +3,7 @@
 
 mod common;
 
-use archibald_canvas::{CanvasEvent, Feel, Felt};
+use archibald_canvas::{CanvasEvent, GestureMoment, ReportedGesture};
 use archibald_core::*;
 use common::{Host, Shop, TestApp, harness};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Theme, pos2, vec2};
@@ -37,12 +37,12 @@ impl World {
         self.h.get_by_label_contains(name).rect().center()
     }
 
-    fn felt(&mut self) -> Vec<Felt> {
-        self.h.state_mut().canvas.take_felt()
+    fn felt(&mut self) -> Vec<ReportedGesture> {
+        self.h.state_mut().canvas.take_reported_gestures()
     }
 
-    fn feels(&mut self) -> Vec<Feel> {
-        self.felt().into_iter().map(|f| f.feel).collect()
+    fn feels(&mut self) -> Vec<GestureMoment> {
+        self.felt().into_iter().map(|f| f.moment).collect()
     }
 
     fn click(&mut self, at: Pos2) {
@@ -72,7 +72,7 @@ impl World {
     }
 
     /// Relâche, et rend ce que ressent l'image qui porte la commande.
-    fn drop(&mut self, at: Pos2) -> (Command, Vec<Feel>) {
+    fn drop(&mut self, at: Pos2) -> (Command, Vec<GestureMoment>) {
         self.h.state_mut().take();
         self.felt();
         self.h.drop_at(at);
@@ -96,7 +96,7 @@ fn a_click_that_changes_the_selection_is_felt_once_and_in_place() {
     w.click(w.at(A));
     let left = w.felt();
     assert_eq!(left.len(), 1, "{left:?}");
-    assert_eq!(left[0].feel, Feel::Selected);
+    assert_eq!(left[0].moment, GestureMoment::Selected);
     assert!(left[0].pan < -0.3, "{left:?}");
     // Assez tard pour ne pas faire un double-clic.
     w.h.run_steps(40);
@@ -113,13 +113,13 @@ fn a_click_that_changes_the_selection_is_felt_once_and_in_place() {
 fn the_keyboard_is_felt_but_not_the_application() {
     let mut w = world();
     let canvas = &mut w.h.state_mut().canvas;
-    canvas.reveal(w.root, NodeId::System(w.b));
+    canvas.reveal_node(w.root, NodeId::System(w.b));
     canvas.request_focus();
     w.h.run();
     assert!(w.felt().is_empty(), "sélection imposée");
     w.h.key_press(Key::ArrowRight);
     w.h.run();
-    assert_eq!(w.feels(), [Feel::Selected]);
+    assert_eq!(w.feels(), [GestureMoment::Selected]);
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn a_selection_rectangle_is_felt_when_it_ends() {
     assert!(w.felt().is_empty());
     w.h.drop_at(w.at(C) + vec2(200.0, 0.0));
     w.h.run();
-    assert_eq!(w.feels(), [Feel::Selected]);
+    assert_eq!(w.feels(), [GestureMoment::Selected]);
 }
 
 #[test]
@@ -140,10 +140,10 @@ fn a_move_is_lifted_crosses_the_grid_then_drops_with_its_command() {
     let to = from + vec2(0.0, 160.0);
     w.drag(from, to);
     let felt = w.feels();
-    assert_eq!(felt[0], Feel::Lifted, "{felt:?}");
+    assert_eq!(felt[0], GestureMoment::Lifted, "{felt:?}");
     let crossed: Vec<u8> = (felt[1..].iter())
         .map(|f| match f {
-            Feel::Crossed { degree } => *degree,
+            GestureMoment::GridCellCrossed { degree } => *degree,
             other => panic!("{other:?}"),
         })
         .collect();
@@ -154,7 +154,7 @@ fn a_move_is_lifted_crosses_the_grid_then_drops_with_its_command() {
 
     let (command, felt) = w.drop(to);
     assert!(matches!(command, Command::MoveNodes(_)));
-    assert_eq!(felt, [Feel::Dropped]);
+    assert_eq!(felt, [GestureMoment::Dropped]);
     w.h.run();
     assert!(w.felt().is_empty());
 }
@@ -165,11 +165,14 @@ fn dropping_into_a_system_aims_then_drops_with_its_command() {
     let to = w.at(B);
     w.drag(w.at(C), to);
     let felt = w.feels();
-    let aimed = felt.iter().filter(|f| **f == Feel::Aimed).count();
+    let aimed = felt
+        .iter()
+        .filter(|f| **f == GestureMoment::TargetReached)
+        .count();
     assert_eq!(aimed, 1, "{felt:?}");
     let (command, felt) = w.drop(to);
     assert!(matches!(command, Command::Batch(_)), "{command:?}");
-    assert_eq!(felt, [Feel::Dropped]);
+    assert_eq!(felt, [GestureMoment::Dropped]);
 }
 
 #[test]
@@ -182,7 +185,7 @@ fn a_cancelled_move_does_not_drop() {
     w.h.run();
     w.h.drop_at(from + vec2(0.0, 80.0));
     w.h.run();
-    assert!(!w.feels().contains(&Feel::Dropped));
+    assert!(!w.feels().contains(&GestureMoment::Dropped));
 }
 
 #[test]
@@ -197,14 +200,14 @@ fn a_link_aims_at_possible_targets_only() {
     assert!(w.felt().is_empty(), "cible refusée");
     w.h.hover_at(w.at(C));
     w.h.run();
-    assert_eq!(w.feels(), [Feel::Aimed]);
+    assert_eq!(w.feels(), [GestureMoment::TargetReached]);
 }
 
 #[test]
 fn every_move_with_the_keyboard_answers() {
     let mut w = world();
     let canvas = &mut w.h.state_mut().canvas;
-    canvas.reveal(w.root, NodeId::System(w.b));
+    canvas.reveal_node(w.root, NodeId::System(w.b));
     canvas.request_focus();
     w.h.run();
     // Des pas plus courts qu'une case : chaque appui répond quand même.
@@ -214,7 +217,10 @@ fn every_move_with_the_keyboard_answers() {
     }
     let felt = w.feels();
     assert_eq!(felt.len(), 8, "{felt:?}");
-    assert!(felt.iter().all(|f| matches!(f, Feel::Crossed { .. })));
+    assert!(
+        felt.iter()
+            .all(|f| matches!(f, GestureMoment::GridCellCrossed { .. }))
+    );
 }
 
 #[test]
@@ -235,16 +241,16 @@ fn a_place_is_told_within_the_view() {
     let mut w = world();
     let place = |x| Position::new(x, 0.0);
     let canvas = &mut w.h.state_mut().canvas;
-    canvas.reveal(w.root, NodeId::System(w.b));
+    canvas.reveal_node(w.root, NodeId::System(w.b));
     assert_eq!(
-        canvas.pan_of(w.b, place(500.0)),
+        canvas.stereo_pan_of(w.b, place(500.0)),
         0.0,
         "graphe jamais montré"
     );
     w.h.run();
     let (root, center) = (w.root, w.h.get_by_label_contains(B).rect().width() / 2.0);
     let zoom = w.h.state().canvas.zoom(root);
-    let pan = |x| w.h.state().canvas.pan_of(root, place(x));
+    let pan = |x| w.h.state().canvas.stereo_pan_of(root, place(x));
     // B est au centre de la vue, large de mille points.
     let middle = 320.0 + center / zoom;
     assert!(pan(middle).abs() < 0.01, "{}", pan(middle));
@@ -252,7 +258,7 @@ fn a_place_is_told_within_the_view() {
     assert_eq!(pan(-90_000.0), -1.0);
     assert_eq!(pan(90_000.0), 1.0);
     assert_eq!(
-        archibald_canvas::CanvasState::default().pan_of(root, place(9.0)),
+        archibald_canvas::CanvasState::default().stereo_pan_of(root, place(9.0)),
         0.0
     );
 }

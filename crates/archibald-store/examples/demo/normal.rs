@@ -38,7 +38,7 @@ struct Draft {
 
 impl Draft {
     fn begin(store: &mut Store, main: &Builder, signature: &Signature) -> DemoResult<Self> {
-        let snapshot = store.begin(signature)?;
+        let snapshot = store.begin_transaction(signature)?;
         Ok(Self {
             id: snapshot.transaction.id,
             builder: Builder::resume(snapshot.project, main.names().clone()),
@@ -48,7 +48,8 @@ impl Draft {
 
     fn commit(&mut self, store: &mut Store, signature: &Signature) -> DemoResult<()> {
         let changes = self.builder.take_changes();
-        let transaction = store.commit_to(self.id, self.commit_count, &changes, signature)?;
+        let transaction =
+            store.commit_to_transaction(self.id, self.commit_count, &changes, signature)?;
         self.commit_count = transaction.commits;
         Ok(())
     }
@@ -63,7 +64,7 @@ pub fn create(path: &Path) -> DemoResult<()> {
     }
 
     apply_export_documentation(&mut store, &main)?;
-    main = Builder::resume(store.load()?.project, main.names().clone());
+    main = Builder::resume(store.read_project()?.project, main.names().clone());
     discard_crate_renaming(&mut store, &main)?;
     leave_new_layer_open(&mut store, &main)?;
     submit_sync_module(&mut store, &main)?;
@@ -104,13 +105,13 @@ fn apply_export_documentation(store: &mut Store, main: &Builder) -> DemoResult<(
         "JSON_FORMAT_VERSION: u32 // Incrémenté à tout changement incompatible",
     )?;
     draft.commit(store, &ai("Exposer la version du format JSON"))?;
-    store.submit(draft.id)?;
+    store.submit_transaction(draft.id)?;
 
-    let changes = store.transaction(draft.id)?.changes;
-    let current = store.load()?;
+    let changes = store.read_transaction(draft.id)?.changes;
+    let current = store.read_project()?;
     let merged = merge(&current.project, &changes, &Resolutions::new())
         .map_err(|conflicts| format!("{} conflit(s) inattendu(s)", conflicts.len()))?;
-    store.apply(
+    store.apply_transaction(
         draft.id,
         draft.commit_count,
         current.revision,
@@ -128,7 +129,7 @@ fn discard_crate_renaming(store: &mut Store, main: &Builder) -> DemoResult<()> {
         s.name = "archibald-locales".into();
     })?;
     draft.commit(store, &ai("Renommer le crate"))?;
-    store.discard(draft.id)?;
+    store.discard_transaction(draft.id)?;
     Ok(())
 }
 
@@ -163,7 +164,7 @@ fn submit_sync_module(store: &mut Store, main: &Builder) -> DemoResult<()> {
         .builder
         .execute(Command::Delete(vec![EntityId::Class(failure)]))?;
     draft.commit(store, &ai("Retirer Failure, doublon de StoreError"))?;
-    store.submit(draft.id)?;
+    store.submit_transaction(draft.id)?;
     Ok(())
 }
 

@@ -3,7 +3,7 @@
 
 mod common;
 
-use archibald_canvas::Effects;
+use archibald_canvas::EffectsIntensity;
 use archibald_core::*;
 use common::{Host, Shop, TestApp, harness, snapshot_options};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Theme, ViewportId, pos2, vec2};
@@ -120,7 +120,7 @@ fn holding_then_dropping() {
 #[test]
 fn dropping_an_exit_point_at_night() {
     let (mut h, _) = open(Theme::Dark);
-    h.state_mut().effects = Effects::Generous;
+    h.state_mut().effects = EffectsIntensity::Generous;
     let from = at(&h, "Fichier Facture");
     let by = vec2(-20.0, 90.0);
     hold(&mut h, from, by);
@@ -188,7 +188,7 @@ fn a_card_moved_elsewhere_slides_while_its_place_is_final() {
 #[test]
 fn a_change_of_view_of_the_project_has_no_effect() {
     let (mut h, ids) = open(Theme::Light);
-    h.state_mut().canvas.skip_effects();
+    h.state_mut().canvas.skip_next_change_effects();
     execute(&mut h, Command::Delete(vec![EntityId::System(ids.exit)]));
     h.run_steps(2);
     assert!(!animating(&h));
@@ -199,7 +199,7 @@ fn a_change_of_view_of_the_project_has_no_effect() {
 fn without_motion_a_whole_session_is_still() {
     let (project, ids) = world();
     let mut h = harness(Host::new(project), (1040.0, 560.0), Theme::Light);
-    h.state_mut().effects = Effects::Generous;
+    h.state_mut().effects = EffectsIntensity::Generous;
     h.run();
     let from = at(&h, "Comptabilité");
     hold(&mut h, from, vec2(60.0, 30.0));

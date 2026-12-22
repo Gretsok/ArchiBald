@@ -11,7 +11,7 @@ use archibald_core::{
 };
 use archibald_export::{ChangeLine, describe_changes, path_label};
 use archibald_i18n::Lang;
-use archibald_store::{LoggedCommit, Snapshot, Transaction, TransactionId};
+use archibald_store::{LoggedCommit, ProjectAtRevision, Transaction, TransactionId};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -40,7 +40,7 @@ pub struct SystemChanges {
 }
 
 pub struct Review {
-    main: Snapshot,
+    main: ProjectAtRevision,
     transaction: Option<Transaction>,
     changes: ChangeSet,
     pub groups: Vec<SystemChanges>,
@@ -193,13 +193,13 @@ impl Review {
         };
         let mut result = self.main.project.clone();
         result.apply(merged);
-        let wanted = self.changes.net();
+        let wanted = self.changes.net_effect();
         let dropped = wanted.0.iter().filter(|change| {
             let Some(entity) = change.after.as_ref().or(change.before.as_ref()) else {
                 return false;
             };
             let refused = self.resolutions.get(&entity.id()) == Some(&Resolution::KeepTarget);
-            !refused && !is_applied(change, result.get(entity.id()).as_ref())
+            !refused && !is_applied(change, result.entity(entity.id()).as_ref())
         });
         dropped.count()
     }
@@ -285,7 +285,7 @@ pub fn group_by_system(
 }
 
 fn system_of(project: &Project, id: EntityId) -> Option<SystemId> {
-    match project.get(id)? {
+    match project.entity(id)? {
         Entity::System(system) => Some(system.id),
         Entity::MetadataField(field) => Some(field.owner),
         Entity::MetadataValue(value) => Some(value.system),
@@ -340,7 +340,7 @@ mod tests {
         let mut project = base.clone();
         project.apply(&changes);
         ReviewData {
-            main: Snapshot {
+            main: ProjectAtRevision {
                 project: main,
                 revision: HERE,
             },
@@ -511,7 +511,7 @@ mod tests {
             changes,
         };
         let data = ReviewData {
-            main: Snapshot {
+            main: ProjectAtRevision {
                 project: main.clone(),
                 revision: HERE,
             },

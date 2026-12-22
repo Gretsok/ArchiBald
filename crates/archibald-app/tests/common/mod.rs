@@ -17,10 +17,10 @@ use archibald_app::{
 };
 use archibald_core::{ChangeSet, Project};
 use archibald_i18n::Lang;
-use archibald_sound::{Cue, Output, Sound, Tuning};
+use archibald_sound::{Cue, Sound, SoundOutput, SoundSettings};
 use archibald_store::{
-    Commit, Location, LoggedCommit, Pulse, Revision, Signature, Snapshot, Store, Transaction,
-    TransactionId, TransactionSnapshot,
+    ChangeCounters, Location, LoggedCommit, ProjectAtRevision, Revision, RevisionChange, Signature,
+    Store, Transaction, TransactionId, TransactionSnapshot,
 };
 use egui::accesskit::Role;
 use egui_kittest::{
@@ -68,14 +68,14 @@ impl Files for FakeFiles {
 #[derive(Clone, Default)]
 pub struct Recorder {
     played: Arc<Mutex<Vec<Sound>>>,
-    tuning: Arc<Mutex<Option<Tuning>>>,
+    tuning: Arc<Mutex<Option<SoundSettings>>>,
 }
 
-impl Output for Recorder {
+impl SoundOutput for Recorder {
     fn play(&self, sound: Sound) {
         self.played.lock().unwrap().push(sound);
     }
-    fn tune(&self, tuning: Tuning) {
+    fn apply_settings(&self, tuning: SoundSettings) {
         *self.tuning.lock().unwrap() = Some(tuning);
     }
 }
@@ -153,64 +153,64 @@ impl Connector for Breakable {
 }
 
 impl Backend for BreakableStore {
-    fn load(&mut self) -> Result<Snapshot, Failure> {
-        self.inner.load()
+    fn read_project(&mut self) -> Result<ProjectAtRevision, Failure> {
+        self.inner.read_project()
     }
-    fn pulse(&mut self) -> Result<Pulse, Failure> {
-        self.inner.pulse()
+    fn read_change_counters(&mut self) -> Result<ChangeCounters, Failure> {
+        self.inner.read_change_counters()
     }
-    fn commit(
+    fn commit_to_main(
         &mut self,
         expected: Option<Revision>,
         changes: &ChangeSet,
         by: &Signature,
-    ) -> Result<Commit, Failure> {
+    ) -> Result<RevisionChange, Failure> {
         self.check()?;
-        self.inner.commit(expected, changes, by)
+        self.inner.commit_to_main(expected, changes, by)
     }
     fn history(&mut self, before: Option<i64>, limit: usize) -> Result<Vec<LoggedCommit>, Failure> {
         self.inner.history(before, limit)
     }
-    fn begin(&mut self, by: &Signature) -> Result<TransactionSnapshot, Failure> {
-        self.inner.begin(by)
+    fn begin_transaction(&mut self, by: &Signature) -> Result<TransactionSnapshot, Failure> {
+        self.inner.begin_transaction(by)
     }
-    fn transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
-        self.inner.transactions()
+    fn list_transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
+        self.inner.list_transactions()
     }
-    fn transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure> {
-        self.inner.transaction(id)
+    fn read_transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure> {
+        self.inner.read_transaction(id)
     }
-    fn commit_to(
+    fn commit_to_transaction(
         &mut self,
         to: Reviewed,
         changes: &ChangeSet,
         by: &Signature,
     ) -> Result<Transaction, Failure> {
         self.check()?;
-        self.inner.commit_to(to, changes, by)
+        self.inner.commit_to_transaction(to, changes, by)
     }
-    fn discard(&mut self, id: TransactionId) -> Result<(), Failure> {
-        self.inner.discard(id)
+    fn discard_transaction(&mut self, id: TransactionId) -> Result<(), Failure> {
+        self.inner.discard_transaction(id)
     }
-    fn apply(
+    fn apply_transaction(
         &mut self,
         reviewed: Reviewed,
         expected: Revision,
         merged: &ChangeSet,
         by: &Signature,
-    ) -> Result<Commit, Failure> {
-        self.inner.apply(reviewed, expected, merged, by)
+    ) -> Result<RevisionChange, Failure> {
+        self.inner.apply_transaction(reviewed, expected, merged, by)
     }
     fn is_shared(&self) -> bool {
         self.shared || self.inner.is_shared()
     }
-    fn info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
-        self.inner.info()
+    fn read_info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
+        self.inner.read_info()
     }
     fn is_maintainer(&mut self) -> Result<bool, Failure> {
         self.inner.is_maintainer()
     }
-    fn answer_pin(&mut self, pin: Option<archibald_store::Pin>) -> Result<(), Failure> {
+    fn answer_pin(&mut self, pin: Option<archibald_store::PinnedVersion>) -> Result<(), Failure> {
         self.inner.answer_pin(pin)
     }
 }
@@ -286,7 +286,7 @@ impl App {
 
     pub fn format(&self, file: &str) -> i64 {
         let location = Location::Sqlite(self.dir.path().join(file));
-        Store::inspect(&location).unwrap().format
+        Store::read_info_without_opening(&location).unwrap().format
     }
 
     fn launch(options: Options, project: Option<Project>, old: bool) -> Self {
@@ -424,7 +424,7 @@ impl App {
         cues.filter(|c| !gesture(c)).collect()
     }
 
-    pub fn tuning(&self) -> Tuning {
+    pub fn tuning(&self) -> SoundSettings {
         self.sounds.tuning.lock().unwrap().unwrap()
     }
 

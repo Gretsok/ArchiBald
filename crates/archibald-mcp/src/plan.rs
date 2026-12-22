@@ -150,7 +150,7 @@ impl Planner {
 
     fn find_entity(&self, reference: &str, kind: Kind) -> ResultForAi<Entity> {
         let id = resolve_reference(self.project(), &self.aliases, reference, &[kind])?;
-        let entity = self.project().get(id);
+        let entity = self.project().entity(id);
         entity.ok_or_else(|| format!("\"{reference}\" no longer exists."))
     }
 
@@ -284,7 +284,7 @@ impl Planner {
             }
             Operation::DeleteReturn { method } => {
                 let id = EntityId::ReturnValue(find_id!(self, &method, Method));
-                if self.project().get(id).is_none() {
+                if self.project().entity(id).is_none() {
                     return Err(format!("\"{method}\" has no return value."));
                 }
                 self.delete_entity(id)
@@ -352,8 +352,12 @@ impl Planner {
                 // Une référence n'est qu'un renvoi : la dépendance relie sa cible.
                 let dependency = Dependency {
                     id: DependencyId::new(),
-                    from: self.project().resolve(self.find_system(&from)?),
-                    to: self.project().resolve(self.find_system(&to)?),
+                    from: self
+                        .project()
+                        .reference_target_or_self(self.find_system(&from)?),
+                    to: self
+                        .project()
+                        .reference_target_or_self(self.find_system(&to)?),
                     description,
                 };
                 self.create_entity(alias, dependency.into())
@@ -943,7 +947,7 @@ impl Planner {
     fn link_pending_class_types(&mut self) -> Result<(), (usize, String)> {
         for (id, (index, ty)) in std::mem::take(&mut self.pending_class_types) {
             // Supprimé par une opération ultérieure : plus rien à typer.
-            if let Some(entity) = self.project().get(id) {
+            if let Some(entity) = self.project().entity(id) {
                 self.operation_index = index;
                 self.link_class_type(entity, &ty).map_err(|e| (index, e))?;
             }
@@ -1008,7 +1012,7 @@ fn siblings_in_order(project: &Project, entity: &Entity) -> Vec<Entity> {
         Entity::Method(e) => to_entities(project.methods_of(e.class)),
         Entity::Parameter(e) => to_entities(project.parameters_of(e.method)),
         Entity::IoValue(e) => to_entities(project.io_values(e.owner, e.direction)),
-        Entity::MetadataField(e) => to_entities(project.fields_of(e.owner, e.scope)),
+        Entity::MetadataField(e) => to_entities(project.fields_with_scope(e.owner, e.scope)),
         _ => Vec::new(),
     }
 }
@@ -1285,7 +1289,7 @@ pub mod tests {
     }
 
     fn attribute(project: &Project, path: &str) -> Attribute {
-        match project.get(get(project, path)) {
+        match project.entity(get(project, path)) {
             Some(Entity::Attribute(a)) => a,
             other => panic!("{other:?}"),
         }
@@ -1316,7 +1320,7 @@ pub mod tests {
         assert!(plan.created.iter().all(|c| c.id != dependency));
         assert_eq!(plan.created[0].alias.as_deref(), Some("orders"));
         assert_eq!(plan.created.len(), 7);
-        assert_eq!(p.type_references().count(), 2);
+        assert_eq!(p.class_member_type_uses().count(), 2);
     }
 
     #[test]
@@ -1418,7 +1422,7 @@ pub mod tests {
         assert_eq!(field.scope, MetadataScope::Own);
         let value = p.metadata_value(billing, field.id).unwrap();
         assert_eq!(value.content, MetadataContent::Text("Payments".into()));
-        assert!(p.fields_defined_by(billing).is_empty());
+        assert!(p.fields_transmitted_by(billing).is_empty());
         // Le passer au contenu efface la valeur du système lui-même.
         let (p, _) = run(
             &p,
@@ -1527,7 +1531,7 @@ pub mod tests {
                 {"op": "create_dependency", "from": "A", "to": "B"},
             ]),
         );
-        let at = |n: &str| match p.get(get(&p, n)) {
+        let at = |n: &str| match p.entity(get(&p, n)) {
             Some(Entity::System(s)) => s.position,
             _ => panic!(),
         };
@@ -1535,7 +1539,7 @@ pub mod tests {
         assert!(at("C").y > at("A").y);
     }
     fn system(project: &Project, path: &str) -> System {
-        match project.get(get(project, path)) {
+        match project.entity(get(project, path)) {
             Some(Entity::System(s)) => s,
             other => panic!("{other:?}"),
         }

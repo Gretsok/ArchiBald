@@ -458,7 +458,7 @@ impl JsonBuilder<'_> {
     }
 
     fn field_defs(&self, id: SystemId, scope: MetadataScope) -> Vec<FieldDef> {
-        let fields = self.project.fields_of(id, scope);
+        let fields = self.project.fields_with_scope(id, scope);
         fields.into_iter().map(Self::field_def).collect()
     }
 

@@ -7,7 +7,9 @@ use archibald_app::{
     replay::Replay,
     settings::{LiveChanges, Motion, Settings, Speed, ThemeChoice},
 };
-use archibald_canvas::{CanvasInput, CanvasState, Effects, Selection, WheelMode, theme::Palette};
+use archibald_canvas::{
+    CanvasInput, CanvasState, EffectsIntensity, Selection, WheelMode, theme::Palette,
+};
 use archibald_core::*;
 use archibald_i18n::Lang;
 use archibald_sound::Cue;
@@ -120,7 +122,7 @@ impl AiWork {
             by_ai: true,
             message: "Facturation".into(),
         };
-        let snapshot = store.begin(&by).unwrap();
+        let snapshot = store.begin_transaction(&by).unwrap();
         Self {
             store,
             id: snapshot.transaction.id,
@@ -134,7 +136,7 @@ impl AiWork {
         let changes = self.workspace.execute(command).unwrap();
         let done = self
             .store
-            .commit_to(self.id, self.commits, &changes, &self.by)
+            .commit_to_transaction(self.id, self.commits, &changes, &self.by)
             .unwrap();
         self.commits = done.commits;
     }
@@ -525,7 +527,7 @@ fn a_transaction_ready_for_review_waits_for_the_end_of_the_replay() {
     let mut work = AiWork::begin(&app);
     work.create("Facturation", (0.0, 620.0));
     work.create("Relances", (300.0, 620.0));
-    work.store.submit(work.id).unwrap();
+    work.store.submit_transaction(work.id).unwrap();
     app.wait_until("inside", App::in_transaction);
     wait_until_playing(&mut app);
     while replay(&app).shows_bar() {
@@ -831,7 +833,7 @@ fn render_every_step(before: &Project, after: &Project) {
     };
     let mut harness = Harness::builder()
         .with_size(vec2(900.0, 600.0))
-        .with_context_setup(archibald_canvas::theme::install)
+        .with_context_setup(archibald_canvas::theme::install_theme)
         .build_ui_state(
             |ui, host: &mut Host| {
                 let input = CanvasInput {
@@ -842,21 +844,21 @@ fn render_every_step(before: &Project, after: &Project) {
                     flagged: &HashSet::new(),
                     marks: &HashMap::new(),
                     motion: true,
-                    effects: Effects::Generous,
+                    effects: EffectsIntensity::Generous,
                     wheel: WheelMode::Auto,
                 };
                 host.canvas.show(ui, &input);
             },
             host,
         );
-    let steps = story(before, after);
+    let steps = steps_between(before, after);
     assert!(steps.len() > 15);
     for step in steps {
         let host = harness.state_mut();
         host.project.apply(&step.changes);
         assert!(host.project.is_valid(), "{:?}", step.subject);
         host.graph = step.graph;
-        host.canvas.follow(step.graph, []);
+        host.canvas.follow_nodes(step.graph, []);
         harness.run_steps(2);
     }
     assert!(harness.state().project == *after);
@@ -881,7 +883,7 @@ fn a_rich_project_is_composed_by_the_whole_application() {
     let empty = Project::from_entities([Entity::System(root)]).unwrap();
     let mut app = App::open(options(), empty);
     ai::edit_main(&app, |p| {
-        let steps = story(p, &full);
+        let steps = steps_between(p, &full);
         ChangeSet(steps.into_iter().flat_map(|s| s.changes.0).collect())
     });
     wait_until_playing(&mut app);

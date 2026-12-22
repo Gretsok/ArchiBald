@@ -30,7 +30,7 @@ pub struct ProjectInfo {
     /// Format des données (voir [`crate::FORMAT`]).
     pub format: i64,
     /// Version de l'application sur laquelle le projet est figé.
-    pub pin: Option<Pin>,
+    pub pin: Option<PinnedVersion>,
     /// La proposition de figer le projet a déjà été faite.
     pub pin_offered: bool,
 }
@@ -38,29 +38,29 @@ pub struct ProjectInfo {
 /// Version figée : majeure et mineure seulement, car les correctifs restent toujours libres (ils ne
 /// changent jamais le format). S'écrit `0.3`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Pin {
+pub struct PinnedVersion {
     pub major: u64,
     pub minor: u64,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid version: expected MAJOR.MINOR, such as 0.3")]
-pub struct InvalidPin;
+pub struct InvalidPinnedVersion;
 
-impl FromStr for Pin {
-    type Err = InvalidPin;
+impl FromStr for PinnedVersion {
+    type Err = InvalidPinnedVersion;
 
-    fn from_str(s: &str) -> std::result::Result<Self, InvalidPin> {
+    fn from_str(s: &str) -> std::result::Result<Self, InvalidPinnedVersion> {
         // Strict, comme le contrat : un zéro de tête ou une espace rendraient deux écritures
         // différentes de la même version.
         let number = |part: &str| {
             let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
             if !digits || (part.len() > 1 && part.starts_with('0')) {
-                return Err(InvalidPin);
+                return Err(InvalidPinnedVersion);
             }
-            part.parse().map_err(|_| InvalidPin)
+            part.parse().map_err(|_| InvalidPinnedVersion)
         };
-        let (major, minor) = s.split_once('.').ok_or(InvalidPin)?;
+        let (major, minor) = s.split_once('.').ok_or(InvalidPinnedVersion)?;
         Ok(Self {
             major: number(major)?,
             minor: number(minor)?,
@@ -68,7 +68,7 @@ impl FromStr for Pin {
     }
 }
 
-impl fmt::Display for Pin {
+impl fmt::Display for PinnedVersion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}", self.major, self.minor)
     }
@@ -201,7 +201,7 @@ fn write_setting(c: &mut Connection, key: &str, value: Option<&str>) -> Result<(
 impl Store {
     /// Format et paramètres d'un projet, sans l'ouvrir ni le modifier, quelle que soit la version
     /// qui l'a écrit (plus ancienne ou plus récente).
-    pub fn inspect(location: &Location) -> Result<ProjectInfo> {
+    pub fn read_info_without_opening(location: &Location) -> Result<ProjectInfo> {
         Connection::open_existing(location, true)?
             .transaction(TransactionMode::Read, read_project_info)
             .map_err(StoreError::or_not_a_project)
@@ -213,13 +213,13 @@ impl Store {
     }
 
     /// Format et paramètres du projet ouvert.
-    pub fn info(&mut self) -> Result<ProjectInfo> {
+    pub fn read_info(&mut self) -> Result<ProjectInfo> {
         self.read(|conn| conn.transaction(TransactionMode::Read, read_project_info))
     }
 
     /// Fige le projet sur une version (majeure et mineure) de l'application, ou le défige.
     /// PostgreSQL : réservé au responsable ; un membre reçoit le refus du serveur.
-    pub fn set_pin(&mut self, pin: Option<Pin>) -> Result<()> {
+    pub fn set_pinned_version(&mut self, pin: Option<PinnedVersion>) -> Result<()> {
         let value = pin.map(|p| p.to_string());
         self.in_write_transaction(|c, _| write_setting(c, KEY_PIN, value.as_deref()))
     }
@@ -244,7 +244,7 @@ impl Store {
 
     /// Ce projet, quel que soit son format, peut-il être mis à jour par qui l'ouvre ? À demander
     /// avant de proposer la mise à jour. SQLite : si le fichier n'est pas en lecture seule.
-    pub fn may_upgrade(location: &Location) -> Result<bool> {
+    pub fn can_upgrade_format(location: &Location) -> Result<bool> {
         match location {
             Location::Sqlite(path) => {
                 let metadata = std::fs::metadata(path).map_err(|_| StoreError::NotAProject)?;

@@ -83,7 +83,7 @@ impl View<'_> {
         self.context_links_section(ui, target, &system.links);
         // Une feuille n'a pas de contenu à qui transmettre des champs ; on montre quand même
         // ceux qu'elle définirait encore.
-        if !kind.is_leaf() || !self.project.fields_defined_by(id).is_empty() {
+        if !kind.is_leaf() || !self.project.fields_transmitted_by(id).is_empty() {
             self.transmitted_fields_section(ui, id);
         }
     }

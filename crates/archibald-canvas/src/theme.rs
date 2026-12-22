@@ -144,7 +144,7 @@ impl Palette {
     }
 
     /// Halo de sélection autour d'une carte : l'accent, très allégé.
-    pub fn halo(&self) -> Color32 {
+    pub fn selection_halo(&self) -> Color32 {
         self.accent
             .gamma_multiply(if self.dark { 0.22 } else { 0.16 })
     }
@@ -201,9 +201,9 @@ pub const RADIUS_WINDOW: u8 = 16;
 /// Durées et courbes communes, pour que tout bouge de la même façon.
 pub mod motion {
     /// Survols, focus, changements de couleur.
-    pub const QUICK: f32 = 0.14;
+    pub const QUICK_DURATION: f32 = 0.14;
     /// Sélection, apparition d'une carte, glissement d'une notification.
-    pub const SPRING: f32 = 0.38;
+    pub const SPRING_DURATION: f32 = 0.38;
 
     /// Ressort court : dépasse un peu sa cible puis s'y pose (même courbe que
     /// `cubic-bezier(.34, 1.56, .64, 1)` de la maquette).
@@ -221,20 +221,20 @@ pub mod motion {
 }
 
 /// Polices nommées, en plus de `Proportional` (Inter) et `Monospace` (IBM Plex Mono).
-pub fn medium() -> FontFamily {
+pub fn medium_font() -> FontFamily {
     FontFamily::Name("medium".into())
 }
-pub fn semibold() -> FontFamily {
+pub fn semibold_font() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 /// Titres (Plus Jakarta Sans) : noms des nœuds, de l'élément inspecté, titres de section et de
 /// fenêtre. Le texte courant, y compris ses mises en valeur, reste en Inter.
-pub fn display() -> FontFamily {
+pub fn title_font() -> FontFamily {
     FontFamily::Name("display".into())
 }
 
 /// Installe polices, styles clair et foncé. À appeler une fois au démarrage.
-pub fn install(ctx: &Context) {
+pub fn install_theme(ctx: &Context) {
     ctx.set_fonts(fonts());
     for (theme, palette) in [
         (Theme::Light, &Palette::LIGHT),
@@ -249,8 +249,8 @@ pub fn install(ctx: &Context) {
                 FontId::new(12.0, FontFamily::Proportional),
             ),
             (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(14.0, medium())),
-            (TextStyle::Heading, FontId::new(18.0, display())),
+            (TextStyle::Button, FontId::new(14.0, medium_font())),
+            (TextStyle::Heading, FontId::new(18.0, title_font())),
             (
                 TextStyle::Monospace,
                 FontId::new(13.0, FontFamily::Monospace),
@@ -262,7 +262,7 @@ pub fn install(ctx: &Context) {
         style.spacing.interact_size.y = 32.0;
         style.spacing.menu_margin = Margin::same(8);
         style.spacing.window_margin = Margin::same(20);
-        style.animation_time = motion::QUICK;
+        style.animation_time = motion::QUICK_DURATION;
     });
 }
 
@@ -287,10 +287,10 @@ fn fonts() -> FontDefinitions {
         list.insert(0, name.to_owned());
     };
     add("inter", inter(400.0), FontFamily::Proportional);
-    add("inter-medium", inter(500.0), medium());
-    add("inter-semibold", inter(600.0), semibold());
+    add("inter-medium", inter(500.0), medium_font());
+    add("inter-semibold", inter(600.0), semibold_font());
     let jakarta = include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf");
-    add("jakarta", FontData::from_static(jakarta), display());
+    add("jakarta", FontData::from_static(jakarta), title_font());
     let mono = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
     add(
         "plex-mono",
@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn each_named_family_has_its_own_weight() {
         let ctx = Context::default();
-        install(&ctx);
+        install_theme(&ctx);
         // Une image suffit à charger les polices ; ses textures ne vont nulle part.
         ctx.run_ui(Default::default(), |_| {})
             .textures_delta
@@ -443,9 +443,9 @@ mod tests {
         };
         let (regular, medium, semibold, display) = (
             width(FontFamily::Proportional),
-            width(medium()),
-            width(semibold()),
-            width(display()),
+            width(medium_font()),
+            width(semibold_font()),
+            width(title_font()),
         );
         assert!(
             regular < medium && medium < semibold,

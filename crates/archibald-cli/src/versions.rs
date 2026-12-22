@@ -6,7 +6,7 @@ use crate::{
     parse_project_location, print_result,
 };
 use archibald_i18n::Lang;
-use archibald_store::{FORMAT, Pin, Store, StoreError, member_grants};
+use archibald_store::{FORMAT, PinnedVersion, Store, StoreError, member_grants};
 use clap::Args;
 use std::io::Write;
 use std::path::PathBuf;
@@ -51,7 +51,7 @@ pub(crate) fn show_or_set_pin(
     let lang = env.lang(args.common.lang);
     let Some(text) = &args.version else {
         let mut opened = open_project(&args.common, env, Access::Read)?;
-        let info = opened.with_store(|s| s.info())?;
+        let info = opened.with_store(|s| s.read_info())?;
         let line = match info.pin {
             Some(pin) => lang.tr_with("export.cli_pin_show", &[("version", &pin.to_string())]),
             None => lang.tr("export.cli_pin_none").to_owned(),
@@ -62,7 +62,7 @@ pub(crate) fn show_or_set_pin(
     let pin = match text.as_str() {
         "none" => None,
         _ => Some(
-            text.parse::<Pin>()
+            text.parse::<PinnedVersion>()
                 .map_err(|_| lang.tr_with("export.cli_bad_pin", &[("version", text)]))?,
         ),
     };
@@ -70,7 +70,7 @@ pub(crate) fn show_or_set_pin(
     if !opened.with_store(|s| s.is_maintainer())? {
         return Err(lang.tr("export.cli_not_maintainer").to_owned());
     }
-    opened.with_store(|s| s.set_pin(pin))?;
+    opened.with_store(|s| s.set_pinned_version(pin))?;
     let line = match pin {
         Some(pin) => lang.tr_with("export.cli_pin_set", &[("version", &pin.to_string())]),
         None => lang.tr("export.cli_pin_cleared").to_owned(),
@@ -86,7 +86,7 @@ pub(crate) fn upgrade_project(
     let lang = env.lang(args.common.lang);
     let location = parse_project_location(&args.common.project, env, lang)?;
     ensure_file_exists(&location, lang)?;
-    let from = Store::inspect(&location)
+    let from = Store::read_info_without_opening(&location)
         .map_err(|e| describe_store_error(lang, &e, &location))?
         .format;
     if from > FORMAT {
@@ -118,7 +118,7 @@ pub(crate) fn upgrade_project(
         text.push_str(&lang.tr_with("export.cli_backup_done", &[("path", &shown)]));
         text.push('\n');
     }
-    Store::upgrade(&location).map_err(|e| describe_store_error(lang, &e, &location))?;
+    Store::upgrade_format(&location).map_err(|e| describe_store_error(lang, &e, &location))?;
     let done = lang.tr_with(
         "export.cli_upgraded",
         &[("from", &from.to_string()), ("to", &FORMAT.to_string())],

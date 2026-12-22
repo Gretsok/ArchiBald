@@ -2,12 +2,12 @@
 
 /// Plus petit = meilleur ; `None` si `text` ne correspond pas. Une recherche vide accepte tout.
 pub fn rank(query: &str, text: &str) -> Option<u32> {
-    rank_folded(&fold(query), text)
+    rank_folded(&fold_case_and_accents(query), text)
 }
 
 /// Comme `rank`, pour une recherche déjà passée par `fold` : à préférer sur une longue liste.
 pub fn rank_folded(query: &str, text: &str) -> Option<u32> {
-    let text = fold(text);
+    let text = fold_case_and_accents(text);
     // Chaque mot compte : « cde pay » trouve « Commandes / Paiement ».
     query.split_whitespace().try_fold(0, |total, word| {
         rank_word(word, &text).map(|rank| total + rank)
@@ -36,7 +36,7 @@ fn rank_word(word: &str, text: &str) -> Option<u32> {
         .then_some(400 + length)
 }
 
-pub use archibald_core::fold;
+pub use archibald_core::fold_case_and_accents;
 
 #[cfg(test)]
 mod tests {

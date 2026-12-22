@@ -84,7 +84,7 @@ pub struct Editor {
     ai: Option<AiDialog>,
     confirm_discard: bool,
     /// Proposition de figer le projet sur cette version, en attente de réponse.
-    pin_offer: Option<archibald_store::Pin>,
+    pin_offer: Option<archibald_store::PinnedVersion>,
     history: Option<History>,
     review: Option<ReviewDialog>,
     boundary: Option<BoundaryDialog>,
@@ -102,7 +102,7 @@ pub struct Editor {
     /// Animations du graphe, d'après les réglages.
     motion: bool,
     /// Petits effets autour des gestes, d'après les réglages.
-    effects: archibald_canvas::Effects,
+    effects: archibald_canvas::EffectsIntensity,
     /// Ce que fait la molette, d'après les réglages.
     wheel: WheelMode,
     sound: FrameSound,
@@ -147,7 +147,7 @@ impl Editor {
     pub fn new(session: Session, lang: Lang, inspector_width: f32) -> Self {
         let graph = session.project().root();
         let mut canvas = CanvasState::default();
-        canvas.fit(graph);
+        canvas.fit_graph_to_view(graph);
         Self {
             labels: CachedLabels::new(session.project(), (session.epoch(), lang)),
             session,
@@ -174,7 +174,7 @@ impl Editor {
             reveal_after_move: None,
             undo_history_lost: false,
             motion: true,
-            effects: archibald_canvas::Effects::default(),
+            effects: archibald_canvas::EffectsIntensity::default(),
             wheel: WheelMode::Auto,
             sound: FrameSound::default(),
             replay: Replay::default(),

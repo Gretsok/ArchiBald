@@ -12,7 +12,7 @@ use crate::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StepKind {
+pub enum StoryStepKind {
     Added,
     Modified,
     /// Seules des places dans le graphe ont changé.
@@ -22,19 +22,19 @@ pub enum StepKind {
 
 /// Une étape, à appliquer d'un coup.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Step {
+pub struct StoryStep {
     /// Graphe où elle se voit.
     pub graph: SystemId,
     /// Ce dont elle parle : un système, une classe ou une dépendance. Pour [`StepKind::Moved`], le
     /// premier des nœuds déplacés.
     pub subject: EntityId,
-    pub kind: StepKind,
+    pub kind: StoryStepKind,
     pub changes: ChangeSet,
 }
 
 /// Étapes qui mènent de `before` à `after`, dans l'ordre. Appliquées toutes, elles donnent
 /// exactement `after`. Vide si rien ne change, ou si ce ne sont pas deux versions du même projet.
-pub fn story(before: &Project, after: &Project) -> Vec<Step> {
+pub fn steps_between(before: &Project, after: &Project) -> Vec<StoryStep> {
     if before.root() != after.root() {
         return Vec::new();
     }
@@ -92,7 +92,7 @@ struct StoryBuilder<'a> {
     present: HashSet<EntityId>,
     /// Changements retenus par une entité pas encore arrivée.
     waiting: HashMap<EntityId, Vec<Change>>,
-    steps: Vec<Step>,
+    steps: Vec<StoryStep>,
 }
 
 impl StoryBuilder<'_> {
@@ -141,7 +141,12 @@ impl StoryBuilder<'_> {
         let left: Vec<Change> = self.waiting.drain().flat_map(|(_, held)| held).collect();
         for change in left {
             if let Some(subject) = change.entity_id() {
-                self.add_step(self.after.root(), subject, StepKind::Modified, vec![change]);
+                self.add_step(
+                    self.after.root(),
+                    subject,
+                    StoryStepKind::Modified,
+                    vec![change],
+                );
             }
         }
     }
@@ -160,15 +165,15 @@ impl StoryBuilder<'_> {
             }
         }
         if let Some(subject) = moves.first().and_then(Change::entity_id) {
-            self.add_step(graph, subject, StepKind::Moved, moves);
+            self.add_step(graph, subject, StoryStepKind::Moved, moves);
         }
     }
 
     /// Un nœud et tout ce qui peut déjà y prendre place.
     fn add_node_step(&mut self, graph: SystemId, subject: EntityId, changes: Vec<Change>) {
         let kind = match self.present.contains(&subject) {
-            true => StepKind::Modified,
-            false => StepKind::Added,
+            true => StoryStepKind::Modified,
+            false => StoryStepKind::Added,
         };
         let mut placed = Vec::new();
         let mut links = Vec::new();
@@ -202,8 +207,8 @@ impl StoryBuilder<'_> {
             return;
         };
         let kind = match change.before {
-            Some(_) => StepKind::Modified,
-            None => StepKind::Added,
+            Some(_) => StoryStepKind::Modified,
+            None => StoryStepKind::Added,
         };
         self.present.insert(id);
         self.add_step(
@@ -247,10 +252,10 @@ impl StoryBuilder<'_> {
                 None => (self.before.root(), id),
             },
         };
-        let gone = self.after.get(subject).is_none();
+        let gone = self.after.entity(subject).is_none();
         let kind = match gone {
-            true => StepKind::Removed,
-            false => StepKind::Modified,
+            true => StoryStepKind::Removed,
+            false => StoryStepKind::Modified,
         };
         if let Some(last) = self.steps.last_mut()
             && (last.subject, last.kind) == (subject, kind)
@@ -265,10 +270,10 @@ impl StoryBuilder<'_> {
         &mut self,
         graph: SystemId,
         subject: EntityId,
-        kind: StepKind,
+        kind: StoryStepKind,
         changes: Vec<Change>,
     ) {
-        self.steps.push(Step {
+        self.steps.push(StoryStep {
             graph,
             subject,
             kind,

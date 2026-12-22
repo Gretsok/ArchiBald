@@ -11,7 +11,7 @@ use crate::{
     widgets::{self, Look},
 };
 use archibald_canvas::theme::{self, Palette, RADIUS_CARD, motion::ease_out};
-use archibald_core::{EntityId, StepKind};
+use archibald_core::{EntityId, StoryStepKind};
 use archibald_i18n::Lang;
 use egui::{
     Align2, Area, Context, FontId, Frame, Id, Label, Margin, Order, Pos2, Rect, RichText, Role,
@@ -249,7 +249,7 @@ impl ReplayBar<'_> {
         };
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            let font = FontId::new(14.5, theme::semibold());
+            let font = FontId::new(14.5, theme::semibold_font());
             let title = ui.add(Label::new(RichText::new(title).font(font)).truncate());
             // Le titre change à chaque étape : seuls le début et la fin sont annoncés.
             title.widget_info(|| WidgetInfo::labeled(Role::Label, true, spoken));
@@ -473,7 +473,7 @@ impl ReplayBar<'_> {
         }
         let painter = ui.painter();
         if progress == ChangeProgress::Current {
-            painter.rect_filled(rect, 8, palette.halo());
+            painter.rect_filled(rect, 8, palette.selection_halo());
         } else if clickable && response.hovered() {
             painter.rect_filled(rect, 8, palette.sheet_alt);
         }
@@ -500,8 +500,8 @@ impl ReplayBar<'_> {
         let right = rect.right() - 8.0 - kind.size().x;
         let left = rect.left() + 28.0;
         let font = match progress {
-            ChangeProgress::Current => theme::semibold(),
-            _ => theme::medium(),
+            ChangeProgress::Current => theme::semibold_font(),
+            _ => theme::medium_font(),
         };
         let room = (right - 8.0 - left).max(20.0);
         let text = WidgetText::from(name.as_str()).into_galley(
@@ -550,12 +550,12 @@ impl ChangeProgress {
     }
 }
 
-fn step_kind_key(kind: StepKind) -> &'static str {
+fn step_kind_key(kind: StoryStepKind) -> &'static str {
     match kind {
-        StepKind::Added => "live.added",
-        StepKind::Modified => "live.modified",
-        StepKind::Moved => "live.moved",
-        StepKind::Removed => "live.removed",
+        StoryStepKind::Added => "live.added",
+        StoryStepKind::Modified => "live.modified",
+        StoryStepKind::Moved => "live.moved",
+        StoryStepKind::Removed => "live.removed",
     }
 }
 

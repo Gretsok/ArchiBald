@@ -4,8 +4,8 @@
 
 use crate::session::worker::Waker;
 use archibald_versions::{
-    Client, Error, Family, Installed, Layout, OfferKind, Platform, Release, Settings, Version,
-    offers,
+    InstallFolder, InstalledVersion, LauncherSettings, Platform, Release, ReleaseClient,
+    ReleaseFamily, UpdateKind, Version, VersionError, find_updates,
 };
 use std::{
     io,
@@ -27,7 +27,9 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Dossier du lanceur qui a démarré cette version, s'il y en a un et s'il est encore là. Une
 /// version démarrée à la main (en développement, ou une archive décompressée) n'en a pas.
 pub fn launcher_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os(archibald_versions::LAUNCHER_VARIABLE)?);
+    let dir = PathBuf::from(std::env::var_os(
+        archibald_versions::LAUNCHER_FOLDER_VARIABLE,
+    )?);
     dir.is_dir().then_some(dir)
 }
 
@@ -44,8 +46,8 @@ pub fn reopen(dir: &Path, project: &Path) -> io::Result<()> {
 }
 
 /// La ligne de cette version (majeure et mineure), sur laquelle un projet peut être figé.
-pub fn current_pin() -> archibald_store::Pin {
-    archibald_store::Pin {
+pub fn current_pin() -> archibald_store::PinnedVersion {
+    archibald_store::PinnedVersion {
         major: parse_part(env!("CARGO_PKG_VERSION_MAJOR")),
         minor: parse_part(env!("CARGO_PKG_VERSION_MINOR")),
     }
@@ -59,20 +61,20 @@ fn parse_part(text: &str) -> u64 {
 /// Ce que l'application fait des versions : celles du lanceur, ou une imitation dans les tests.
 /// Chaque méthode peut être lente (disque, réseau) : jamais appelée depuis l'interface.
 pub trait Versions: Send + Sync {
-    fn installed(&self) -> Result<Vec<Installed>, Error>;
-    fn settings(&self) -> Settings;
-    fn save_settings(&self, settings: &Settings) -> Result<(), Error>;
+    fn installed(&self) -> Result<Vec<InstalledVersion>, VersionError>;
+    fn settings(&self) -> LauncherSettings;
+    fn save_settings(&self, settings: &LauncherSettings) -> Result<(), VersionError>;
     /// Les versions de l'application publiées pour ce système, de la plus récente à la plus
     /// ancienne.
-    fn published(&self) -> Result<Vec<Release>, Error>;
+    fn published(&self) -> Result<Vec<Release>, VersionError>;
     /// Télécharge, vérifie et installe ; rend la version installée.
-    fn install(&self, release: &Release) -> Result<Version, Error>;
-    fn uninstall(&self, version: &Version) -> Result<(), Error>;
+    fn install(&self, release: &Release) -> Result<Version, VersionError>;
+    fn uninstall(&self, version: &Version) -> Result<(), VersionError>;
 }
 
 /// Les versions installées par le lanceur, et celles publiées sur GitHub.
 pub struct LauncherVersions {
-    layout: Layout,
+    layout: InstallFolder,
 }
 
 impl LauncherVersions {
@@ -81,38 +83,38 @@ impl LauncherVersions {
     pub fn from_env() -> Option<Self> {
         launcher_dir()?;
         Some(Self {
-            layout: Layout::from_env().ok()?,
+            layout: InstallFolder::from_env().ok()?,
         })
     }
 }
 
 impl Versions for LauncherVersions {
-    fn installed(&self) -> Result<Vec<Installed>, Error> {
-        self.layout.installed()
+    fn installed(&self) -> Result<Vec<InstalledVersion>, VersionError> {
+        self.layout.installed_versions()
     }
-    fn settings(&self) -> Settings {
+    fn settings(&self) -> LauncherSettings {
         self.layout.settings()
     }
-    fn save_settings(&self, settings: &Settings) -> Result<(), Error> {
+    fn save_settings(&self, settings: &LauncherSettings) -> Result<(), VersionError> {
         self.layout.save_settings(settings)
     }
-    fn published(&self) -> Result<Vec<Release>, Error> {
+    fn published(&self) -> Result<Vec<Release>, VersionError> {
         let platform = Platform::current();
-        let releases = Client::new().releases()?;
+        let releases = ReleaseClient::new().fetch_releases()?;
         Ok(releases
             .into_iter()
-            .filter(|r| r.family == Family::App)
+            .filter(|r| r.family == ReleaseFamily::App)
             .filter(|r| platform.is_some_and(|p| r.archive(p).is_some()))
             .collect())
     }
-    fn install(&self, release: &Release) -> Result<Version, Error> {
+    fn install(&self, release: &Release) -> Result<Version, VersionError> {
         let platform =
-            Platform::current().ok_or_else(|| Error::NoArchive(release.version.clone()))?;
-        Ok(Client::new()
+            Platform::current().ok_or_else(|| VersionError::NoArchive(release.version.clone()))?;
+        Ok(ReleaseClient::new()
             .install(&self.layout, release, platform)?
             .version)
     }
-    fn uninstall(&self, version: &Version) -> Result<(), Error> {
+    fn uninstall(&self, version: &Version) -> Result<(), VersionError> {
         self.layout.uninstall(version)
     }
 }
@@ -120,15 +122,15 @@ impl Versions for LauncherVersions {
 /// Ce qu'un fil de fond rapporte.
 enum Reply {
     Loaded {
-        installed: Vec<Installed>,
-        settings: Settings,
+        installed: Vec<InstalledVersion>,
+        settings: LauncherSettings,
     },
     /// Recherche du jour : la version à proposer, s'il y en a une.
     Checked(Option<Release>),
-    Published(Result<Vec<Release>, Error>),
-    Installed(Result<Version, Error>),
-    Uninstalled(Result<Version, Error>),
-    Saved(Result<(), Error>),
+    Published(Result<Vec<Release>, VersionError>),
+    Installed(Result<Version, VersionError>),
+    Uninstalled(Result<Version, VersionError>),
+    Saved(Result<(), VersionError>),
 }
 
 /// Le résultat de la dernière action demandée, à montrer.
@@ -136,7 +138,7 @@ enum Reply {
 pub enum Outcome {
     Installed(Version),
     Uninstalled(Version),
-    Failed(Error),
+    Failed(VersionError),
 }
 
 /// L'état des versions, tenu à jour par des fils de fond.
@@ -145,8 +147,8 @@ pub struct Updates {
     tx: Sender<Reply>,
     rx: Receiver<Reply>,
     wake: Waker,
-    pub installed: Vec<Installed>,
-    pub settings: Settings,
+    pub installed: Vec<InstalledVersion>,
+    pub settings: LauncherSettings,
     pub loaded: bool,
     /// Versions publiées, une fois demandées.
     pub published: Option<Vec<Release>>,
@@ -167,7 +169,7 @@ impl Updates {
             rx,
             wake,
             installed: Vec::new(),
-            settings: Settings::default(),
+            settings: LauncherSettings::default(),
             loaded: false,
             published: None,
             fetching: false,
@@ -276,7 +278,7 @@ impl Updates {
     }
 
     /// Change les réglages partagés avec le lanceur (version par défaut, recherche quotidienne).
-    pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+    pub fn change_settings(&mut self, change: impl FnOnce(&mut LauncherSettings)) {
         change(&mut self.settings);
         let settings = self.settings.clone();
         self.spawn(move |source| vec![Reply::Saved(source.save_settings(&settings))]);
@@ -320,7 +322,7 @@ impl Updates {
     }
 
     /// L'installation ou le retrait en cours est terminé.
-    fn finish(&mut self, result: Result<Outcome, Error>) {
+    fn finish(&mut self, result: Result<Outcome, VersionError>) {
         self.busy = None;
         self.outcome = Some(result.unwrap_or_else(Outcome::Failed));
     }
@@ -346,15 +348,15 @@ fn read_installed(source: &dyn Versions) -> Reply {
 
 /// La version à proposer d'elle-même : la plus récente des propositions (correctif d'une lignée
 /// installée, ou nouvelle mineure). Jamais de majeure ni de préversion.
-fn best_offer(installed: &[Installed], published: &[Release]) -> Option<Release> {
+fn best_offer(installed: &[InstalledVersion], published: &[Release]) -> Option<Release> {
     let mut versions: Vec<Version> = installed.iter().map(|i| i.version.clone()).collect();
     // Celle-ci compte comme installée, même lancée hors du dossier des versions.
     if let Ok(current) = Version::parse(CURRENT) {
         versions.push(current);
     }
-    offers(&versions, published, false)
+    find_updates(&versions, published, false)
         .into_iter()
-        .filter(|o| matches!(o.kind, OfferKind::Patch | OfferKind::Minor))
+        .filter(|o| matches!(o.kind, UpdateKind::Patch | UpdateKind::Minor))
         .map(|o| o.release)
         .max_by(|a, b| a.version.cmp(&b.version))
 }
@@ -371,7 +373,7 @@ mod tests {
 
     fn release(text: &str) -> Release {
         Release {
-            family: Family::App,
+            family: ReleaseFamily::App,
             version: v(text),
             prerelease: false,
             notes: String::new(),
@@ -382,35 +384,35 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
-        installed: Mutex<Vec<Installed>>,
-        settings: Mutex<Settings>,
+        installed: Mutex<Vec<InstalledVersion>>,
+        settings: Mutex<LauncherSettings>,
         published: Vec<Release>,
         checks: Mutex<usize>,
     }
 
     impl Versions for Fake {
-        fn installed(&self) -> Result<Vec<Installed>, Error> {
+        fn installed(&self) -> Result<Vec<InstalledVersion>, VersionError> {
             Ok(self.installed.lock().unwrap().clone())
         }
-        fn settings(&self) -> Settings {
+        fn settings(&self) -> LauncherSettings {
             self.settings.lock().unwrap().clone()
         }
-        fn save_settings(&self, settings: &Settings) -> Result<(), Error> {
+        fn save_settings(&self, settings: &LauncherSettings) -> Result<(), VersionError> {
             *self.settings.lock().unwrap() = settings.clone();
             Ok(())
         }
-        fn published(&self) -> Result<Vec<Release>, Error> {
+        fn published(&self) -> Result<Vec<Release>, VersionError> {
             *self.checks.lock().unwrap() += 1;
             Ok(self.published.clone())
         }
-        fn install(&self, release: &Release) -> Result<Version, Error> {
-            self.installed.lock().unwrap().push(Installed {
+        fn install(&self, release: &Release) -> Result<Version, VersionError> {
+            self.installed.lock().unwrap().push(InstalledVersion {
                 version: release.version.clone(),
                 format: 4,
             });
             Ok(release.version.clone())
         }
-        fn uninstall(&self, version: &Version) -> Result<(), Error> {
+        fn uninstall(&self, version: &Version) -> Result<(), VersionError> {
             self.installed
                 .lock()
                 .unwrap()
@@ -505,7 +507,7 @@ mod tests {
     fn removing_the_default_version_falls_back_to_the_newest() {
         let old = v("0.0.1");
         let fake = Arc::new(Fake::default());
-        fake.installed.lock().unwrap().push(Installed {
+        fake.installed.lock().unwrap().push(InstalledVersion {
             version: old.clone(),
             format: 3,
         });

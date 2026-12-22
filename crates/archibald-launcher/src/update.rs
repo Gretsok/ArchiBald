@@ -3,7 +3,9 @@
 //! renommé : l'ancien devient `….old`, retiré au démarrage suivant.
 
 use crate::{VERSION, launcher_dir};
-use archibald_versions::{Client, Error, Family, Platform, Release, Version, extract_archive};
+use archibald_versions::{
+    Platform, Release, ReleaseClient, ReleaseFamily, Version, VersionError, extract_archive,
+};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,24 +18,27 @@ fn own_binary_name() -> String {
 
 /// Installe la dernière version stable du lanceur si elle est plus récente que celle-ci. Rend la
 /// version installée, ou `None` s'il était à jour.
-pub fn self_update() -> Result<Option<Version>, Error> {
-    let current = Version::parse(VERSION).map_err(|e| Error::Manifest(e.to_string()))?;
-    let client = Client::new();
-    let releases = client.releases()?;
-    let is_newer_launcher = |r: &Release| r.family == Family::Launcher && r.version > current;
+pub fn self_update() -> Result<Option<Version>, VersionError> {
+    let current = Version::parse(VERSION).map_err(|e| VersionError::Manifest(e.to_string()))?;
+    let client = ReleaseClient::new();
+    let releases = client.fetch_releases()?;
+    let is_newer_launcher =
+        |r: &Release| r.family == ReleaseFamily::Launcher && r.version > current;
     let Some(release) = Release::latest_stable(&releases, is_newer_launcher) else {
         return Ok(None);
     };
-    let platform = Platform::current().ok_or_else(|| Error::NoArchive(release.version.clone()))?;
+    let platform =
+        Platform::current().ok_or_else(|| VersionError::NoArchive(release.version.clone()))?;
     let (bytes, kind) = client.download_verified(release, platform)?;
-    let dir = launcher_dir().ok_or_else(|| Error::Io(io::Error::other("no launcher folder")))?;
+    let dir =
+        launcher_dir().ok_or_else(|| VersionError::Io(io::Error::other("no launcher folder")))?;
     // Sur le même disque que le lanceur, pour que les renommages soient instantanés.
     let staging = dir.join(format!(".update-{}", std::process::id()));
     let result = (|| {
         fs::create_dir(&staging)?;
         extract_archive(&bytes, kind, &staging)?;
         let source = find_launcher_files(&staging)
-            .ok_or_else(|| Error::Archive(format!("no {} in archive", own_binary_name())))?;
+            .ok_or_else(|| VersionError::Archive(format!("no {} in archive", own_binary_name())))?;
         replace_files(&source, &dir)?;
         Ok(Some(release.version.clone()))
     })();

@@ -78,7 +78,7 @@ pub fn read(ctx: &Context, place: Place) -> Vec<Action> {
 
 /// Nom traduit d'une combinaison (`Ctrl+Maj+Z`), avec la touche Commande sur Mac.
 pub fn keys(ctx: &egui::Context, lang: Lang, key: &'static str) -> String {
-    archibald_canvas::command_key(ctx.os(), lang.tr(key))
+    archibald_canvas::shortcut_text_for_os(ctx.os(), lang.tr(key))
 }
 
 const PROJECT_SHORTCUTS: [(&str, &str); 14] = [
@@ -168,7 +168,7 @@ fn show_keycaps(ui: &mut Ui, text: &str) {
     let parts: Vec<_> = text.split('+').collect();
     let described = parts.iter().any(|p| p.trim().is_empty() || p.contains(','));
     if described {
-        let text = RichText::new(text).font(FontId::new(13.0, theme::medium()));
+        let text = RichText::new(text).font(FontId::new(13.0, theme::medium_font()));
         ui.label(text.color(palette.ink));
         return;
     }
@@ -177,7 +177,7 @@ fn show_keycaps(ui: &mut Ui, text: &str) {
         if index > 0 {
             ui.label(RichText::new("+").color(palette.ink_soft).size(12.0));
         }
-        let font = FontId::new(12.5, theme::medium());
+        let font = FontId::new(12.5, theme::medium_font());
         let galley = ui
             .painter()
             .layout_no_wrap((*part).to_owned(), font, palette.ink);

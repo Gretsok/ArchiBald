@@ -10,9 +10,9 @@ use crate::{
     session::{Session, SyncStatus},
     time_text, widgets,
 };
-use archibald_canvas::theme::{self, Palette, motion::QUICK};
+use archibald_canvas::theme::{self, Palette, motion::QUICK_DURATION};
 use archibald_core::{Diagnostic, Project, Severity, SystemId};
-use archibald_export::{describe, display_name};
+use archibald_export::{describe_diagnostic, display_name};
 use archibald_i18n::Lang;
 use archibald_store::{Transaction, TransactionStatus};
 use egui::{
@@ -94,10 +94,10 @@ fn label_font() -> FontId {
     FontId::new(12.5, FontFamily::Proportional)
 }
 fn value_font() -> FontId {
-    FontId::new(13.0, theme::medium())
+    FontId::new(13.0, theme::medium_font())
 }
 fn badge_font() -> FontId {
-    FontId::new(11.5, theme::semibold())
+    FontId::new(11.5, theme::semibold_font())
 }
 
 struct ChipSize {
@@ -426,7 +426,7 @@ impl TitleBlock<'_> {
             menu_caption(ui, self.lang.tr("block.review"));
             ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                 for diagnostic in diagnostics {
-                    let text = describe(self.session.project(), diagnostic, self.lang);
+                    let text = describe_diagnostic(self.session.project(), diagnostic, self.lang);
                     if diagnostic_row(ui, &text, diagnostic.severity).clicked() {
                         out.push(Action::Reveal(diagnostic.target));
                         ui.close();
@@ -450,7 +450,7 @@ fn show_chip(ui: &mut Ui, rect: Rect, chip: &Chip, size: ChipSize, palette: &Pal
     response.widget_info(|| WidgetInfo::labeled(role, true, &name));
     let open = chip.menu && Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response));
     let hot = chip.menu && (response.hovered() || open);
-    let hover = motion::toggle(ui.ctx(), response.id.with("hover"), hot, QUICK);
+    let hover = motion::toggle(ui.ctx(), response.id.with("hover"), hot, QUICK_DURATION);
     let body = rect.shrink2(vec2(0.0, 3.0));
     if hover > 0.0 {
         let fill = palette.sheet_alt.gamma_multiply(hover);
@@ -558,7 +558,7 @@ fn menu_caption(ui: &mut Ui, text: &str) {
         .show(ui, |ui| {
             let palette = Palette::of(ui.ctx());
             let text = egui::RichText::new(text)
-                .font(FontId::new(11.5, theme::semibold()))
+                .font(FontId::new(11.5, theme::semibold_font()))
                 .color(palette.ink_soft);
             ui.label(text);
         });

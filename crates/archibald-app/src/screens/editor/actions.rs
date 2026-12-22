@@ -127,7 +127,7 @@ impl Editor {
             Action::Select(graph, selection) => {
                 self.open_graph(graph);
                 if let Some(node) = selection.nodes.first() {
-                    self.canvas.reveal(graph, *node);
+                    self.canvas.reveal_node(graph, *node);
                 }
                 self.canvas.selection = selection;
                 self.repair_graph_and_selection(&[graph]);
@@ -140,7 +140,7 @@ impl Editor {
                 self.picker = Some(Picker::new(purpose, self.current_project(), lang));
             }
             Action::Zoom(zoom) => self.canvas.set_zoom(self.graph, zoom),
-            Action::Fit => self.canvas.fit(self.graph),
+            Action::Fit => self.canvas.fit_graph_to_view(self.graph),
             Action::ToggleInspector => self.inspector_open = !self.inspector_open,
             Action::ShowExport => self.export = Some(ExportDialog::new(self.graph)),
             Action::ShowAiLink => self.ai = Some(AiDialog::default()),
@@ -286,8 +286,8 @@ impl Editor {
                 self.repair_graph_and_selection(&path);
                 if let Some(cue) = sounds::cue_for_changes(&changes) {
                     let place = sounds::position_of_changes(&changes, self.graph);
-                    let pan = place.map_or(0.0, |at| self.canvas.pan_of(self.graph, at));
-                    self.sound.offer(Sound::new(cue).at(pan));
+                    let pan = place.map_or(0.0, |at| self.canvas.stereo_pan_of(self.graph, at));
+                    self.sound.offer(Sound::new(cue).with_pan(pan));
                 }
                 if !explicit {
                     self.announce_dependencies(&changes, lang);

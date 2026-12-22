@@ -2,7 +2,7 @@ use super::*;
 use crate::update::{remove_old_files_in, replace_files};
 use crate::version_manager::parse_wanted_version;
 use archibald_core::Project as Model;
-use archibald_store::Pin;
+use archibald_store::PinnedVersion;
 use std::fs;
 
 fn v(s: &str) -> Version {
@@ -63,7 +63,9 @@ fn finds_the_project_among_the_arguments() {
     let path = dir.path().join("p.archibald");
     let location = Location::Sqlite(path.clone());
     let (mut store, _) = Store::create(&location, &Model::new("p")).unwrap();
-    store.set_pin(Some(Pin { major: 0, minor: 3 })).unwrap();
+    store
+        .set_pinned_version(Some(PinnedVersion { major: 0, minor: 3 }))
+        .unwrap();
     drop(store);
     // Un fichier existant qui n'est pas un projet, avant le projet : ignoré.
     let other = dir.path().join("sortie.md");
@@ -87,7 +89,7 @@ fn finds_the_project_among_the_arguments() {
     );
 }
 
-fn release(family: Family, version: &str) -> Release {
+fn release(family: ReleaseFamily, version: &str) -> Release {
     Release {
         family,
         version: v(version),
@@ -101,11 +103,11 @@ fn release(family: Family, version: &str) -> Release {
 #[test]
 fn picks_the_release_that_fills_the_gap() {
     let releases = vec![
-        release(Family::Launcher, "9.0.0"),
-        release(Family::App, "0.4.0-beta.1"),
-        release(Family::App, "0.3.4"),
-        release(Family::App, "0.3.3"),
-        release(Family::App, "0.2.0"),
+        release(ReleaseFamily::Launcher, "9.0.0"),
+        release(ReleaseFamily::App, "0.4.0-beta.1"),
+        release(ReleaseFamily::App, "0.3.4"),
+        release(ReleaseFamily::App, "0.3.3"),
+        release(ReleaseFamily::App, "0.2.0"),
     ];
     let pick = |need| find_release(&releases, &need).map(|r| r.version.to_string());
     assert_eq!(

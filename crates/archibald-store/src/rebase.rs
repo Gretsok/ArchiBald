@@ -35,7 +35,7 @@ pub(crate) fn rebase_changes(main: &Project, changes: &ChangeSet) -> Result<Opti
             }
         }
     };
-    let faithful = starts_from(main, changes) && merged.net() == changes.net();
+    let faithful = starts_from(main, changes) && merged.net_effect() == changes.net_effect();
     Ok((!faithful).then_some(merged))
 }
 
@@ -49,7 +49,7 @@ fn starts_from(main: &Project, changes: &ChangeSet) -> bool {
         };
         let exact = match seen.get(&id) {
             Some(current) => *current == before.as_ref(),
-            None => main.get(id) == *before,
+            None => main.entity(id) == *before,
         };
         seen.insert(id, after.as_ref());
         exact

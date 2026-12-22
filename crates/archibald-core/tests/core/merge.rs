@@ -27,7 +27,7 @@ impl Branches {
 
     fn merge(&self, choices: &[(EntityId, Resolution)]) -> Result<Project, Vec<Conflict>> {
         let choices = choices.iter().copied().collect();
-        let changes = merge(self.target.project(), &self.log.net(), &choices)?;
+        let changes = merge(self.target.project(), &self.log.net_effect(), &choices)?;
         let mut merged = self.target.project().clone();
         merged.apply(&changes);
         Ok(merged)
@@ -101,7 +101,7 @@ fn net_forgets_round_trips() {
     log.0
         .extend(f.run(edit_system(&f, a, |s| s.name = "A".into())).0);
     assert_eq!(f.project(), &before);
-    assert!(log.net().is_empty());
+    assert!(log.net_effect().is_empty());
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn net_orders_moves_creations_and_deletions() {
     let again_id = again.id;
     log.0.extend(f.create(again).0);
 
-    let net = log.net();
+    let net = log.net_effect();
     let ids: Vec<_> = net.0.iter().filter_map(Change::entity_id).collect();
     assert_eq!(
         ids,
@@ -195,9 +195,9 @@ fn real_disagreement_names_its_fields() {
         [Conflict {
             entity: id,
             kind: ConflictKind::BothChanged(fields),
-            base: f.project().get(id),
-            target: b.target.project().get(id),
-            incoming: b.transaction.project().get(id),
+            base: f.project().entity(id),
+            target: b.target.project().entity(id),
+            incoming: b.transaction.project().entity(id),
         }]
     );
     // Ce qui ne se contredit pas est gardé dans les deux cas.
@@ -513,9 +513,12 @@ fn keeping_target_drops_what_depends_on_the_entity() {
 fn foreign_changes_are_refused_without_panic() {
     let f = Fixture::new();
     let other = Fixture::new();
-    let root = other.project().get(EntityId::System(other.root));
+    let root = other.project().entity(EntityId::System(other.root));
     let root = root.expect("racine");
-    let own = f.project().get(EntityId::System(f.root)).expect("racine");
+    let own = f
+        .project()
+        .entity(EntityId::System(f.root))
+        .expect("racine");
     for change in [Change::created(root), Change::deleted(own)] {
         let id = change.entity_id().expect("entité");
         let changes = ChangeSet(vec![change]);
@@ -546,7 +549,7 @@ fn swapped_dependencies_stay_storable() {
         (d.from, d.to) = if to == a { (c, e) } else { (a, to) };
         b.incoming(Command::Update(d.into()));
     }
-    let changes = merge(f.project(), &b.log.net(), &Resolutions::new()).expect("fusion");
+    let changes = merge(f.project(), &b.log.net_effect(), &Resolutions::new()).expect("fusion");
     let mut merged = f.project().clone();
     for change in changes.0 {
         merged.apply(&ChangeSet(vec![change]));

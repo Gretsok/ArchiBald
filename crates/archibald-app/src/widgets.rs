@@ -3,7 +3,7 @@
 //! l'appui. Chaque écran les emploie plutôt que de dessiner ses propres variantes.
 
 use crate::{icons::Icon, motion};
-use archibald_canvas::theme::{self, Palette, RADIUS_CARD, RADIUS_CONTROL, motion::QUICK};
+use archibald_canvas::theme::{self, Palette, RADIUS_CARD, RADIUS_CONTROL, motion::QUICK_DURATION};
 use archibald_i18n::Lang;
 use egui::{
     Align, Color32, CornerRadius, EventFilter, FontId, FontSelection, Frame, Galley, Id, Label,
@@ -410,7 +410,7 @@ pub fn combo_choice<T: Copy + PartialEq>(
 /// Titre d'un groupe dans un menu ou une liste : se lit, ne se choisit pas.
 pub fn menu_heading(ui: &mut Ui, text: &str) {
     let color = Palette::of(ui.ctx()).ink_soft;
-    let font = FontId::new(12.0, theme::semibold());
+    let font = FontId::new(12.0, theme::semibold_font());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     // Une hauteur fixe : egui mesure la liste avant de l'ouvrir, et une rangée `horizontal` y
     // serait plus basse qu'une fois affichée ; la dernière ligne serait alors coupée.
@@ -424,7 +424,7 @@ pub fn menu_heading(ui: &mut Ui, text: &str) {
 /// Entrée à choisir parmi plusieurs ; la choisie porte une coche.
 pub fn menu_choice(ui: &mut Ui, text: &str, selected: bool) -> bool {
     let family = if selected {
-        theme::medium()
+        theme::medium_font()
     } else {
         egui::FontFamily::Proportional
     };
@@ -447,7 +447,7 @@ pub fn menu_choice(ui: &mut Ui, text: &str, selected: bool) -> bool {
 pub fn field_label(ui: &mut Ui, text: &str) -> Id {
     let palette = Palette::of(ui.ctx());
     let text = RichText::new(text)
-        .font(FontId::new(12.0, theme::medium()))
+        .font(FontId::new(12.0, theme::medium_font()))
         .color(palette.ink_soft);
     ui.add(Label::new(text).truncate()).id
 }
@@ -480,7 +480,7 @@ pub fn heading(ui: &mut Ui, title: &str) {
 
 /// Titre en demi-gras, de la taille voulue.
 pub fn title_text(ui: &mut Ui, title: &str, size: f32) -> Response {
-    let text = RichText::new(title).font(FontId::new(size, theme::display()));
+    let text = RichText::new(title).font(FontId::new(size, theme::title_font()));
     let response = ui.add(Label::new(text).truncate());
     response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
     response
@@ -571,7 +571,7 @@ pub fn field_frame(ui: &Ui, id: Id, margin: Margin) -> Frame {
     let palette = Palette::of(ui.ctx());
     let focused = ui.memory(|m| m.has_focus(id));
     let hovered = ui.is_enabled() && ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-    let glow = motion::toggle(ui.ctx(), id.with("glow"), focused, QUICK);
+    let glow = motion::toggle(ui.ctx(), id.with("glow"), focused, QUICK_DURATION);
     let (fill, stroke) = if focused {
         (palette.sheet, Stroke::new(2.0, palette.pencil))
     } else if hovered {
@@ -679,7 +679,7 @@ pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: &str) -> Response {
         return response;
     }
     let palette = Palette::of(ui.ctx());
-    let on = motion::toggle(ui.ctx(), response.id.with("check"), value, QUICK);
+    let on = motion::toggle(ui.ctx(), response.id.with("check"), value, QUICK_DURATION);
     let (fill, stroke) = mark_colors(palette, &response, on);
     let painter = ui.painter();
     painter.rect(square, 6, fill, stroke, StrokeKind::Inside);
@@ -716,7 +716,7 @@ pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
         return response;
     }
     let palette = Palette::of(ui.ctx());
-    let on = motion::toggle(ui.ctx(), response.id.with("on"), selected, QUICK);
+    let on = motion::toggle(ui.ctx(), response.id.with("on"), selected, QUICK_DURATION);
     let (fill, stroke) = mark_colors(palette, &response, on);
     let (painter, center) = (ui.painter(), square.center());
     painter.circle(center, MARK / 2.0 - 0.75, fill, stroke);
@@ -739,7 +739,7 @@ pub fn segmented<T: Copy + PartialEq>(
     options: &[(T, &str)],
 ) -> (bool, Response) {
     let palette = Palette::of(ui.ctx());
-    let font = FontId::new(13.5, theme::medium());
+    let font = FontId::new(13.5, theme::medium_font());
     // Un nom très long est coupé : les autres options restent visibles.
     let galleys: Vec<_> = options
         .iter()
@@ -765,7 +765,7 @@ pub fn segmented<T: Copy + PartialEq>(
     let chosen = options.iter().position(|(v, _)| v == value).unwrap_or(0);
     // Le fond du choix glisse jusqu'à sa nouvelle place.
     let duration = if motion::enabled(ui.ctx()) {
-        QUICK * 1.6
+        QUICK_DURATION * 1.6
     } else {
         0.0
     };
@@ -812,7 +812,7 @@ pub fn segmented<T: Copy + PartialEq>(
 /// Logo et nom de l'application. `side` : côté du logo.
 pub fn brand(ui: &mut Ui, side: f32, wordmark: bool) -> Response {
     let palette = Palette::of(ui.ctx());
-    let font = FontId::new((side * 0.58).round(), theme::semibold());
+    let font = FontId::new((side * 0.58).round(), theme::semibold_font());
     let word = wordmark.then(|| {
         ui.painter()
             .layout_no_wrap("ArchiBald".to_owned(), font, palette.ink)
@@ -834,10 +834,10 @@ pub fn brand(ui: &mut Ui, side: f32, wordmark: bool) -> Response {
 pub fn eyebrow(ui: &mut Ui, icon: Icon, text: &str, palette: &Palette) {
     ui.spacing_mut().item_spacing.x = 8.0;
     let (tile, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-    ui.painter().rect_filled(tile, 7, palette.halo());
+    ui.painter().rect_filled(tile, 7, palette.selection_halo());
     icon.paint(ui.painter(), tile.shrink(5.0), palette.ink);
     let text = RichText::new(text)
-        .font(FontId::new(12.5, theme::semibold()))
+        .font(FontId::new(12.5, theme::semibold_font()))
         .color(palette.ink_soft);
     ui.add(Label::new(text).truncate());
 }
@@ -850,7 +850,7 @@ pub fn disclosure(ui: &mut Ui, open: bool, name: &str) -> Response {
     let ctx = ui.ctx().clone();
     let palette = Palette::of(&ctx);
     let hover = row_background(ui, &response, rect, 8, 0.0);
-    let turn = motion::toggle(&ctx, response.id.with("turn"), open, QUICK * 1.4);
+    let turn = motion::toggle(&ctx, response.id.with("turn"), open, QUICK_DURATION * 1.4);
     let center = rect.center();
     let angle = turn * std::f32::consts::FRAC_PI_2;
     let rot = egui::emath::Rot2::from_angle(angle);
@@ -891,11 +891,11 @@ pub fn tile_button(ui: &mut Ui, icon: Icon, text: &str, detail: Option<&str>) ->
             pos2(rect.left() + 5.0, rect.center().y - 13.0),
             vec2(26.0, 26.0),
         );
-        ui.painter().rect_filled(tile, 8, palette.halo());
+        ui.painter().rect_filled(tile, 8, palette.selection_halo());
         icon.paint(ui.painter(), tile.shrink(6.0), palette.ink);
         let left = tile.right() + 10.0;
         let room = (rect.right() - left - 8.0).max(16.0);
-        let name = elided_line(ui, text, room, FontId::new(14.0, theme::semibold()));
+        let name = elided_line(ui, text, room, FontId::new(14.0, theme::semibold_font()));
         elided = name.elided;
         let name_top = match detail {
             Some(detail) => {

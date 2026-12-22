@@ -5,7 +5,7 @@ mod build;
 mod projects;
 
 use archibald_core::*;
-use archibald_export::{describe, to_json, to_markdown};
+use archibald_export::{describe_diagnostic, to_json, to_markdown};
 use archibald_i18n::Lang;
 use build::*;
 use projects::*;
@@ -118,7 +118,7 @@ fn a_cycle_is_not_described_as_a_path_that_may_not_exist() {
         .into_iter()
         .find(|d| matches!(d.kind, DiagnosticKind::DependencyCycle { .. }))
         .expect("cycle");
-    let line = describe(&p, &d, Lang::Fr);
+    let line = describe_diagnostic(&p, &d, Lang::Fr);
     assert!(
         line.ends_with("dépendances circulaires entre P / A, P / B, P / C"),
         "{line}"
@@ -313,7 +313,7 @@ fn hostile_names_never_change_the_structure() {
         assert_eq!(value["system"]["children"][0]["classes"][0]["name"], name);
         for lang in Lang::ALL {
             for d in diagnose(&p) {
-                let _ = describe(&p, &d, lang);
+                let _ = describe_diagnostic(&p, &d, lang);
             }
         }
     }
@@ -878,7 +878,9 @@ fn a_missing_content_is_reported_in_the_words_of_the_kind() {
         let id = x.project.systems().find(|s| s.name == name).expect(name).id;
         let all = diagnose(&x.project);
         let of = all.iter().filter(|d| d.target == EntityId::System(id));
-        let lines: Vec<_> = of.map(|d| describe(&x.project, d, lang)).collect();
+        let lines: Vec<_> = of
+            .map(|d| describe_diagnostic(&x.project, d, lang))
+            .collect();
         lines.join("\n")
     };
     let text = find("Confirmation", Lang::Fr);

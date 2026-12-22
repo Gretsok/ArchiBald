@@ -4,7 +4,7 @@
 //! s'écarte un instant à l'écran. Chaque mouvement est une formule du temps écoulé, donc une image
 //! lente ne le dérègle pas. Le dessin est dans `flourish`.
 
-use crate::{content::NodeKind, feel::Effects, scene::Scene, theme::motion::ease_out};
+use crate::{content::NodeKind, feel::EffectsIntensity, scene::Scene, theme::motion::ease_out};
 use archibald_core::{DependencyId, NodeId, SystemId};
 use egui::{Pos2, Rect, Vec2, vec2};
 use std::collections::{HashMap, HashSet};
@@ -313,7 +313,7 @@ pub enum Landing {
 pub struct EffectsFrame<'a> {
     pub now: f64,
     pub motion: bool,
-    pub effects: Effects,
+    pub effects: EffectsIntensity,
     pub graph: SystemId,
     /// Change dès qu'une carte arrive, part ou se déplace.
     pub revision: u64,
@@ -347,7 +347,7 @@ pub struct GestureEffects {
     seed: u32,
     now: f64,
     motion: bool,
-    effects: Effects,
+    effects: EffectsIntensity,
     near: bool,
 }
 
@@ -417,15 +417,15 @@ impl GestureEffects {
     }
 
     fn shows_decorations(&self) -> bool {
-        self.near && self.effects != Effects::None
+        self.near && self.effects != EffectsIntensity::None
     }
 
     /// Plus fort avec des effets généreux.
     fn strength(&self) -> f32 {
         match self.effects {
-            Effects::None => 0.0,
-            Effects::Light => 1.0,
-            Effects::Generous => 1.6,
+            EffectsIntensity::None => 0.0,
+            EffectsIntensity::Light => 1.0,
+            EffectsIntensity::Generous => 1.6,
         }
     }
 
@@ -789,7 +789,7 @@ mod tests {
         cards: Vec<Card>,
         arrows: Vec<Arrow>,
         revision: u64,
-        effects: Effects,
+        effects: EffectsIntensity,
         motion: bool,
         near: bool,
         quiet: bool,
@@ -815,7 +815,7 @@ mod tests {
                 cards: (0..count).map(|i| card(i as f32 * 300.0)).collect(),
                 arrows: Vec::new(),
                 revision: 1,
-                effects: Effects::Light,
+                effects: EffectsIntensity::Light,
                 motion: true,
                 near: true,
                 quiet: false,
@@ -1033,7 +1033,7 @@ mod tests {
     #[test]
     fn without_effects_only_the_cards_move() {
         let mut w = World::new(3);
-        w.effects = Effects::None;
+        w.effects = EffectsIntensity::None;
         w.take(1);
         w.show_at(1.0);
         w.show_at(1.3);

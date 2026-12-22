@@ -43,13 +43,13 @@ impl Editor {
         }
         if self.session.take_removed_reappeared() && !self.replay.is_playing() {
             // Ce que la transaction a supprimé revient pour mémoire : personne ne l'a créé.
-            self.canvas.skip_effects();
+            self.canvas.skip_next_change_effects();
         }
         if let Some(target) = self.reveal_after_move
             && !self.session.is_moving()
         {
             // Un élément supprimé n'est connu qu'une fois la transaction comparée à son origine.
-            let exists = self.session.project().get(target).is_some();
+            let exists = self.session.project().entity(target).is_some();
             if exists || self.session.has_current_findings() {
                 self.reveal_after_move = None;
                 self.reveal(target, lang);
@@ -101,7 +101,7 @@ impl Editor {
         // Sans différence, l'ordre resterait en attente et priverait d'effet le prochain geste.
         if reloaded.place_changed && reloaded.replaced.workspace.project() != self.session.project()
         {
-            self.canvas.skip_effects();
+            self.canvas.skip_next_change_effects();
         }
     }
 
@@ -121,7 +121,7 @@ impl Editor {
                 }
                 if playing && (from_base || !self.replay.is_playing()) {
                     // Un autre projet, et non un geste de plus.
-                    self.canvas.skip_effects();
+                    self.canvas.skip_next_change_effects();
                 }
                 self.repair_graph_and_selection(&path);
             }

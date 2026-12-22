@@ -6,7 +6,7 @@
 
 use crate::sql::{Connection, Result, Row, TransactionMode, Value, corrupt};
 use crate::{
-    Commit, Revision, Store, StoreError, now_ms, read_main_version, repo, schema,
+    Revision, RevisionChange, Store, StoreError, now_ms, read_main_version, repo, schema,
     write_to_main_version,
 };
 use archibald_core::{ChangeSet, Entity, Project};
@@ -96,7 +96,7 @@ pub struct TransactionSnapshot {
 
 /// Les deux compteurs à surveiller, lus en une seule requête légère.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pulse {
+pub struct ChangeCounters {
     pub revision: Revision,
     /// Augmente à chaque création, commit ou changement de statut d'une transaction.
     pub transactions: i64,
@@ -289,7 +289,7 @@ fn read_transaction_snapshot(c: &mut Connection, id: TransactionId) -> Result<Tr
         transaction,
         base,
         project,
-        changes: ChangeSet(all).net(),
+        changes: ChangeSet(all).net_effect(),
     })
 }
 
@@ -321,7 +321,7 @@ impl Store {
     }
 
     /// Les deux compteurs en une seule requête.
-    pub fn pulse(&mut self) -> Result<Pulse> {
+    pub fn read_change_counters(&mut self) -> Result<ChangeCounters> {
         self.read(|c| {
             // Lue à chaque battement : un poste resté ouvert apprend ainsi qu'une version plus
             // récente a mis le projet à jour.
@@ -333,7 +333,7 @@ impl Store {
                 "SELECT revision, updated_at_ms, {transactions} FROM sync_state WHERE id = 1"
             );
             let row = c.query_single_row(&sql, &[], "sync_state")?;
-            Ok(Pulse {
+            Ok(ChangeCounters {
                 revision: Revision {
                     number: row.int(0)?,
                     updated_at_ms: row.int(1)?,
@@ -349,7 +349,7 @@ impl Store {
         expected: Option<Revision>,
         changes: &ChangeSet,
         signature: &Signature,
-    ) -> Result<Commit> {
+    ) -> Result<RevisionChange> {
         self.commit_to_main_version(expected.map(|r| r.number), changes, signature)
     }
 
@@ -372,7 +372,7 @@ impl Store {
 
     /// Ouvre une transaction à partir de la version principale actuelle. L'instantané et la
     /// révision sont lus sous le verrou d'écriture : ils sont cohérents.
-    pub fn begin(&mut self, signature: &Signature) -> Result<TransactionSnapshot> {
+    pub fn begin_transaction(&mut self, signature: &Signature) -> Result<TransactionSnapshot> {
         self.in_write_transaction(|c, revision| {
             let counter = increment_transaction_counter(c)?;
             let project = repo::read_project(c)?;
@@ -421,7 +421,7 @@ impl Store {
 
     /// Les plus récemment modifiées d'abord. `closed` ajoute les appliquées et abandonnées.
     /// Ne lit pas les instantanés.
-    pub fn transactions(&mut self, closed: bool) -> Result<Vec<Transaction>> {
+    pub fn list_transactions(&mut self, closed: bool) -> Result<Vec<Transaction>> {
         let filter = if closed {
             ""
         } else {
@@ -442,7 +442,7 @@ impl Store {
         })
     }
 
-    pub fn transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot> {
+    pub fn read_transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot> {
         let not_found = || Err(StoreError::TransactionNotFound);
         self.read_history(not_found, |c| {
             c.transaction(TransactionMode::Read, |c| read_transaction_snapshot(c, id))
@@ -450,7 +450,7 @@ impl Store {
     }
 
     /// Commits d'une transaction, du plus ancien au plus récent.
-    pub fn transaction_log(&mut self, id: TransactionId) -> Result<Vec<LoggedCommit>> {
+    pub fn read_transaction_commits(&mut self, id: TransactionId) -> Result<Vec<LoggedCommit>> {
         let not_found = || Err(StoreError::TransactionNotFound);
         self.read_history(not_found, |c| {
             c.transaction(TransactionMode::Read, |c| {
@@ -463,7 +463,7 @@ impl Store {
     /// Ajoute un commit. `expected` est le nombre de commits connu de l'appelant :
     /// `TransactionStale` si un autre y a écrit, `TransactionClosed` si elle est terminée. Ne
     /// touche jamais la version principale ni sa révision. Un `ChangeSet` vide n'écrit rien.
-    pub fn commit_to(
+    pub fn commit_to_transaction(
         &mut self,
         id: TransactionId,
         expected: i64,
@@ -498,12 +498,12 @@ impl Store {
     }
 
     /// Passe à `Submitted`.
-    pub fn submit(&mut self, id: TransactionId) -> Result<Transaction> {
+    pub fn submit_transaction(&mut self, id: TransactionId) -> Result<Transaction> {
         self.change_status(id, TransactionStatus::Submitted)
     }
 
     /// Abandonne la transaction ; son contenu reste consultable.
-    pub fn discard(&mut self, id: TransactionId) -> Result<Transaction> {
+    pub fn discard_transaction(&mut self, id: TransactionId) -> Result<Transaction> {
         self.change_status(id, TransactionStatus::Discarded)
     }
 
@@ -527,14 +527,14 @@ impl Store {
     /// `TransactionStale` si l'un des deux côtés a bougé : refaire la fusion.
     /// `applied_by.message` vide = titre de la transaction. Un `merged` vide (tout est déjà en
     /// place) marque `Applied` sans nouvelle révision ni entrée d'historique : `before == after`.
-    pub fn apply(
+    pub fn apply_transaction(
         &mut self,
         id: TransactionId,
         expected_commits: i64,
         expected: Revision,
         merged: &ChangeSet,
         applied_by: &Signature,
-    ) -> Result<Commit> {
+    ) -> Result<RevisionChange> {
         self.write_main_version(|c, before, cached| {
             // D'abord si elle est fermée : refaire la fusion n'y changerait rien.
             let current = read_open_transaction(c, id)?;

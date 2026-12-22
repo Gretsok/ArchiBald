@@ -176,7 +176,7 @@ pub(super) fn erased_contents(
         let values = project.metadata_values().filter(|v| v.system == id).count();
         let fields = [MetadataScope::Descendants, MetadataScope::Own]
             .into_iter()
-            .map(|scope| project.fields_of(id, scope).len())
+            .map(|scope| project.fields_with_scope(id, scope).len())
             .sum::<usize>();
         if values + fields > 0 {
             out.push(ErasedContent::Metadata(values + fields));
@@ -410,7 +410,11 @@ impl View<'_> {
             .collect();
         // Les cibles possibles d'abord, les plus proches du texte en tête.
         found.sort_by_cached_key(|(score, s, refused)| {
-            (refused.is_some(), *score, rank::fold(&s.name))
+            (
+                refused.is_some(),
+                *score,
+                rank::fold_case_and_accents(&s.name),
+            )
         });
         found.truncate(MAX_TARGETS);
         if found.is_empty() {

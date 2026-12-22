@@ -12,8 +12,8 @@ use crate::{
 use archibald_core::*;
 use archibald_i18n::Lang;
 use archibald_store::{
-    LoggedCommit, Pulse, Signature, Snapshot, Store, StoreError, Transaction, TransactionId,
-    TransactionSnapshot, TransactionStatus,
+    ChangeCounters, LoggedCommit, ProjectAtRevision, Signature, Store, StoreError, Transaction,
+    TransactionId, TransactionSnapshot, TransactionStatus,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,8 +35,8 @@ pub struct Reply<T> {
 
 pub struct Session {
     store: Store,
-    main: Snapshot,
-    pulse: Option<Pulse>,
+    main: ProjectAtRevision,
+    pulse: Option<ChangeCounters>,
     /// Transaction courante, propre à ce processus.
     current: Option<TransactionSnapshot>,
     /// Derniers états annoncés à l'IA : version principale, et projet sur lequel elle travaille.
@@ -101,7 +101,7 @@ fn elapsed_since(at_ms: i64) -> String {
 }
 
 impl Session {
-    pub fn new(store: Store, main: Snapshot, lang: Lang, read_only: bool) -> Self {
+    pub fn new(store: Store, main: ProjectAtRevision, lang: Lang, read_only: bool) -> Self {
         Self {
             store,
             announced_main: main.project.clone(),
@@ -169,14 +169,14 @@ impl Session {
     fn reload_and_note_news(&mut self) -> ResultForAi {
         let unavailable =
             |e: StoreError| format!("The project database cannot be read: {e}. Try again.");
-        let pulse = self.store.pulse().map_err(unavailable)?;
+        let pulse = self.store.read_change_counters().map_err(unavailable)?;
         if pulse.revision.number != self.main.revision.number {
-            self.main = self.store.load().map_err(unavailable)?;
+            self.main = self.store.read_project().map_err(unavailable)?;
         }
         if let Some(current) = &self.current
             && self.pulse.map(|p| p.transactions) != Some(pulse.transactions)
         {
-            let fresh = self.store.transaction(current.transaction.id);
+            let fresh = self.store.read_transaction(current.transaction.id);
             let fresh = fresh.map_err(unavailable)?;
             if is_open(&fresh.transaction) {
                 self.current = Some(fresh);
@@ -295,7 +295,10 @@ impl Session {
 
     fn open_transaction(&mut self, title: &str) -> ResultForAi {
         let signature = self.signature(title);
-        let transaction = self.store.begin(&signature).map_err(explain_store_error)?;
+        let transaction = self
+            .store
+            .begin_transaction(&signature)
+            .map_err(explain_store_error)?;
         self.make_current(transaction);
         Ok(())
     }
@@ -322,7 +325,7 @@ impl Session {
     pub fn list_transactions(&mut self, closed: bool) -> ResultForAi<ToolOutput> {
         let all = self
             .store
-            .transactions(closed)
+            .list_transactions(closed)
             .map_err(explain_store_error)?;
         let all: Vec<_> = all.iter().map(|t| self.transaction_json(t)).collect();
         Ok(ToolOutput::Json(json!({
@@ -345,7 +348,7 @@ impl Session {
             Err(_) => {
                 let open = self
                     .store
-                    .transactions(false)
+                    .list_transactions(false)
                     .map_err(explain_store_error)?;
                 let mut named = open.iter().filter(|t| {
                     let title = &t.signature.message;
@@ -363,7 +366,7 @@ impl Session {
                 }
             }
         };
-        self.store.transaction(id).map_err(explain_store_error)
+        self.store.read_transaction(id).map_err(explain_store_error)
     }
 
     pub fn switch_transaction(&mut self, reference: Option<&str>) -> ResultForAi<ToolOutput> {
@@ -407,7 +410,7 @@ impl Session {
         if found.transaction.commits == 0 {
             return Err("This transaction has no commit: there is nothing to submit.".into());
         }
-        let submitted = self.store.submit(found.transaction.id);
+        let submitted = self.store.submit_transaction(found.transaction.id);
         let submitted = submitted.map_err(explain_store_error)?;
         let clean = merge(&self.main.project, &found.changes, &Resolutions::new()).is_ok();
         if let Some(current) = &mut self.current
@@ -447,7 +450,10 @@ impl Session {
     pub fn discard_transaction(&mut self, reference: Option<&str>) -> ResultForAi<ToolOutput> {
         let found = self.find_transaction(reference)?.transaction;
         Self::ensure_opened_by_ai(&found, "discard")?;
-        let discarded = self.store.discard(found.id).map_err(explain_store_error)?;
+        let discarded = self
+            .store
+            .discard_transaction(found.id)
+            .map_err(explain_store_error)?;
         self.leave_if_current(found.id);
         Ok(ToolOutput::Json(
             json!({ "discarded": self.transaction_json(&discarded) }),
@@ -512,14 +518,17 @@ impl Session {
             let signature = self.signature("");
             let (id, commits) = (transaction.id, transaction.commits);
             let expected = self.main.revision;
-            match self.store.apply(id, commits, expected, &merged, &signature) {
+            match self
+                .store
+                .apply_transaction(id, commits, expected, &merged, &signature)
+            {
                 Ok(commit) => {
                     let names = [&found.project, &self.main.project, &found.base];
                     let mut report = diff::changes_json(&names, &merged);
                     report["applied"] = one_line(&transaction.signature.message, 200).into();
                     report["revision"] = commit.after.number.into();
                     // En cas d'échec, le prochain appel relira : l'écriture, elle, a abouti.
-                    if let Ok(main) = self.store.load() {
+                    if let Ok(main) = self.store.read_project() {
                         self.announced_main = main.project.clone();
                         self.main = main;
                     }
@@ -553,7 +562,7 @@ impl Session {
         let (of, log) = match transaction {
             Some(_) => {
                 let found = self.find_transaction(transaction)?;
-                let log = self.store.transaction_log(found.transaction.id);
+                let log = self.store.read_transaction_commits(found.transaction.id);
                 (self.transaction_json(&found.transaction), log)
             }
             None => ("main".into(), self.store.history(before, limit)),
@@ -656,7 +665,7 @@ impl Session {
         let t = &current.transaction;
         let written = self
             .store
-            .commit_to(t.id, t.commits, &plan.changes, &signature);
+            .commit_to_transaction(t.id, t.commits, &plan.changes, &signature);
         match written {
             Ok(transaction) => {
                 // Le contenu net sera relu au prochain appel, le compteur ayant changé.
@@ -685,7 +694,7 @@ impl Session {
 
 fn commit_json(commit: &LoggedCommit, names: &[&Project]) -> Value {
     const SHOWN: usize = 15;
-    let net = commit.changes.net();
+    let net = commit.changes.net_effect();
     let mut changes = view::describe_changes(&net, names);
     if changes.len() > SHOWN {
         let hidden = changes.len() - SHOWN;
@@ -734,7 +743,7 @@ fn unnamed_deletions(before: &Project, after: &Project, plan: &CommitPlan) -> Ve
         .entities()
         .iter()
         .map(Entity::id)
-        .filter(|&id| after.get(id).is_none() && !plan.deleted.contains(&id))
+        .filter(|&id| after.entity(id).is_none() && !plan.deleted.contains(&id))
         .collect()
 }
 
@@ -766,7 +775,7 @@ fn commit_report(
     let mut entries = Vec::new();
     for c in &plan.created {
         let main = operation.replace(c.operation_index) != Some(c.operation_index);
-        if after.get(c.id).is_none() || !(main || c.alias.is_some()) {
+        if after.entity(c.id).is_none() || !(main || c.alias.is_some()) {
             continue;
         }
         let mut entry = view::entity_json(after, c.id);
@@ -782,7 +791,7 @@ fn commit_report(
     let automatic = after
         .dependencies()
         .map(|d| EntityId::Dependency(d.id))
-        .filter(|id| before.get(*id).is_none() && !asked.contains(id))
+        .filter(|id| before.entity(*id).is_none() && !asked.contains(id))
         .map(|id| path_of(after, id).into());
     add("automatic_dependencies", automatic.collect());
 
@@ -793,7 +802,7 @@ fn commit_report(
 
     let unlinked: BTreeSet<_> = before
         .type_uses()
-        .filter(|(user, _, class)| after.class(*class).is_none() && after.get(*user).is_some())
+        .filter(|(user, _, class)| after.class(*class).is_none() && after.entity(*user).is_some())
         .map(|(user, ..)| user)
         .collect();
     let unlinked = unlinked
@@ -918,13 +927,13 @@ mod tests {
         }
 
         fn edit_main(&mut self, description: &str) {
-            let project = self.user.load().unwrap().project;
+            let project = self.user.read_project().unwrap().project;
             let changes = describe(&project, description);
-            self.user.commit(&changes).unwrap();
+            self.user.commit_to_main(&changes).unwrap();
         }
 
         fn main(&mut self) -> Project {
-            self.user.load().unwrap().project
+            self.user.read_project().unwrap().project
         }
 
         fn current(&self) -> TransactionId {
@@ -967,7 +976,7 @@ mod tests {
         assert_eq!(report["opened_transaction"]["title"], "Work");
         assert_eq!(report["written"], true);
         assert_eq!(d.main(), before);
-        let opened = &d.user.transactions(false).unwrap()[0];
+        let opened = &d.user.list_transactions(false).unwrap()[0];
         assert!(opened.signature.by_ai);
         assert_eq!(opened.signature.author, "Claude Code");
         // Le suivant s'ajoute au même endroit, et voit le précédent.
@@ -979,7 +988,7 @@ mod tests {
                 .get("opened_transaction")
                 .is_none()
         );
-        assert_eq!(d.user.transactions(false).unwrap()[0].commits, 2);
+        assert_eq!(d.user.list_transactions(false).unwrap()[0].commits, 2);
         assert!(
             d.call(|s| Ok(ToolOutput::Text(s.viewed_version())))
                 .0
@@ -1006,7 +1015,7 @@ mod tests {
         assert_eq!(d.commit_with(dry).0.unwrap()["needs_confirm_cascade"], true);
         let same = json!([{"op": "update_system", "target": "Billing", "name": "Billing"}]);
         assert_eq!(d.commit(same).0.unwrap()["written"], false);
-        assert!(d.user.transactions(true).unwrap().is_empty());
+        assert!(d.user.list_transactions(true).unwrap().is_empty());
         let confirmed = json!({"message": "m", "confirm_cascade": true,
                                "operations": [{"op": "delete", "target": "Billing"}]});
         assert_eq!(d.commit_with(confirmed).0.unwrap()["written"], true);
@@ -1023,16 +1032,16 @@ mod tests {
         let mut once = true;
         d.session.concurrent_writer = Some(Box::new(move || {
             if std::mem::take(&mut once) {
-                let t = user.transaction(id).unwrap();
+                let t = user.read_transaction(id).unwrap();
                 let changes = describe(&t.project, "theirs");
-                user.commit_to(id, t.transaction.commits, &changes, &by_user("Edit"))
+                user.commit_to_transaction(id, t.transaction.commits, &changes, &by_user("Edit"))
                     .unwrap();
             }
         }));
         let (report, news) = d.commit(rename());
         assert_eq!(report.unwrap()["commits"], 3);
         assert!(news.contains("wrote in your transaction"), "{news}");
-        let project = d.user.transaction(id).unwrap().project;
+        let project = d.user.read_transaction(id).unwrap().project;
         let system = project.systems().find(|s| s.name == "Invoicing").unwrap();
         assert_eq!(system.description, "theirs");
     }
@@ -1044,12 +1053,12 @@ mod tests {
         let project = d.main();
         // Le plan est fait sur la révision connue ; l'ouverture part de la suivante.
         d.session.reload_and_note_news().unwrap();
-        user.commit(&describe(&project, "theirs")).unwrap();
+        user.commit_to_main(&describe(&project, "theirs")).unwrap();
         let args = json!({"message": "Work", "operations": rename()});
         let args: CommitArgs = serde_json::from_value(args).unwrap();
         let reply = d.session.commit_operations(&args);
         assert!(reply.is_ok());
-        let t = d.user.transaction(d.current()).unwrap();
+        let t = d.user.read_transaction(d.current()).unwrap();
         let system = t.project.systems().find(|s| s.name == "Invoicing").unwrap();
         assert_eq!(system.description, "theirs");
     }
@@ -1058,11 +1067,11 @@ mod tests {
     fn a_transaction_closed_by_the_user_is_not_reopened_behind_their_back() {
         let mut d = desk();
         d.commit(rename()).0.unwrap();
-        d.user.discard(d.current()).unwrap();
+        d.user.discard_transaction(d.current()).unwrap();
         let (result, news) = d.commit(rename());
         assert!(result.unwrap_err().contains("closed"));
         assert!(news.contains("discarded by someone else"), "{news}");
-        assert!(d.user.transactions(false).unwrap().is_empty());
+        assert!(d.user.list_transactions(false).unwrap().is_empty());
         assert!(d.commit(rename()).0.is_ok());
     }
 
@@ -1150,8 +1159,8 @@ mod tests {
         let mut once = true;
         d.session.concurrent_writer = Some(Box::new(move || {
             if std::mem::take(&mut once) {
-                let project = user.load().unwrap().project;
-                user.commit(&describe(&project, "theirs")).unwrap();
+                let project = user.read_project().unwrap().project;
+                user.commit_to_main(&describe(&project, "theirs")).unwrap();
             }
         }));
         assert!(d.call(|s| s.apply_transaction(None, &[])).0.is_ok());
@@ -1163,10 +1172,10 @@ mod tests {
     #[test]
     fn the_transactions_of_the_user_are_theirs_to_close() {
         let mut d = desk();
-        let t = d.user.begin(&by_user("Draft")).unwrap();
+        let t = d.user.begin_transaction(&by_user("Draft")).unwrap();
         let changes = describe(&t.project, "draft");
         d.user
-            .commit_to(t.transaction.id, 0, &changes, &by_user("Draft"))
+            .commit_to_transaction(t.transaction.id, 0, &changes, &by_user("Draft"))
             .unwrap();
         d.call(|s| s.switch_transaction(Some("Draft"))).0.unwrap();
         for refused in [

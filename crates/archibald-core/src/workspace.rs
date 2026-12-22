@@ -66,7 +66,7 @@ impl Workspace {
 
     /// Remplace le projet par une version relue en base. L'historique est vidé : il ne
     /// correspond plus à l'état courant.
-    pub fn replace(&mut self, project: Project) {
+    pub fn replace_project(&mut self, project: Project) {
         *self = Self::new(project);
     }
 }

@@ -19,7 +19,7 @@ use uuid::Uuid;
 pub type NameSources<'a> = &'a [&'a Project];
 
 fn project_with<'a>(names: NameSources<'a>, id: EntityId) -> Option<&'a Project> {
-    names.iter().copied().find(|p| p.get(id).is_some())
+    names.iter().copied().find(|p| p.entity(id).is_some())
 }
 
 fn path_in(names: NameSources, id: EntityId) -> String {
@@ -466,7 +466,7 @@ mod tests {
             after
                 .entities()
                 .into_iter()
-                .filter(|e| before.get(e.id()).is_none())
+                .filter(|e| before.entity(e.id()).is_none())
                 .map(Change::created)
                 .collect(),
         );

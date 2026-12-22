@@ -5,7 +5,7 @@ use archibald_core::{CommandError, Conflict, ConflictKind, Entity, Field, Projec
 use archibald_i18n::Lang;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConflictText {
+pub struct ConflictDescription {
     /// Ce qui est en conflit, p. ex. « Classe Boutique / Panier ».
     pub title: String,
     pub reason: String,
@@ -15,7 +15,11 @@ pub struct ConflictText {
     pub incoming: String,
 }
 
-pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> ConflictText {
+pub fn describe_conflict(
+    project: &Project,
+    conflict: &Conflict,
+    lang: Lang,
+) -> ConflictDescription {
     let describer = EntityDescriber {
         projects: vec![project],
         lang,
@@ -87,7 +91,7 @@ pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> 
             .collect::<Vec<_>>()
             .join(lang.tr("export.join_groups"))
     };
-    ConflictText {
+    ConflictDescription {
         title,
         reason,
         main: shown(&conflict.target),

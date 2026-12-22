@@ -15,9 +15,9 @@ mod view;
 use archibald_core::{Project, SystemId};
 use archibald_i18n::Lang;
 
-pub use changes::{ChangeAction, ChangeLine, FieldChange, describe_changes, summarize};
-pub use conflict::{ConflictText, describe_conflict};
-pub use describe::describe;
+pub use changes::{ChangeAction, ChangeLine, FieldChange, describe_changes, summarize_changes};
+pub use conflict::{ConflictDescription, describe_conflict};
+pub use describe::describe_diagnostic;
 pub use names::one_line;
 pub use view::{display_name, ordered_children, path_label, system_label};
 

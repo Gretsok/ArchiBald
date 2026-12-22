@@ -2,7 +2,7 @@
 
 /// Sans majuscule ni accent. Sert des milliers de fois par lettre tapée : les lettres courantes
 /// passent par le chemin le plus court.
-pub fn fold(text: &str) -> String {
+pub fn fold_case_and_accents(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_ascii() {

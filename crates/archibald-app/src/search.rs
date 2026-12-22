@@ -1,6 +1,6 @@
 //! Recherche dans le projet : systèmes, classes et membres.
 
-use crate::rank::{fold, rank_folded};
+use crate::rank::{fold_case_and_accents, rank_folded};
 use archibald_core::{Dependency, EntityId, NodeId, Project, SystemId};
 use archibald_export::{display_name, path_label};
 use archibald_i18n::Lang;
@@ -80,7 +80,7 @@ fn system_entry(project: &Project, id: SystemId, lang: Lang) -> SearchEntry {
 
 /// Rangs des entrées qui correspondent, les meilleures d'abord. À égalité, l'ordre d'origine.
 pub fn matching_entries(entries: &[SearchEntry], query: &str, limit: usize) -> Vec<usize> {
-    let query = fold(query);
+    let query = fold_case_and_accents(query);
     let mut found: Vec<_> = entries
         .iter()
         .enumerate()
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(names(&from_class), ["Alpha", "Gamma", "P"]);
         let mut workspace = archibald_core::Workspace::new(p);
         let nodes = [class, NodeId::System(a)];
-        let command = archibald_canvas::move_into(workspace.project(), &nodes, c);
+        let command = archibald_canvas::move_into_system_command(workspace.project(), &nodes, c);
         workspace.execute(command).unwrap();
         assert_eq!(workspace.project().classes_of(c).count(), 1);
         assert!(workspace.undo().is_some());

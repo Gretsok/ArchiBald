@@ -43,10 +43,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use text::{Advances, AtlasWatch, FontMeasure, NodeText};
 use theme::Palette;
 
-pub use clipboard::{DraggedNodes, move_into};
-pub use create::{NewNode, NewNodeGroup, creatable};
-pub use feel::{Effects, Feel, Felt};
-pub use menu::command_key;
+pub use clipboard::{DraggedNodes, move_into_system_command};
+pub use create::{NewNode, NewNodeGroup, creatable_nodes};
+pub use feel::{EffectsIntensity, GestureMoment, ReportedGesture};
+pub use menu::shortcut_text_for_os;
 
 /// Ce que l'utilisateur a demandé pendant cette image.
 // Quelques événements par image tout au plus : mettre la commande en boîte compliquerait chaque
@@ -162,7 +162,7 @@ pub struct CanvasState {
     /// garde qu'une copie.
     pasted_cut: Option<(SystemId, Fragment)>,
     /// Gestes à faire entendre, depuis la dernière fois que l'application les a pris.
-    reported_gestures: Vec<Felt>,
+    reported_gestures: Vec<ReportedGesture>,
     /// Un geste vient de changer la sélection.
     selection_changed: bool,
     /// Dernière cible visée par le lien ou les blocs tenus.
@@ -225,7 +225,7 @@ pub struct CanvasInput<'a> {
     /// pose directement à sa place, pour qui préfère moins de mouvement.
     pub motion: bool,
     /// Intensité des petits effets autour des gestes.
-    pub effects: Effects,
+    pub effects: EffectsIntensity,
     /// Ce que fait la molette de la souris.
     pub wheel: WheelMode,
 }
@@ -565,7 +565,7 @@ impl CanvasState {
             && !quiet
             && input.motion
         {
-            let lives = |id: NodeId| input.project.get(id.into()).is_some();
+            let lives = |id: NodeId| input.project.entity(id.into()).is_some();
             self.gesture_effects.add_departed(gone, now, lives);
         }
         let (held, drift) = self.gesture.held_nodes();
@@ -668,13 +668,13 @@ impl CanvasState {
     }
 
     /// Gestes ressentis depuis le dernier appel, dans l'ordre.
-    pub fn take_felt(&mut self) -> Vec<Felt> {
+    pub fn take_reported_gestures(&mut self) -> Vec<ReportedGesture> {
         std::mem::take(&mut self.reported_gestures)
     }
 
     /// Place d'un point du graphe dans la vue : -1 au bord gauche, 1 au bord droit. 0 tant que ce
     /// graphe n'a pas été montré.
-    pub fn pan_of(&self, graph: SystemId, at: archibald_core::Position) -> f32 {
+    pub fn stereo_pan_of(&self, graph: SystemId, at: archibald_core::Position) -> f32 {
         let (Some(view), Some(camera)) = (self.view, self.cameras.get(&graph)) else {
             return 0.0;
         };
@@ -686,19 +686,19 @@ impl CanvasState {
 
     /// À appeler quand le projet montré change sans que personne n'y ait touché (autre
     /// transaction, version ancienne) : sa prochaine différence se pose d'emblée, sans effet.
-    pub fn skip_effects(&mut self) {
+    pub fn skip_next_change_effects(&mut self) {
         self.skips_next_effects = true;
     }
 
     /// Cadre tout le contenu du graphe à la prochaine image.
-    pub fn fit(&mut self, graph: SystemId) {
+    pub fn fit_graph_to_view(&mut self, graph: SystemId) {
         self.stop_following();
         self.to_fit.insert(graph);
     }
 
     /// Garde ces nœuds sous les yeux quand ils arrivent dans ce graphe : la vue y glisse s'ils
     /// n'y sont pas, sans rien sélectionner.
-    pub fn follow(&mut self, graph: SystemId, nodes: impl IntoIterator<Item = NodeId>) {
+    pub fn follow_nodes(&mut self, graph: SystemId, nodes: impl IntoIterator<Item = NodeId>) {
         self.followed = Some((graph, nodes.into_iter().collect()));
     }
 
@@ -715,12 +715,12 @@ impl CanvasState {
 
     /// Vrai si l'utilisateur a déplacé la vue depuis le dernier appel : la suivre contre lui
     /// serait pénible.
-    pub fn take_steered(&mut self) -> bool {
+    pub fn take_view_moved_by_user(&mut self) -> bool {
         std::mem::take(&mut self.moved_by_user)
     }
 
     /// Centre ce nœud à la prochaine image et le sélectionne.
-    pub fn reveal(&mut self, graph: SystemId, node: NodeId) {
+    pub fn reveal_node(&mut self, graph: SystemId, node: NodeId) {
         self.select_when_ready(graph, Selection::node(node), true);
     }
 

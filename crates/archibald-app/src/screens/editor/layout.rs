@@ -15,7 +15,7 @@ use crate::{
 };
 use archibald_canvas::{
     CanvasEvent, CanvasInput, Selection,
-    theme::{Palette, motion::QUICK},
+    theme::{Palette, motion::QUICK_DURATION},
 };
 use archibald_core::{EntityId, SystemId, SystemKind};
 use archibald_i18n::Lang;
@@ -106,7 +106,7 @@ impl Editor {
             replay: &self.replay,
             lang: env.lang,
             graph,
-            exists: &|id| project.get(id).is_some(),
+            exists: &|id| project.entity(id).is_some(),
         };
         let free = bar.show(&ctx, &mut self.change_list, out);
         self.canvas.set_clear_area(free.uncovered);
@@ -167,7 +167,7 @@ impl Editor {
         }
         ui.painter()
             .vline(x, middle.y_range(), Stroke::new(1.0, palette.rule));
-        let lit = crate::motion::toggle(ui.ctx(), id.with("lit"), active, QUICK);
+        let lit = crate::motion::toggle(ui.ctx(), id.with("lit"), active, QUICK_DURATION);
         if lit > 0.0 {
             // Une poignée apparaît au milieu du bord.
             let grip = Rect::from_center_size(
@@ -208,7 +208,7 @@ impl Editor {
                 self.canvas.show(ui, &input)
             })
             .inner;
-        let steered = self.canvas.take_steered();
+        let steered = self.canvas.take_view_moved_by_user();
         if self.replay.is_playing() {
             let selection = &self.canvas.selection;
             let kept = selection.nodes.is_subset(&selected.nodes)
@@ -221,7 +221,7 @@ impl Editor {
                 self.replay.set_following(false);
             }
         }
-        for felt in self.canvas.take_felt() {
+        for felt in self.canvas.take_reported_gestures() {
             self.sound.offer(sounds::gesture_sound(felt));
         }
         out.extend(
@@ -270,7 +270,7 @@ impl Editor {
     fn without_removed_elements(&self, selection: &Selection) -> Selection {
         let mut selection = selection.clone();
         let project = self.current_project();
-        let exists = |id: EntityId| project.get(id).is_some() && !self.is_removed(id);
+        let exists = |id: EntityId| project.entity(id).is_some() && !self.is_removed(id);
         selection.nodes.retain(|n| exists((*n).into()));
         selection
             .dependency

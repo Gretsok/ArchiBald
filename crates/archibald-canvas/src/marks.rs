@@ -71,7 +71,7 @@ impl Marks {
                         .dependency(dependency)
                         .filter(|_| !shown.contains(&dependency));
                     // Interne à un nœud, ou vers l'extérieur du graphe.
-                    let visible = |s| project.visible_in(graph, s);
+                    let visible = |s| project.node_representing(graph, s);
                     if let Some(system) =
                         hidden.and_then(|d| visible(d.from).or_else(|| visible(d.to)))
                     {
@@ -95,7 +95,7 @@ impl Marks {
         system: SystemId,
         mark: ChangeMark,
     ) {
-        match project.visible_in(graph, system) {
+        match project.node_representing(graph, system) {
             Some(visible) if visible == system => self.mark_node(NodeId::System(system), mark),
             Some(visible) => *self.inner_changes.entry(visible).or_default() += 1,
             None => {}
@@ -108,7 +108,7 @@ impl Marks {
             return;
         };
         if class.system != graph {
-            if let Some(visible) = project.visible_in(graph, class.system) {
+            if let Some(visible) = project.node_representing(graph, class.system) {
                 *self.inner_changes.entry(visible).or_default() += 1;
             }
             return;

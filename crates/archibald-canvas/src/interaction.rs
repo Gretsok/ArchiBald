@@ -3,11 +3,11 @@
 use crate::{
     CanvasEvent, CanvasInput, CanvasState, Selection,
     accessibility::{GraphItem, announce},
-    clipboard::{DraggedNodes, move_into},
+    clipboard::{DraggedNodes, move_into_system_command},
     content::NodeKind,
     create::{NewNode, corner_under, link_problem},
     effects::Landing,
-    feel::{Feel, Felt},
+    feel::{GestureMoment, ReportedGesture},
     framing,
     geometry::{GRID, Side, neighbor, notch_depth, snap_pos},
     keyboard::{Action, action_for_key},
@@ -155,13 +155,13 @@ impl CanvasState {
     // --- Ressenti ---
 
     /// Signale un moment du geste, situé dans la vue.
-    fn report_gesture(&mut self, graph: SystemId, feel: Feel, at: Pos2) {
-        let pan = self.pan_of(graph, Position::new(at.x, at.y));
+    fn report_gesture(&mut self, graph: SystemId, moment: GestureMoment, at: Pos2) {
+        let pan = self.stereo_pan_of(graph, Position::new(at.x, at.y));
         // Personne n'écoute : on ne garde que les derniers.
         if self.reported_gestures.len() >= MAX_REPORTED {
             self.reported_gestures.remove(0);
         }
-        self.reported_gestures.push(Felt { feel, pan });
+        self.reported_gestures.push(ReportedGesture { moment, pan });
     }
 
     /// Signale un cran franchi entre deux places. Une rafale trop serrée ne ferait qu'un bruit.
@@ -180,7 +180,11 @@ impl CanvasState {
         }
         self.last_crossing = now;
         let degree = cell.0.wrapping_add(cell.1).rem_euclid(CROSSING_DEGREES) as u8;
-        self.report_gesture(frame.input.graph, Feel::Crossed { degree }, at);
+        self.report_gesture(
+            frame.input.graph,
+            GestureMoment::GridCellCrossed { degree },
+            at,
+        );
     }
 
     /// Après les gestes de l'image : nouvelle sélection, nouvelle cible visée.
@@ -201,7 +205,7 @@ impl CanvasState {
             let first = || self.selection.nodes.first();
             let rect = rect.or_else(|| frame.scene.rect_of(*first()?));
             let at = rect.map_or(self.view_center(graph), |r| r.center());
-            self.report_gesture(graph, Feel::Selected, at);
+            self.report_gesture(graph, GestureMoment::Selected, at);
         }
         let aimed = match &self.gesture {
             Gesture::Move(drag) => drag.target.map(NodeId::System),
@@ -218,7 +222,7 @@ impl CanvasState {
             _ => true,
         });
         if let Some(rect) = possible.and_then(|id| frame.scene.rect_of(id)) {
-            self.report_gesture(graph, Feel::Aimed, rect.center());
+            self.report_gesture(graph, GestureMoment::TargetReached, rect.center());
         }
     }
 
@@ -841,7 +845,7 @@ impl CanvasState {
             drift: Vec2::ZERO,
             target: None,
         });
-        self.report_gesture(frame.input.graph, Feel::Lifted, center);
+        self.report_gesture(frame.input.graph, GestureMoment::Lifted, center);
     }
 
     fn continue_drag(&mut self, frame: &mut InputFrame<'_, '_>, at: Pos2) {
@@ -902,7 +906,7 @@ impl CanvasState {
             .input(|i| i.key_down(Key::Escape) || i.key_pressed(Key::Escape));
         if let (Gesture::Move(drag), false) = (&gesture, escaped) {
             let at = drag.held_position().unwrap_or(at);
-            self.report_gesture(frame.input.graph, Feel::Dropped, at);
+            self.report_gesture(frame.input.graph, GestureMoment::Dropped, at);
         }
         match gesture {
             Gesture::Marquee { base, .. } => {
@@ -919,7 +923,7 @@ impl CanvasState {
                 let nodes: Vec<_> = drag.origins.iter().map(|(id, _)| *id).collect();
                 if let Some(into) = drag.target {
                     self.landing = Some(Landing::Into(into));
-                    let command = move_into(frame.input.project, &nodes, into);
+                    let command = move_into_system_command(frame.input.project, &nodes, into);
                     frame.events.push(CanvasEvent::Execute(command));
                 }
                 frame.scene.reload_next_frame();
@@ -1192,8 +1196,10 @@ impl CanvasState {
                         _ => "canvas.cut_hint_many",
                     };
                     let n = count.to_string();
-                    let text =
-                        crate::command_key(ui.ctx().os(), input.lang.tr_with(key, &[("n", &n)]));
+                    let text = crate::shortcut_text_for_os(
+                        ui.ctx().os(),
+                        input.lang.tr_with(key, &[("n", &n)]),
+                    );
                     show_hint(ui, painter, &text, false);
                 }
             }

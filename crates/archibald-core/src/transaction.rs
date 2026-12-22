@@ -56,7 +56,7 @@ impl CommandExecution<'_> {
         if let Entity::System(system) = &mut entity {
             system.clear_fields_of_other_kinds();
         }
-        match self.project.get(entity.id()) {
+        match self.project.entity(entity.id()) {
             None => self.apply_and_record(Change::created(entity)),
             Some(before) if before != entity => {
                 self.apply_and_record(Change::updated(before, entity))
@@ -66,7 +66,7 @@ impl CommandExecution<'_> {
     }
 
     fn remove(&mut self, id: EntityId) {
-        if let Some(entity) = self.project.get(id) {
+        if let Some(entity) = self.project.entity(id) {
             self.apply_and_record(Change::deleted(entity));
         }
     }
@@ -94,7 +94,7 @@ impl CommandExecution<'_> {
         if matches!(&entity, Entity::System(s) if s.parent.is_none()) {
             return Err(CommandError::RootIsFixed);
         }
-        if self.project.get(entity.id()).is_some() {
+        if self.project.entity(entity.id()).is_some() {
             return Err(CommandError::AlreadyExists(entity.id()));
         }
         self.check_entity(&entity)?;
@@ -117,7 +117,7 @@ impl CommandExecution<'_> {
 
     fn update(&mut self, entity: Entity) -> Outcome {
         let id = entity.id();
-        let before = self.project.get(id).ok_or(CommandError::NotFound(id))?;
+        let before = self.project.entity(id).ok_or(CommandError::NotFound(id))?;
         if before == entity {
             return Ok(());
         }
@@ -275,7 +275,7 @@ impl CommandExecution<'_> {
     }
 
     fn require_existing(&self, id: EntityId) -> Outcome {
-        let exists = self.project.get(id).is_some();
+        let exists = self.project.entity(id).is_some();
         ensure(exists, CommandError::NotFound(id))
     }
 
@@ -334,7 +334,7 @@ impl CommandExecution<'_> {
                 let values = project.values_of_system(id);
                 stale.extend(values.map(|v| EntityId::MetadataValue(v.system, v.field)));
                 for scope in [MetadataScope::Descendants, MetadataScope::Own] {
-                    for field in project.fields_of(id, scope) {
+                    for field in project.fields_with_scope(id, scope) {
                         let values = project.values_of_field(field.id);
                         stale.extend(values.map(|v| EntityId::MetadataValue(v.system, v.field)));
                         fields.push(EntityId::MetadataField(field.id));
@@ -363,7 +363,7 @@ impl CommandExecution<'_> {
         }
         let mut entity = self
             .project
-            .get(node.into())
+            .entity(node.into())
             .ok_or(CommandError::NotFound(node.into()))?;
         if let Some(current) = entity.position_mut() {
             *current = position;
@@ -437,7 +437,7 @@ impl CommandExecution<'_> {
 
     fn add_dependencies_for_type_of(&mut self, id: EntityId) {
         let project = &*self.project;
-        let (Some(user), Some(entity)) = (project.type_user(id), project.get(id)) else {
+        let (Some(user), Some(entity)) = (project.system_using_type(id), project.entity(id)) else {
             return;
         };
         let classes = entity.typed_classes().into_iter();
@@ -453,7 +453,7 @@ impl CommandExecution<'_> {
     ) {
         let mut seen = HashSet::new();
         for (from, to) in references {
-            if seen.insert((from, to)) && !self.project.dependency_satisfied(from, to) {
+            if seen.insert((from, to)) && !self.project.can_use_types_of(from, to) {
                 self.create_or_replace(Entity::Dependency(Dependency {
                     id: DependencyId::new(),
                     from,
@@ -537,7 +537,7 @@ impl CommandExecution<'_> {
             for survivor in survivors {
                 let entity = match freed.entry(survivor) {
                     Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => match project.get(survivor) {
+                    Entry::Vacant(entry) => match project.entity(survivor) {
                         Some(entity) => entry.insert(entity),
                         None => continue,
                     },
@@ -579,7 +579,7 @@ fn type_uses_of_class(project: &Project, class: ClassId) -> Vec<(SystemId, Syste
     let outgoing = project.types_used_by(class).into_iter();
     let outgoing = outgoing.filter_map(|target| Some((home, system(target)?)));
     let incoming = project.typed_by(class);
-    let incoming = incoming.filter_map(|id| Some((project.type_user(id)?, home)));
+    let incoming = incoming.filter_map(|id| Some((project.system_using_type(id)?, home)));
     outgoing.chain(incoming).collect()
 }
 
@@ -606,7 +606,7 @@ fn deletion_rank(project: &Project, id: EntityId) -> (u8, Reverse<usize>) {
         EntityId::Class(_) => 2,
         EntityId::MetadataField(_) => 3,
         // Une référence part avant sa cible, qu'elle soit plus haut ou plus bas qu'elle.
-        EntityId::System(id) if project.resolve(id) != id => 4,
+        EntityId::System(id) if project.reference_target_or_self(id) != id => 4,
         EntityId::System(_) => 5,
     };
     let depth = match id {

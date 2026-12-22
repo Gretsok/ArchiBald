@@ -159,7 +159,7 @@ pub fn place_nodes(project: &Project, new: &BTreeSet<NodeId>) -> Vec<(NodeId, Po
 
 /// Liens entre les nœuds d'un graphe : dépendances ramenées aux systèmes visibles, et types.
 fn visible_links(project: &Project, graph: SystemId) -> BTreeSet<(NodeId, NodeId)> {
-    let visible = |system| project.visible_in(graph, system).map(NodeId::System);
+    let visible = |system| project.node_representing(graph, system).map(NodeId::System);
     let class_node = |class: ClassId| {
         let system = project.class(class)?.system;
         if system == graph {
@@ -172,7 +172,7 @@ fn visible_links(project: &Project, graph: SystemId) -> BTreeSet<(NodeId, NodeId
         .dependencies()
         .map(|d| (visible(d.from), visible(d.to)));
     let types = project
-        .type_references()
+        .class_member_type_uses()
         .map(|(_, user, used)| (class_node(user), class_node(used)));
     dependencies
         .chain(types)

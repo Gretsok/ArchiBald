@@ -198,7 +198,7 @@ impl Builder {
             },
             scope: MetadataScope::Descendants,
             required,
-            order: i32::try_from(self.project().fields_defined_by(owner).len())?,
+            order: i32::try_from(self.project().fields_transmitted_by(owner).len())?,
         };
         self.names.fields.insert(name.into(), field.id);
         self.execute(Command::Create(field.into()))

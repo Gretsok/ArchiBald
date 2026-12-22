@@ -33,7 +33,7 @@ fn harness(host: Host) -> Harness<'static, Host> {
         .with_pixels_per_point(1.0)
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(PATIENCE)
-        .with_context_setup(archibald_canvas::theme::install)
+        .with_context_setup(archibald_canvas::theme::install_theme)
         .build_ui_state(|ui, host: &mut Host| host.ui(ui), host)
 }
 

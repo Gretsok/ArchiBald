@@ -15,7 +15,7 @@ mod schema;
 mod sql;
 mod stored_names;
 
-pub use meta::{InvalidPin, Pin, ProjectInfo, member_grants};
+pub use meta::{InvalidPinnedVersion, PinnedVersion, ProjectInfo, member_grants};
 
 /// Format des données que cette version lit et écrit. Un projet d'un format plus ancien s'ouvre
 /// en lecture seule, ou en écriture après [`Store::upgrade`] ; d'un format plus récent, il ne
@@ -23,8 +23,8 @@ pub use meta::{InvalidPin, Pin, ProjectInfo, member_grants};
 pub const FORMAT: i64 = schema::CURRENT_VERSION;
 
 pub use history::{
-    CommitId, LoggedCommit, Pulse, Signature, Transaction, TransactionId, TransactionSnapshot,
-    TransactionStatus,
+    ChangeCounters, CommitId, LoggedCommit, Signature, Transaction, TransactionId,
+    TransactionSnapshot, TransactionStatus,
 };
 
 use archibald_core::{ChangeSet, Project};
@@ -199,7 +199,7 @@ pub struct Revision {
 }
 
 #[derive(Clone, Debug)]
-pub struct Snapshot {
+pub struct ProjectAtRevision {
     pub project: Project,
     pub revision: Revision,
 }
@@ -207,7 +207,7 @@ pub struct Snapshot {
 /// Résultat d'une écriture. Si `before` n'est pas la dernière révision connue de l'appelant, un
 /// autre poste a écrit entre-temps : il faut recharger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Commit {
+pub struct RevisionChange {
     pub before: Revision,
     pub after: Revision,
 }
@@ -413,7 +413,7 @@ impl Store {
 
     /// Ouvre un projet existant pour y écrire. Ne crée jamais de fichier et ne migre jamais : un
     /// projet d'un format plus ancien est refusé ([`StoreError::OutdatedSchema`]).
-    pub fn open(location: &Location) -> Result<(Self, Snapshot), StoreError> {
+    pub fn open(location: &Location) -> Result<(Self, ProjectAtRevision), StoreError> {
         let (mut conn, version) = Self::connect(location, false)?;
         if version < schema::CURRENT_VERSION {
             return Err(StoreError::OutdatedSchema { found: version });
@@ -423,7 +423,7 @@ impl Store {
             conn.configure_sqlite()?;
         }
         let mut store = Self::from_connection(conn);
-        let snapshot = store.load()?;
+        let snapshot = store.read_project()?;
         Ok((store, snapshot))
     }
 
@@ -434,7 +434,7 @@ impl Store {
     /// Deux postes qui mettent à jour en même temps passent l'un après l'autre (verrou de
     /// `sync_state`) ; le second n'a plus rien à faire. PostgreSQL : il faut être propriétaire des
     /// tables ([`Store::is_maintainer`]), sinon le serveur refuse.
-    pub fn upgrade(location: &Location) -> Result<(), StoreError> {
+    pub fn upgrade_format(location: &Location) -> Result<(), StoreError> {
         let (mut conn, version) = Self::connect(location, false)?;
         if version >= schema::CURRENT_VERSION {
             return Ok(());
@@ -474,12 +474,12 @@ impl Store {
     ///
     /// SQLite : si le projet est en mode WAL, SQLite peut créer à côté les fichiers de travail
     /// `-wal` et `-shm` ; le projet lui-même n'est jamais modifié.
-    pub fn open_read_only(location: &Location) -> Result<(Self, Snapshot), StoreError> {
+    pub fn open_read_only(location: &Location) -> Result<(Self, ProjectAtRevision), StoreError> {
         let (conn, version) = Self::connect(location, true)?;
         let mut store = Self::from_connection(conn);
         store.read_only = true;
         store.opened_without_history = version < schema::HISTORY_SINCE;
-        let snapshot = store.load()?;
+        let snapshot = store.read_project()?;
         Ok((store, snapshot))
     }
 
@@ -521,13 +521,13 @@ impl Store {
     }
 
     /// Projet et révision lus dans la même transaction : toujours cohérents entre eux.
-    pub fn load(&mut self) -> Result<Snapshot, StoreError> {
+    pub fn read_project(&mut self) -> Result<ProjectAtRevision, StoreError> {
         self.read(|conn| {
             conn.transaction(TransactionMode::Read, |c| {
                 schema::check_version(c)?;
                 let revision = repo::read_revision(c)?;
                 let project = repo::read_project(c)?;
-                Ok(Snapshot { project, revision })
+                Ok(ProjectAtRevision { project, revision })
             })
         })
     }
@@ -539,7 +539,7 @@ impl Store {
 
     /// Lecture légère, appelée régulièrement pour savoir si la version locale est périmée.
     /// [`StoreError::NewerSchema`] si une version plus récente a mis le projet à jour entre-temps.
-    pub fn revision(&mut self) -> Result<Revision, StoreError> {
+    pub fn read_revision(&mut self) -> Result<Revision, StoreError> {
         self.read(|c| {
             schema::check_version(c)?;
             repo::read_revision(c)
@@ -550,11 +550,11 @@ impl Store {
     /// en base n'est plus `expected.number`. La comparaison a lieu dans la transaction d'écriture,
     /// après la prise du verrou. Un `ChangeSet` vide ne fait qu'un contrôle : `Stale` si périmé,
     /// sinon `before == after`.
-    pub fn commit_expecting(
+    pub fn commit_at_revision(
         &mut self,
         expected: Revision,
         changes: &ChangeSet,
-    ) -> Result<Commit, StoreError> {
+    ) -> Result<RevisionChange, StoreError> {
         self.commit_to_main_version(Some(expected.number), changes, &Signature::default())
     }
 
@@ -566,7 +566,7 @@ impl Store {
     /// L'appelant peut ne pas être à jour : ses changements sont fusionnés avec la version
     /// principale et l'historique garde ce qui a vraiment changé. Sur un même champ, le dernier
     /// gagne. Si tout est déjà en place, rien n'est écrit : `before == after`.
-    pub fn commit(&mut self, changes: &ChangeSet) -> Result<Commit, StoreError> {
+    pub fn commit_to_main(&mut self, changes: &ChangeSet) -> Result<RevisionChange, StoreError> {
         self.commit_to_main_version(None, changes, &Signature::default())
     }
 
@@ -599,13 +599,13 @@ impl Store {
             Revision,
             Option<(Revision, Project)>,
         ) -> Result<(Revision, Project), StoreError>,
-    ) -> Result<Commit, StoreError> {
+    ) -> Result<RevisionChange, StoreError> {
         let cached = self.last_written.take();
         let (before, written) =
             self.in_write_transaction(|c, before| Ok((before, write(c, before, cached)?)))?;
         let after = written.0;
         self.last_written = Some(written);
-        Ok(Commit { before, after })
+        Ok(RevisionChange { before, after })
     }
 
     fn commit_to_main_version(
@@ -613,16 +613,16 @@ impl Store {
         expected: Option<i64>,
         changes: &ChangeSet,
         signature: &Signature,
-    ) -> Result<Commit, StoreError> {
+    ) -> Result<RevisionChange, StoreError> {
         if self.read_only {
             return Err(StoreError::ReadOnly);
         }
         if changes.is_empty() {
-            let current = self.revision()?;
+            let current = self.read_revision()?;
             if expected.is_some_and(|n| n != current.number) {
                 return Err(StoreError::Stale { current });
             }
-            return Ok(Commit {
+            return Ok(RevisionChange {
                 before: current,
                 after: current,
             });
@@ -914,10 +914,10 @@ mod tests {
             Store::open(&location),
             Err(StoreError::OutdatedSchema { found: 4 })
         ));
-        Store::upgrade(&location).unwrap();
+        Store::upgrade_format(&location).unwrap();
         let (mut store, snapshot) = Store::open(&location).unwrap();
         assert_eq!(snapshot.project, project);
-        assert_eq!(store.info().unwrap().format, crate::FORMAT);
+        assert_eq!(store.read_info().unwrap().format, crate::FORMAT);
 
         // Les nouveaux champs s'écrivent sur le projet monté de version.
         let mut app = a.clone();
@@ -953,7 +953,7 @@ mod tests {
             Change::created(io),
             Change::updated(c2, record),
         ]);
-        store.commit(&cs).unwrap();
+        store.commit_to_main(&cs).unwrap();
         project.apply(&cs);
         drop(store);
         assert_eq!(Store::open(&location).unwrap().1.project, project);
@@ -974,10 +974,10 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         let (mut old, snapshot) = Store::open_read_only(&location).unwrap();
         assert_eq!(snapshot.project, project);
-        assert_eq!(old.pulse().unwrap().transactions, 0);
+        assert_eq!(old.read_change_counters().unwrap().transactions, 0);
         assert!(old.history(None, 10).unwrap().is_empty());
-        assert!(old.transactions(true).unwrap().is_empty());
-        let unknown = old.transaction(TransactionId(uuid::Uuid::now_v7()));
+        assert!(old.list_transactions(true).unwrap().is_empty());
+        let unknown = old.read_transaction(TransactionId(uuid::Uuid::now_v7()));
         assert!(matches!(unknown, Err(StoreError::TransactionNotFound)));
         assert!(std::fs::read(&path).unwrap() == bytes);
 
@@ -987,35 +987,35 @@ mod tests {
             Err(StoreError::OutdatedSchema { found: 1 })
         ));
         assert!(std::fs::read(&path).unwrap() == bytes);
-        let info = Store::inspect(&location).unwrap();
+        let info = Store::read_info_without_opening(&location).unwrap();
         assert_eq!((info.format, info.pin, info.pin_offered), (1, None, false));
         // La sauvegarde garde l'ancien format, et la mise à jour ne touche pas à la sauvegarde.
         let backup = dir.path().join("v1-copie.archibald");
         Store::backup(&location, &backup).unwrap();
-        Store::upgrade(&location).unwrap();
-        Store::upgrade(&location).unwrap();
+        Store::upgrade_format(&location).unwrap();
+        Store::upgrade_format(&location).unwrap();
         let backup = Location::Sqlite(backup);
-        assert_eq!(Store::inspect(&backup).unwrap().format, 1);
+        assert_eq!(Store::read_info_without_opening(&backup).unwrap().format, 1);
         assert_eq!(Store::open_read_only(&backup).unwrap().1.project, project);
 
         let (mut store, snapshot) = Store::open(&location).unwrap();
         assert_eq!(snapshot.project, project);
         assert_eq!(snapshot.revision.number, 0);
-        assert_eq!(store.info().unwrap().format, crate::FORMAT);
-        let pulse = store.pulse().unwrap();
+        assert_eq!(store.read_info().unwrap().format, crate::FORMAT);
+        let pulse = store.read_change_counters().unwrap();
         assert_eq!(pulse.transactions, 0);
         assert!(store.history(None, 10).unwrap().is_empty());
         // Les nouvelles fonctions marchent sur la base migrée.
         let mut renamed = sys.clone();
         renamed.name = "S2".into();
         let cs = ChangeSet(vec![Change::updated(sys, renamed)]);
-        store.commit(&cs).unwrap();
+        store.commit_to_main(&cs).unwrap();
         assert_eq!(store.history(None, 10).unwrap().len(), 1);
-        let tx = store.begin(&Signature::default()).unwrap();
+        let tx = store.begin_transaction(&Signature::default()).unwrap();
         assert_eq!(tx.base.name(), "ancien");
         // Le lecteur resté ouvert suit la migration.
         assert_eq!(old.history(None, 10).unwrap().len(), 1);
-        assert_eq!(old.transactions(false).unwrap().len(), 1);
+        assert_eq!(old.list_transactions(false).unwrap().len(), 1);
         drop(store);
         let conn = rusqlite::Connection::open(&path).unwrap();
         let version: i64 = conn
@@ -1051,7 +1051,7 @@ mod tests {
         let location = Location::Sqlite(path);
         let (_, snapshot) = Store::open_read_only(&location).unwrap();
         assert_eq!(snapshot.project, project);
-        Store::upgrade(&location).unwrap();
+        Store::upgrade_format(&location).unwrap();
         let (mut store, snapshot) = Store::open(&location).unwrap();
         assert_eq!(snapshot.project, project);
 
@@ -1059,9 +1059,9 @@ mod tests {
         file.kind = SystemKind::File;
         file.destination = "factures/{mois}.pdf".into();
         let changes = ChangeSet(vec![Change::created(file)]);
-        store.commit(&changes).unwrap();
+        store.commit_to_main(&changes).unwrap();
         project.apply(&changes);
-        assert_eq!(store.load().unwrap().project, project);
+        assert_eq!(store.read_project().unwrap().project, project);
     }
 
     #[test]
@@ -1097,7 +1097,7 @@ mod tests {
         let (_, snapshot) = Store::open_read_only(&location).unwrap();
         assert_eq!(snapshot.project, expected);
         assert!(std::fs::read(&path).unwrap() == bytes);
-        Store::upgrade(&location).unwrap();
+        Store::upgrade_format(&location).unwrap();
         let (_, snapshot) = Store::open(&location).unwrap();
         assert_eq!(snapshot.project, expected);
     }

@@ -7,8 +7,8 @@ use super::{
 };
 use archibald_core::{ChangeSet, Project};
 use archibald_store::{
-    Location, LoggedCommit, Pin, Pulse, Revision, Signature, Snapshot, Transaction, TransactionId,
-    TransactionSnapshot, TransactionStatus,
+    ChangeCounters, Location, LoggedCommit, PinnedVersion, ProjectAtRevision, Revision, Signature,
+    Transaction, TransactionId, TransactionSnapshot, TransactionStatus,
 };
 use std::{
     collections::VecDeque,
@@ -68,7 +68,7 @@ pub enum Request {
         before: Option<i64>,
     },
     /// Réponse à la proposition de figer le projet (`None` : le laisser libre).
-    AnswerPin(Option<Pin>),
+    AnswerPin(Option<PinnedVersion>),
 }
 
 /// Résultat d'une fusion à écrire dans la version principale.
@@ -105,7 +105,7 @@ impl LoadedProject {
 
 #[derive(Clone)]
 pub struct ReviewData {
-    pub main: Snapshot,
+    pub main: ProjectAtRevision,
     pub transaction: Option<TransactionSnapshot>,
 }
 
@@ -113,7 +113,7 @@ pub struct HistoryPage {
     pub before: Option<i64>,
     pub commits: Vec<LoggedCommit>,
     /// Version principale à la lecture de la première page.
-    pub main: Option<Snapshot>,
+    pub main: Option<ProjectAtRevision>,
 }
 
 /// Commits par page d'historique.
@@ -227,7 +227,7 @@ pub fn spawn(
                         crate::versions::current_pin(),
                     )));
                 }
-                let known_pulse = Pulse {
+                let known_pulse = ChangeCounters {
                     revision,
                     // Jamais égal : la première lecture demande la liste des transactions.
                     transactions: -1,
@@ -301,7 +301,7 @@ struct StoreWorker {
     place: Option<Reviewed>,
     /// Transaction terminée ailleurs que `place` prolonge.
     continued: Option<TransactionId>,
-    known_pulse: Pulse,
+    known_pulse: ChangeCounters,
     timing: StoreTiming,
     out: ReplySender,
     queue: VecDeque<(u64, ChangeSet)>,
@@ -506,12 +506,12 @@ impl StoreWorker {
     fn write_changes(&mut self, changes: &ChangeSet) -> Result<(WrittenVersion, bool), Failure> {
         let by = self.signature(String::new());
         let Some(place) = &mut self.place else {
-            let commit = self.backend.commit(None, changes, &by)?;
+            let commit = self.backend.commit_to_main(None, changes, &by)?;
             let foreign = commit.before.number != self.known_pulse.revision.number;
             self.known_pulse.revision = commit.after;
             return Ok((WrittenVersion::Main(commit.after), foreign));
         };
-        let transaction = self.backend.commit_to(*place, changes, &by)?;
+        let transaction = self.backend.commit_to_transaction(*place, changes, &by)?;
         place.commits = transaction.commits;
         Ok((WrittenVersion::Transaction(Box::new(transaction)), false))
     }
@@ -519,13 +519,13 @@ impl StoreWorker {
     /// La base a refusé un changement car elle a avancé : adapte toute la file à son état actuel.
     fn adapt_queue_to_store(&mut self, kind: FailureKind) -> Result<(), Failure> {
         let target = match self.place {
-            None => self.backend.load()?.project,
+            None => self.backend.read_project()?.project,
             Some(place) if kind == FailureKind::TransactionClosed => {
                 // Appliquée ou abandonnée ailleurs : rien ne doit entrer dans la version principale
                 // sans accord. Le travail continue dans une nouvelle transaction.
-                let closed = self.backend.transaction(place.id)?;
+                let closed = self.backend.read_transaction(place.id)?;
                 let by = self.signature(closed.transaction.signature.message);
-                let fresh = self.backend.begin(&by)?;
+                let fresh = self.backend.begin_transaction(&by)?;
                 self.place = Some(Reviewed::from(&fresh.transaction));
                 self.continued = Some(place.id);
                 self.out
@@ -535,7 +535,7 @@ impl StoreWorker {
                 fresh.project
             }
             Some(place) => {
-                let current = self.backend.transaction(place.id)?;
+                let current = self.backend.read_transaction(place.id)?;
                 self.place = Some(Reviewed::from(&current.transaction));
                 current.project
             }
@@ -563,8 +563,8 @@ impl StoreWorker {
 
     fn read_current_place(&mut self) -> Result<LoadedProject, Failure> {
         if let Some(place) = self.place {
-            let main = self.read_with_retry(|b| b.pulse())?.revision;
-            let snapshot = self.read_with_retry(|b| b.transaction(place.id))?;
+            let main = self.read_with_retry(|b| b.read_change_counters())?.revision;
+            let snapshot = self.read_with_retry(|b| b.read_transaction(place.id))?;
             let status = snapshot.transaction.status;
             if is_in_progress(status) {
                 self.place = Some(Reviewed::from(&snapshot.transaction));
@@ -575,7 +575,7 @@ impl StoreWorker {
             self.out
                 .send(Reply::Notify(SessionEvent::TransactionClosed(status)));
         }
-        let snapshot = self.read_with_retry(|b| b.load())?;
+        let snapshot = self.read_with_retry(|b| b.read_project())?;
         Ok(LoadedProject::new(
             snapshot.project,
             snapshot.revision,
@@ -611,13 +611,16 @@ impl StoreWorker {
             }
             Request::Begin(title) => {
                 let by = self.signature(title);
-                let id = self.read_with_retry(|b| b.begin(&by))?.transaction.id;
+                let id = self
+                    .read_with_retry(|b| b.begin_transaction(&by))?
+                    .transaction
+                    .id;
                 self.move_to(Some(Reviewed::not_read_yet(id)))?;
             }
             Request::Review(id) => {
-                let main = self.read_with_retry(|b| b.load())?;
+                let main = self.read_with_retry(|b| b.read_project())?;
                 let transaction = id
-                    .map(|id| self.read_with_retry(|b| b.transaction(id)))
+                    .map(|id| self.read_with_retry(|b| b.read_transaction(id)))
                     .transpose()?;
                 let data = ReviewData { main, transaction };
                 self.out
@@ -627,8 +630,8 @@ impl StoreWorker {
                 let by = self.signature(application.message);
                 let (expected, merged) = (application.expected, &application.merged);
                 let commit = self.read_with_retry(|b| match application.transaction {
-                    Some(reviewed) => b.apply(reviewed, expected, merged, &by),
-                    None => b.commit(Some(expected), merged, &by),
+                    Some(reviewed) => b.apply_transaction(reviewed, expected, merged, &by),
+                    None => b.commit_to_main(Some(expected), merged, &by),
                 })?;
                 self.known_pulse.revision = commit.after;
                 self.out.send(Reply::Applied);
@@ -636,13 +639,13 @@ impl StoreWorker {
                 self.move_to_after_write(self.place.filter(|p| Some(p.id) != applied));
             }
             Request::Discard(id) => {
-                self.read_with_retry(|b| b.discard(id))?;
+                self.read_with_retry(|b| b.discard_transaction(id))?;
                 self.out.send(Reply::Discarded);
                 self.move_to_after_write(self.place.filter(|p| p.id != id));
             }
             Request::History { before } => {
                 let main = match before {
-                    None => Some(self.read_with_retry(|b| b.load())?),
+                    None => Some(self.read_with_retry(|b| b.read_project())?),
                     Some(_) => None,
                 };
                 let mut commits = self.read_with_retry(|b| b.history(before, PAGE))?;
@@ -697,7 +700,7 @@ impl StoreWorker {
 
     /// Compare les compteurs de la base à ceux que l'on connaît.
     fn check_for_outside_changes(&mut self) -> Result<(), Failure> {
-        let pulse = self.read_with_retry(|b| b.pulse())?;
+        let pulse = self.read_with_retry(|b| b.read_change_counters())?;
         if pulse.revision.number != self.known_pulse.revision.number {
             self.known_pulse.revision = pulse.revision;
             self.out.send(Reply::MainMoved(pulse.revision));
@@ -706,7 +709,7 @@ impl StoreWorker {
             }
         }
         if pulse.transactions != self.known_pulse.transactions {
-            let transactions = self.read_with_retry(|b| b.transactions())?;
+            let transactions = self.read_with_retry(|b| b.list_transactions())?;
             self.known_pulse.transactions = pulse.transactions;
             if let Some(place) = self.place {
                 let current = transactions.iter().find(|t| t.id == place.id);

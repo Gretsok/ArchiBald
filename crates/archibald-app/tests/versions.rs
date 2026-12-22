@@ -6,7 +6,9 @@ mod common;
 use archibald_app::versions::{CURRENT, Versions};
 use archibald_i18n::Lang;
 use archibald_store::FORMAT;
-use archibald_versions::{Error, Family, Installed, Release, Settings, Version};
+use archibald_versions::{
+    InstalledVersion, LauncherSettings, Release, ReleaseFamily, Version, VersionError,
+};
 use common::{App, Options};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
@@ -121,13 +123,13 @@ fn a_shared_project_is_offered_a_pin_once() {
     app.click(&accept);
     let location = archibald_store::Location::Sqlite(app.dir.path().join("Boutique.archibald"));
     app.wait_until("pinned", |_| {
-        archibald_store::Store::inspect(&location)
+        archibald_store::Store::read_info_without_opening(&location)
             .unwrap()
             .pin
             .is_some()
     });
     assert!(app.has(&format!("Projet figé sur ArchiBald {line}")));
-    let info = archibald_store::Store::inspect(&location).unwrap();
+    let info = archibald_store::Store::read_info_without_opening(&location).unwrap();
     assert_eq!(info.pin.unwrap().to_string(), line);
     assert!(info.pin_offered);
 }
@@ -135,33 +137,33 @@ fn a_shared_project_is_offered_a_pin_once() {
 /// Un lanceur imité : ses versions installées, ses réglages, et ce que GitHub publierait.
 #[derive(Default)]
 struct FakeLauncher {
-    installed: Mutex<Vec<Installed>>,
-    settings: Mutex<Settings>,
+    installed: Mutex<Vec<InstalledVersion>>,
+    settings: Mutex<LauncherSettings>,
     published: Vec<Release>,
 }
 
 impl Versions for FakeLauncher {
-    fn installed(&self) -> Result<Vec<Installed>, Error> {
+    fn installed(&self) -> Result<Vec<InstalledVersion>, VersionError> {
         Ok(self.installed.lock().unwrap().clone())
     }
-    fn settings(&self) -> Settings {
+    fn settings(&self) -> LauncherSettings {
         self.settings.lock().unwrap().clone()
     }
-    fn save_settings(&self, settings: &Settings) -> Result<(), Error> {
+    fn save_settings(&self, settings: &LauncherSettings) -> Result<(), VersionError> {
         *self.settings.lock().unwrap() = settings.clone();
         Ok(())
     }
-    fn published(&self) -> Result<Vec<Release>, Error> {
+    fn published(&self) -> Result<Vec<Release>, VersionError> {
         Ok(self.published.clone())
     }
-    fn install(&self, release: &Release) -> Result<Version, Error> {
-        self.installed.lock().unwrap().push(Installed {
+    fn install(&self, release: &Release) -> Result<Version, VersionError> {
+        self.installed.lock().unwrap().push(InstalledVersion {
             version: release.version.clone(),
             format: archibald_store::FORMAT,
         });
         Ok(release.version.clone())
     }
-    fn uninstall(&self, version: &Version) -> Result<(), Error> {
+    fn uninstall(&self, version: &Version) -> Result<(), VersionError> {
         self.installed
             .lock()
             .unwrap()
@@ -172,7 +174,7 @@ impl Versions for FakeLauncher {
 
 fn release(version: &str, prerelease: bool) -> Release {
     Release {
-        family: Family::App,
+        family: ReleaseFamily::App,
         version: Version::parse(version).unwrap(),
         prerelease,
         notes: String::new(),
@@ -198,11 +200,11 @@ fn a_new_version_is_announced_installed_and_managed() {
         ..FakeLauncher::default()
     });
     launcher.installed.lock().unwrap().extend([
-        Installed {
+        InstalledVersion {
             version: current.clone(),
             format: archibald_store::FORMAT,
         },
-        Installed {
+        InstalledVersion {
             version: Version::new(0, 0, 9),
             format: 3,
         },

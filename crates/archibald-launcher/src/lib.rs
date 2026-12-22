@@ -12,8 +12,8 @@ mod version_manager;
 use archibald_i18n::Lang;
 use archibald_store::{Location, PASSWORD_VARIABLE, Store};
 use archibald_versions::{
-    Client, Error, Family, Layout, Platform, ProjectRequirement, Release, Version, VersionChoice,
-    VersionLine, VersionRequest, WantedVersion, choose_version,
+    InstallFolder, Platform, ProjectRequirement, Release, ReleaseClient, ReleaseFamily, Version,
+    VersionChoice, VersionError, VersionLine, VersionRequest, WantedVersion, choose_version,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ use std::process::{Command, ExitCode};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Demande une version précise, comme `+0.3.2` en premier argument.
 pub const VERSION_VARIABLE: &str = "ARCHIBALD_VERSION";
-pub use archibald_versions::LAUNCHER_VARIABLE;
+pub use archibald_versions::LAUNCHER_FOLDER_VARIABLE;
 /// Code de sortie quand la version voulue n'est pas installée (CLI et serveur MCP).
 const EXIT_VERSION_MISSING: u8 = 3;
 
@@ -102,7 +102,7 @@ pub fn find_project_requirement(
 ) -> Option<ProjectRequirement> {
     args.iter().filter_map(|a| a.to_str()).find_map(|arg| {
         let location = Location::from_argument(arg, password).ok()?;
-        let info = Store::inspect(&location).ok()?;
+        let info = Store::read_info_without_opening(&location).ok()?;
         Some(ProjectRequirement {
             format: info.format,
             pin: info.pin.map(|p| VersionLine {
@@ -116,7 +116,7 @@ pub fn find_project_requirement(
 /// La version publiée qui comblerait un manque : la version exacte demandée, le dernier
 /// correctif de la lignée figée, ou la dernière version stable.
 pub fn find_release<'a>(releases: &'a [Release], wanted: &WantedVersion) -> Option<&'a Release> {
-    let is_app = |r: &Release| r.family == Family::App;
+    let is_app = |r: &Release| r.family == ReleaseFamily::App;
     match wanted {
         WantedVersion::Exact(v) => releases.iter().find(|r| is_app(r) && &r.version == v),
         WantedVersion::Line(line) => {
@@ -152,11 +152,11 @@ fn to_install_argument(wanted: &WantedVersion) -> String {
     }
 }
 
-fn describe_failed_check(lang: Lang, e: &Error) -> String {
+fn describe_failed_check(lang: Lang, e: &VersionError) -> String {
     lang.tr_with("launcher.check_failed", &[("reason", &e.describe(lang))])
 }
 
-fn describe_failed_install(lang: Lang, version: &Version, e: &Error) -> String {
+fn describe_failed_install(lang: Lang, version: &Version, e: &VersionError) -> String {
     lang.tr_with(
         "launcher.install_failed",
         &[
@@ -172,7 +172,7 @@ fn describe_invalid_version(lang: Lang, text: &str) -> String {
 
 /// Le lanceur tel qu'il tourne : où sont les versions, dans quelle langue parler.
 struct Launcher {
-    layout: Layout,
+    layout: InstallFolder,
     lang: Lang,
     tool: Tool,
 }
@@ -205,9 +205,9 @@ impl Launcher {
         let lang = self.lang;
         let no_release = || lang.tr("launcher.no_release").to_owned();
         let platform = Platform::current().ok_or_else(no_release)?;
-        let client = Client::new();
+        let client = ReleaseClient::new();
         let releases = client
-            .releases()
+            .fetch_releases()
             .map_err(|e| describe_failed_check(lang, &e))?;
         let release = find_release(&releases, wanted).ok_or_else(no_release)?;
         let version = &release.version;
@@ -247,14 +247,14 @@ impl Launcher {
         // Une seule proposition : si la version installée ne convient toujours pas, on le dit.
         let mut can_offer = self.tool.has_window();
         loop {
-            let installed = match self.layout.installed() {
-                Ok(installed) => installed,
+            let installed_versions = match self.layout.installed_versions() {
+                Ok(installed_versions) => installed_versions,
                 Err(e) => {
                     self.show_error(&e.describe(self.lang));
                     return ExitCode::FAILURE;
                 }
             };
-            let wanted = match choose_version(&installed, &request) {
+            let wanted = match choose_version(&installed_versions, &request) {
                 VersionChoice::Use(version) => return self.start_version(&version, args),
                 VersionChoice::Missing(wanted) => wanted,
             };
@@ -300,7 +300,7 @@ impl Launcher {
             let mut command = Command::new(self.layout.version_dir(version).join(binary));
             command.args(&args);
             if let Some(dir) = launcher_dir() {
-                command.env(LAUNCHER_VARIABLE, dir);
+                command.env(LAUNCHER_FOLDER_VARIABLE, dir);
             }
             hand_over_to(command).map_err(|e| e.to_string())
         };
@@ -362,7 +362,7 @@ pub fn main() -> ExitCode {
     let tool = Tool::from_executable_name(&stem);
     let lang = detect_system_lang();
     update::remove_old_files();
-    let layout = match Layout::from_env() {
+    let layout = match InstallFolder::from_env() {
         Ok(layout) => layout,
         Err(e) => {
             eprintln!("{e}");

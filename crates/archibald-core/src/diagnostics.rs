@@ -102,7 +102,7 @@ fn missing_dependencies(project: &Project, out: &mut Vec<Diagnostic>) {
         let to = used.system;
         let satisfied = satisfied
             .entry((from, to))
-            .or_insert_with(|| project.dependency_satisfied(from, to));
+            .or_insert_with(|| project.can_use_types_of(from, to));
         if !*satisfied {
             out.push(Diagnostic {
                 severity: Severity::Error,
@@ -173,7 +173,7 @@ fn missing_metadata(project: &Project, out: &mut Vec<Diagnostic>) {
             let kind = DiagnosticKind::MissingMetadata { field };
             out.push(warning(EntityId::System(id), kind));
         }
-        let mut added = project.fields_defined_by(id);
+        let mut added = project.fields_transmitted_by(id);
         added.retain(|f| f.required);
         let inherited = match added.is_empty() {
             true => required,

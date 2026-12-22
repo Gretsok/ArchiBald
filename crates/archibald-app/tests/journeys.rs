@@ -27,7 +27,7 @@ fn edit_elsewhere(app: &App, edit: impl FnOnce(&mut Workspace)) {
     edit(&mut workspace);
     let mut changes = Vec::new();
     for after in workspace.project().entities() {
-        let before = snapshot.project.get(after.id());
+        let before = snapshot.project.entity(after.id());
         if before.as_ref() != Some(&after) {
             changes.push(archibald_core::Change {
                 before,
@@ -36,14 +36,16 @@ fn edit_elsewhere(app: &App, edit: impl FnOnce(&mut Workspace)) {
         }
     }
     for before in snapshot.project.entities() {
-        if workspace.project().get(before.id()).is_none() {
+        if workspace.project().entity(before.id()).is_none() {
             changes.push(archibald_core::Change {
                 before: Some(before),
                 after: None,
             });
         }
     }
-    store.commit(&archibald_core::ChangeSet(changes)).unwrap();
+    store
+        .commit_to_main(&archibald_core::ChangeSet(changes))
+        .unwrap();
 }
 
 #[test]
@@ -94,9 +96,15 @@ fn renaming_is_one_undo_step_and_escape_restores() {
 
     // Le nom du bouton suit le système vu par egui, comme dans l'application.
     let os = app.harness.ctx.os();
-    app.click(&archibald_canvas::command_key(os, "Annuler (Ctrl+Z)"));
+    app.click(&archibald_canvas::shortcut_text_for_os(
+        os,
+        "Annuler (Ctrl+Z)",
+    ));
     system(app.project(), "Paiement");
-    app.click(&archibald_canvas::command_key(os, "Rétablir (Ctrl+Y)"));
+    app.click(&archibald_canvas::shortcut_text_for_os(
+        os,
+        "Rétablir (Ctrl+Y)",
+    ));
     system(app.project(), "Encaissement");
 }
 

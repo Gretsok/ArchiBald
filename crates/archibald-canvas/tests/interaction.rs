@@ -868,7 +868,7 @@ fn cut_nodes_wait_then_move_where_they_are_pasted() {
     assert!(Fragment::from_text(&text).is_some_and(|f| f.cut));
     assert!(t.events().is_empty(), "couper ne supprime rien");
     assert!(t.label("Classe Classe").ends_with(", coupé"));
-    let paste = archibald_canvas::command_key(t.h.ctx.os(), "Ctrl+V");
+    let paste = archibald_canvas::shortcut_text_for_os(t.h.ctx.os(), "Ctrl+V");
     assert!(t.h.query_by_label_contains(&paste).is_some(), "l'invite");
 
     // Dans B, la classe arrive en personne : son identifiant ne change pas.
@@ -992,8 +992,10 @@ fn moving_into_a_system_places_nodes_beside_its_content() {
     let project = s.project();
     let nodes = [NodeId::System(x), NodeId::Class(y)];
     let mut ws = Workspace::new(project.clone());
-    ws.execute(archibald_canvas::move_into(&project, &nodes, target))
-        .expect("déplacement");
+    ws.execute(archibald_canvas::move_into_system_command(
+        &project, &nodes, target,
+    ))
+    .expect("déplacement");
     let p = ws.project();
     let (px, py) = (
         p.system(x).expect("X").position,
@@ -1003,8 +1005,10 @@ fn moving_into_a_system_places_nodes_beside_its_content() {
     assert_eq!(px.y, 0.0, "à hauteur du contenu");
     assert_eq!((py.x - px.x, py.y - px.y), (104.0, 40.0), "écarts gardés");
     let mut ws = Workspace::new(project.clone());
-    ws.execute(archibald_canvas::move_into(&project, &nodes, empty))
-        .expect("déplacement");
+    ws.execute(archibald_canvas::move_into_system_command(
+        &project, &nodes, empty,
+    ))
+    .expect("déplacement");
     assert_eq!(
         ws.project().system(x).map(|s| s.position),
         Some(Position::new(0.0, 0.0))

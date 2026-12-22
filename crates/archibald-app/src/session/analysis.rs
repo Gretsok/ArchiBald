@@ -36,7 +36,8 @@ pub struct Findings {
 impl Findings {
     /// Les éléments supprimés depuis n'ont plus rien à montrer.
     pub(super) fn drop_missing_diagnostics(&mut self, project: &Project) {
-        self.diagnostics.retain(|d| project.get(d.target).is_some());
+        self.diagnostics
+            .retain(|d| project.entity(d.target).is_some());
     }
 
     /// Suit une modification en attendant le prochain calcul : le graphe montre `with_removed`.
@@ -241,7 +242,7 @@ fn restore_removed(base: &Project, project: &Project, diff: &ProjectDiff) -> Opt
     let removed: Vec<_> = diff
         .removed
         .iter()
-        .filter_map(|id| base.get(*id))
+        .filter_map(|id| base.entity(*id))
         // Supprimée puis refaite : une seule flèche suffit.
         .filter(|e| !matches!(e, Entity::Dependency(d) if pairs.contains(&(d.from, d.to))))
         .collect();

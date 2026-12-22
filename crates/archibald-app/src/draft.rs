@@ -141,7 +141,7 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
             | Slot::Destination,
             _,
         ) => {
-            let before = project.get(target);
+            let before = project.entity(target);
             let mut entity = before
                 .clone()
                 .or_else(|| default_return_value(project, target))?;
@@ -247,7 +247,10 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 Slot::NewOwnField => MetadataScope::Own,
                 _ => MetadataScope::Descendants,
             };
-            let last = project.fields_of(owner, scope).last().map(|f| f.order);
+            let last = project
+                .fields_with_scope(owner, scope)
+                .last()
+                .map(|f| f.order);
             create(MetadataField {
                 id: MetadataFieldId::new(),
                 owner,
@@ -363,7 +366,7 @@ fn text_of(entity: &mut Entity, slot: Slot) -> Option<&mut String> {
 pub fn system_of(project: &Project, id: EntityId) -> Option<SystemId> {
     match id {
         EntityId::System(system) => project.system(system).map(|s| s.id),
-        _ => project.type_user(id),
+        _ => project.system_using_type(id),
     }
 }
 
@@ -373,7 +376,7 @@ pub fn with_links(
     target: EntityId,
     edit: impl FnOnce(&mut Vec<ContextLink>),
 ) -> Option<Command> {
-    let before = project.get(target)?;
+    let before = project.entity(target)?;
     let mut entity = before.clone();
     match &mut entity {
         Entity::System(e) => edit(&mut e.links),
@@ -389,7 +392,7 @@ pub fn with_type_spec(
     target: EntityId,
     edit: impl FnOnce(&mut TypeSpec),
 ) -> Option<Command> {
-    let before = project.get(target);
+    let before = project.entity(target);
     let mut entity = before
         .clone()
         .or_else(|| default_return_value(project, target))?;
@@ -409,7 +412,7 @@ pub fn with_options(
     target: EntityId,
     edit: impl FnOnce(&mut Vec<MetadataOption>),
 ) -> Option<Command> {
-    let before = project.get(target)?;
+    let before = project.entity(target)?;
     let mut entity = before.clone();
     match &mut entity {
         Entity::MetadataField(MetadataField {
@@ -544,7 +547,7 @@ mod tests {
         let mut f = Fixture::new();
         let root = f.project().root();
         assert!(f.type_in(EntityId::System(root), Slot::NewOwnField, "Dépôt"));
-        assert!(f.project().fields_defined_by(root).is_empty());
+        assert!(f.project().fields_transmitted_by(root).is_empty());
         let field = f.project().own_fields(root)[0].clone();
         assert_eq!(field.name, "Dépôt");
         let value = EntityId::MetadataValue(root, field.id);
@@ -557,13 +560,13 @@ mod tests {
         let mut f = Fixture::new();
         let root = f.project().root();
         assert!(f.type_in(EntityId::System(root), Slot::NewField, "Équipe"));
-        let mut field = f.project().fields_defined_by(root)[0].clone();
+        let mut field = f.project().fields_transmitted_by(root)[0].clone();
         let target = EntityId::MetadataField(field.id);
         assert!(!f.type_in(target, Slot::NewOption, "Web"), "free text");
         field.kind = MetadataKind::Enumeration(Vec::new());
         f.workspace.execute(Command::Update(field.into())).unwrap();
         assert!(f.type_in(target, Slot::NewOption, "Web"));
-        let option = |f: &Fixture| match &f.project().fields_defined_by(root)[0].kind {
+        let option = |f: &Fixture| match &f.project().fields_transmitted_by(root)[0].kind {
             MetadataKind::Enumeration(options) => options[0].clone(),
             MetadataKind::FreeText => panic!("enumeration expected"),
         };

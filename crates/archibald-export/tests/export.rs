@@ -1,7 +1,7 @@
 //! Tests de l'export : projet riche et projet vide, en français et en anglais, plus des cas ciblés.
 
 use archibald_core::*;
-use archibald_export::{describe, to_json, to_markdown};
+use archibald_export::{describe_diagnostic, to_json, to_markdown};
 use archibald_i18n::Lang;
 use uuid::Uuid;
 
@@ -512,11 +512,11 @@ fn describe_gives_severity_path_and_message() {
         },
     };
     assert_eq!(
-        describe(&r.project, &diagnostic, Lang::Fr),
+        describe_diagnostic(&r.project, &diagnostic, Lang::Fr),
         "[erreur] Boutique / Catalogue / Recherche : métadonnée obligatoire « Équipe » non renseignée"
     );
     assert_eq!(
-        describe(&r.project, &diagnostic, Lang::En),
+        describe_diagnostic(&r.project, &diagnostic, Lang::En),
         "[error] Boutique / Catalogue / Recherche: required metadata \"Équipe\" is not filled in"
     );
 }
@@ -568,7 +568,7 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
                     target,
                     kind: kind.clone(),
                 };
-                let text = describe(&r.project, &d, lang);
+                let text = describe_diagnostic(&r.project, &d, lang);
                 assert!(!text.contains('{') && !text.contains("export."), "{text}");
                 assert!(!text.contains('\n'), "{text}");
             }
@@ -580,7 +580,7 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
         kind: DiagnosticKind::MissingName,
     };
     assert_eq!(
-        describe(&r.project, &d, Lang::En),
+        describe_diagnostic(&r.project, &d, Lang::En),
         "[info] Boutique / Catalogue / Produit / prix: empty name"
     );
 }

@@ -411,7 +411,7 @@ fn reorder(project: &Project, ids: &[EntityId], from: usize, to: usize) -> Comma
     let moved = ids.remove(from);
     ids.insert(to.min(ids.len()), moved);
     let updates = ids.iter().zip(0..).filter_map(|(id, rank)| {
-        let mut entity = project.get(*id)?;
+        let mut entity = project.entity(*id)?;
         let order = match &mut entity {
             Entity::MetadataField(e) => &mut e.order,
             Entity::Attribute(e) => &mut e.order,

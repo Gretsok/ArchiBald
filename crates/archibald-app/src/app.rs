@@ -24,7 +24,7 @@ use crate::{
 use archibald_canvas::theme;
 use archibald_core::Project;
 use archibald_i18n::Lang;
-use archibald_sound::{Cue, Output, Sound, Speaker};
+use archibald_sound::{Cue, Sound, SoundOutput, Speaker};
 use archibald_store::Location;
 use egui::{Context, Id, Popup, Ui, ViewportCommand};
 use std::{
@@ -54,7 +54,7 @@ pub struct Services {
     /// Les versions installées par ce lanceur, et celles publiées.
     pub versions: Option<Arc<dyn Versions>>,
     /// Ce qui fait entendre les gestes.
-    pub sound: Box<dyn Output>,
+    pub sound: Box<dyn SoundOutput>,
 }
 
 impl Default for Services {
@@ -115,7 +115,7 @@ impl ArchiBald {
             .as_deref()
             .map(Settings::load)
             .unwrap_or_default();
-        theme::install(ctx);
+        theme::install_theme(ctx);
         widgets::install(ctx);
         ctx.all_styles_mut(|style| style.spacing.icon_spacing = 7.0);
         // Ctrl+molette et Ctrl+plus règlent l'échelle du plan ; celle de l'interface a son menu.
@@ -168,7 +168,9 @@ impl ArchiBald {
         ctx.set_theme(self.settings.theme.egui_preference());
         ctx.set_zoom_factor(f32::from(self.settings.ui_scale) / 100.0);
         motion::set_enabled(ctx, self.settings.motion.is_on());
-        self.services.sound.tune(self.settings.sound_tuning());
+        self.services
+            .sound
+            .apply_settings(self.settings.sound_tuning());
     }
 
     fn play(&self, sound: Sound) {

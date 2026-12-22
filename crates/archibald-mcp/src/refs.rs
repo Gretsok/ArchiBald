@@ -244,7 +244,7 @@ pub fn resolve_reference(
         .collect::<Vec<_>>()
         .join(" or ");
     let accept = |id: EntityId| {
-        if project.get(id).is_none() {
+        if project.entity(id).is_none() {
             Err(format!(
                 "\"{text}\" was removed by an earlier operation of this call."
             ))
@@ -278,7 +278,7 @@ pub fn resolve_reference(
     let mut found = find_by_path(project, aliases, text, expected);
     if let Some(&id) = aliases.get(text)
         && is_one_of(id, expected)
-        && project.get(id).is_some()
+        && project.entity(id).is_some()
         && !found.contains(&id)
     {
         found.push(id);
@@ -330,7 +330,7 @@ fn describe_entities(project: &Project, ids: &[EntityId]) -> String {
 
 fn find_by_uuid(project: &Project, uuid: Uuid) -> Option<EntityId> {
     let ids = Kind::ALL.map(|kind| kind.entity_id(uuid));
-    ids.into_iter().find(|&id| project.get(id).is_some())
+    ids.into_iter().find(|&id| project.entity(id).is_some())
 }
 
 fn find_by_path(project: &Project, aliases: &Aliases, text: &str, kinds: &[Kind]) -> Vec<EntityId> {
@@ -341,7 +341,10 @@ fn find_by_path(project: &Project, aliases: &Aliases, text: &str, kinds: &[Kind]
         let system = |t: &str| resolve_reference(project, aliases, t, &[Kind::System]);
         if let (Ok(EntityId::System(from)), Ok(EntityId::System(to))) = (system(from), system(to)) {
             // Une référence n'est qu'un renvoi : la dépendance relie sa cible.
-            let (from, to) = (project.resolve(from), project.resolve(to));
+            let (from, to) = (
+                project.reference_target_or_self(from),
+                project.reference_target_or_self(to),
+            );
             found.extend(
                 project
                     .dependencies()

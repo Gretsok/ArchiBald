@@ -5,8 +5,10 @@
 //! sous ses yeux. Le reste de ce qui vient d'ailleurs (IA, autre poste) et la frappe de texte
 //! restent silencieux.
 
-use archibald_canvas::{Feel, Felt};
-use archibald_core::{Change, ChangeSet, Entity, Position, Step, StepKind, SystemId, SystemKind};
+use archibald_canvas::{GestureMoment, ReportedGesture};
+use archibald_core::{
+    Change, ChangeSet, Entity, Position, StoryStep, StoryStepKind, SystemId, SystemKind,
+};
 use archibald_sound::{Cue, Sound};
 
 /// Atteindre une cible s'entend un peu mieux que franchir un cran.
@@ -18,17 +20,17 @@ const CONSEQUENCE_WINDOW: f64 = 0.15;
 const REPEATED_REFUSAL_WINDOW: f64 = 0.2;
 
 /// Le son d'un geste du graphe.
-pub fn gesture_sound(felt: Felt) -> Sound {
-    let sound = |cue| Sound::new(cue).at(felt.pan);
-    match felt.feel {
-        Feel::Selected => sound(Cue::Select),
-        Feel::Lifted => sound(Cue::Lift),
-        Feel::Crossed { degree } => Sound {
+pub fn gesture_sound(felt: ReportedGesture) -> Sound {
+    let sound = |cue| Sound::new(cue).with_pan(felt.pan);
+    match felt.moment {
+        GestureMoment::Selected => sound(Cue::Select),
+        GestureMoment::Lifted => sound(Cue::Lift),
+        GestureMoment::GridCellCrossed { degree } => Sound {
             degree,
             ..sound(Cue::Tick)
         },
-        Feel::Dropped => sound(Cue::Drop),
-        Feel::Aimed => Sound {
+        GestureMoment::Dropped => sound(Cue::Drop),
+        GestureMoment::TargetReached => Sound {
             gain: AIMED_GAIN,
             ..sound(Cue::Tick)
         },
@@ -69,9 +71,9 @@ const REPLAY_GAIN: f32 = 0.6;
 const REPLAYED_MOVE_GAIN: f32 = 0.35;
 
 /// Le son d'une étape rejouée : celui du geste équivalent, moins fort.
-pub fn replayed_step_sound(step: &Step) -> Option<Sound> {
+pub fn replayed_step_sound(step: &StoryStep) -> Option<Sound> {
     let (cue, gain) = match step.kind {
-        StepKind::Moved => (Cue::Drop, REPLAYED_MOVE_GAIN),
+        StoryStepKind::Moved => (Cue::Drop, REPLAYED_MOVE_GAIN),
         _ => (cue_for_changes(&step.changes)?, REPLAY_GAIN),
     };
     Some(Sound {
@@ -243,13 +245,22 @@ mod tests {
 
     #[test]
     fn each_gesture_has_its_sound_at_its_place() {
-        let of = |feel| gesture_sound(Felt { feel, pan: -0.5 });
-        assert_eq!(of(Feel::Selected), Sound::new(Cue::Select).at(-0.5));
-        assert_eq!(of(Feel::Lifted), Sound::new(Cue::Lift).at(-0.5));
-        assert_eq!(of(Feel::Dropped), Sound::new(Cue::Drop).at(-0.5));
-        let crossed = of(Feel::Crossed { degree: 3 });
+        let of = |feel| gesture_sound(ReportedGesture { moment, pan: -0.5 });
+        assert_eq!(
+            of(GestureMoment::Selected),
+            Sound::new(Cue::Select).with_pan(-0.5)
+        );
+        assert_eq!(
+            of(GestureMoment::Lifted),
+            Sound::new(Cue::Lift).with_pan(-0.5)
+        );
+        assert_eq!(
+            of(GestureMoment::Dropped),
+            Sound::new(Cue::Drop).with_pan(-0.5)
+        );
+        let crossed = of(GestureMoment::GridCellCrossed { degree: 3 });
         assert_eq!((crossed.cue, crossed.degree), (Cue::Tick, 3));
-        let aimed = of(Feel::Aimed);
+        let aimed = of(GestureMoment::TargetReached);
         assert_eq!((aimed.cue, aimed.pan), (Cue::Tick, -0.5));
         assert!(aimed.gain > crossed.gain);
     }
@@ -323,7 +334,7 @@ mod tests {
         let nudge = Command::MoveNodes(vec![(node, Position::new(40.0, 0.0))]);
         assert_eq!(f.cue(nudge), None);
         // La dépendance de A vers B n'a plus lieu d'être, mais on n'a rien supprimé soi-même.
-        let into = archibald_canvas::move_into(f.workspace.project(), &[node], f.a);
+        let into = archibald_canvas::move_into_system_command(f.workspace.project(), &[node], f.a);
         assert_eq!(f.cue(into), Some(Cue::Drop));
     }
 
@@ -355,13 +366,13 @@ mod tests {
         before
             .execute(Command::Delete(vec![EntityId::Dependency(f.link)]))
             .unwrap();
-        let steps = archibald_core::story(before.project(), after);
+        let steps = archibald_core::steps_between(before.project(), after);
         let sound = replayed_step_sound(&steps[0]).unwrap();
         assert_eq!(sound.cue, Cue::Link);
         assert!(sound.gain < Sound::new(Cue::Link).gain);
         let nudge = vec![(NodeId::System(f.b), Position::new(40.0, 0.0))];
         moved.execute(Command::MoveNodes(nudge)).unwrap();
-        let steps = archibald_core::story(after, moved.project());
+        let steps = archibald_core::steps_between(after, moved.project());
         let tidied = replayed_step_sound(&steps[0]).unwrap();
         assert_eq!(tidied.cue, Cue::Drop);
         assert!(tidied.gain < sound.gain);

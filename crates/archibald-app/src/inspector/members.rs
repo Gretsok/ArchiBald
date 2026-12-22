@@ -20,7 +20,7 @@ impl View<'_> {
     /// Nom et type sur une ligne ; passage, description et commentaire dépliés.
     fn typed_member_row(&mut self, ui: &mut Ui, ids: &[EntityId], index: usize) {
         let target = ids[index];
-        let (name, description, comment, spec) = match self.project.get(target) {
+        let (name, description, comment, spec) = match self.project.entity(target) {
             Some(Entity::Attribute(a)) => (a.name, a.description, a.comment, a.spec),
             Some(Entity::Parameter(p)) => (p.name, p.description, p.comment, p.spec),
             Some(Entity::IoValue(v)) => (v.name, v.description, v.comment, v.spec),

@@ -135,7 +135,7 @@ pub enum Action {
     /// Rouvre le projet par le lanceur, qui choisira une version capable de l'ouvrir.
     ReopenWithLauncher,
     /// Réponse à la proposition de figer le projet : sur cette version, ou pas du tout.
-    AnswerPin(Option<archibald_store::Pin>),
+    AnswerPin(Option<archibald_store::PinnedVersion>),
     /// La fenêtre des versions installées et publiées.
     ShowVersions,
     FetchVersions,

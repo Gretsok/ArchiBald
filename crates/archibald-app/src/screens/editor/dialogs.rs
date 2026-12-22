@@ -202,7 +202,7 @@ impl Editor {
                 })))
             }
             (PickerPurpose::Move { nodes }, EntityId::System(to)) => Action::Execute(
-                archibald_canvas::move_into(self.session.project(), &nodes, to),
+                archibald_canvas::move_into_system_command(self.session.project(), &nodes, to),
             ),
             _ => Action::Reveal(target),
         }

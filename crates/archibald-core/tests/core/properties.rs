@@ -27,7 +27,9 @@ fn op() -> impl Strategy<Value = Op> {
 fn targets_only_known(command: &Command, trial: &Project, real: &Project) -> bool {
     let known = |id: &EntityId| match id {
         EntityId::Dependency(d) => {
-            real.dependency(*d).is_some() || d.0.get_version_num() == 0 || trial.get(*id).is_none()
+            real.dependency(*d).is_some()
+                || d.0.get_version_num() == 0
+                || trial.entity(*id).is_none()
         }
         _ => true,
     };
@@ -48,7 +50,7 @@ fn check_queries(p: &Project) {
         let scan: Vec<_> = p.classes().filter(|c| c.system == s.id).collect();
         assert_eq!(classes, scan);
         for (scope, listed) in [
-            (MetadataScope::Descendants, p.fields_defined_by(s.id)),
+            (MetadataScope::Descendants, p.fields_transmitted_by(s.id)),
             (MetadataScope::Own, p.own_fields(s.id)),
         ] {
             let mine = |f: &&MetadataField| f.owner == s.id && f.scope == scope;
@@ -62,7 +64,7 @@ fn check_queries(p: &Project) {
                 || p.dependencies().any(|d| {
                     p.is_ancestor_or_self(d.from, s.id) && p.is_ancestor_or_self(d.to, to.id)
                 });
-            assert_eq!(p.dependency_satisfied(s.id, to.id), scan);
+            assert_eq!(p.can_use_types_of(s.id, to.id), scan);
         }
     }
     for c in p.classes() {
@@ -85,7 +87,7 @@ fn check_queries(p: &Project) {
 fn replay(copy: &mut Project, changes: &ChangeSet) {
     for change in &changes.0 {
         let id = change.entity_id().expect("changement non vide");
-        assert_eq!(copy.get(id), change.before);
+        assert_eq!(copy.entity(id), change.before);
         assert_ne!(change.before, change.after);
         copy.apply(&ChangeSet(vec![change.clone()]));
         check_integrity(copy);

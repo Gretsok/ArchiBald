@@ -12,7 +12,7 @@ use crate::{
 };
 use archibald_canvas::theme::{self, Palette};
 use archibald_core::Project;
-use archibald_export::summarize;
+use archibald_export::summarize_changes;
 use archibald_i18n::Lang;
 use archibald_store::LoggedCommit;
 use egui::{Align2, Context, Rect, Role, Sense, Stroke, TextStyle, Ui, WidgetInfo, vec2};
@@ -333,7 +333,7 @@ fn describe_page(
             break;
         }
         let title = if commit.signature.message.trim().is_empty() {
-            summarize(&before, &after, &commit.changes, lang)
+            summarize_changes(&before, &after, &commit.changes, lang)
         } else {
             commit.signature.message.clone()
         };
@@ -393,7 +393,7 @@ fn commit_row(
     let mut right = inner.right();
     if entry.commit.signature.by_ai || entry.commit.includes_ai {
         // Marque écrite, pas seulement colorée.
-        let font = egui::FontId::new(11.5, theme::semibold());
+        let font = egui::FontId::new(11.5, theme::semibold_font());
         let text = ui
             .painter()
             .layout_no_wrap(lang.tr("history.ai").to_owned(), font, palette.ink);
@@ -402,7 +402,7 @@ fn commit_row(
             text.size() + vec2(14.0, 4.0),
         );
         ui.painter()
-            .rect_filled(pill, pill.height() / 2.0, palette.halo());
+            .rect_filled(pill, pill.height() / 2.0, palette.selection_halo());
         ui.painter()
             .galley(pill.center() - text.size() / 2.0, text, palette.ink);
         right = pill.left() - 10.0;
@@ -414,7 +414,7 @@ fn commit_row(
         egui::FontId::monospace(11.5),
         palette.ink_soft,
     );
-    let font = egui::FontId::new(14.0, theme::medium());
+    let font = egui::FontId::new(14.0, theme::medium_font());
     let title = widgets::elided_line(ui, &entry.title, right - inner.left(), font);
     ui.painter().galley(inner.min, title, palette.ink);
     ui.painter().text(
@@ -431,7 +431,7 @@ fn commit_row(
 mod tests {
     use super::*;
     use archibald_core::{Change, ChangeSet, Position, System};
-    use archibald_store::{CommitId, Revision, Signature, Snapshot};
+    use archibald_store::{CommitId, ProjectAtRevision, Revision, Signature};
     use std::time::Duration;
 
     fn wake() -> Waker {
@@ -475,7 +475,7 @@ mod tests {
         HistoryPage {
             before: None,
             commits: vec![commit(3, rename, "Renommage"), commit(2, create, "")],
-            main: Some(Snapshot { project, revision }),
+            main: Some(ProjectAtRevision { project, revision }),
         }
     }
 
@@ -565,7 +565,7 @@ mod tests {
                 commit(3, trapped, ""),
                 commit(2, create, ""),
             ],
-            main: Some(Snapshot { project, revision }),
+            main: Some(ProjectAtRevision { project, revision }),
         };
         history.receive(page, Lang::Fr, wake());
         wait(&mut history, Lang::Fr);

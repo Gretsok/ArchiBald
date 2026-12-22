@@ -8,12 +8,12 @@ use serde::Deserialize;
 pub const CHECKSUMS: &str = "SHA256SUMS";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Family {
+pub enum ReleaseFamily {
     App,
     Launcher,
 }
 
-impl Family {
+impl ReleaseFamily {
     pub fn tag_prefix(self) -> &'static str {
         match self {
             Self::App => "v",
@@ -83,7 +83,7 @@ impl Platform {
     }
 
     /// Nom de l'archive d'une famille pour cette plateforme.
-    pub fn archive_name(self, family: Family) -> String {
+    pub fn archive_name(self, family: ReleaseFamily) -> String {
         let ext = match self.archive_kind() {
             ArchiveKind::Zip => "zip",
             ArchiveKind::TarGz => "tar.gz",
@@ -101,7 +101,7 @@ pub struct Asset {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
-    pub family: Family,
+    pub family: ReleaseFamily,
     pub version: Version,
     /// Marquée « préversion » sur GitHub, ou numéro de préversion (`1.0.0-rc.1`).
     pub prerelease: bool,
@@ -167,7 +167,7 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, serde_json::Error> {
         .into_iter()
         .filter(|r| !r.draft)
         .filter_map(|r| {
-            let (family, version) = Family::from_tag(&r.tag_name)?;
+            let (family, version) = ReleaseFamily::from_tag(&r.tag_name)?;
             Some(Release {
                 family,
                 prerelease: r.prerelease || !version.pre.is_empty(),
@@ -224,30 +224,33 @@ mod tests {
     #[test]
     fn tags_tell_the_family() {
         let v = |s| Version::parse(s).unwrap();
-        assert_eq!(Family::from_tag("v0.3.0"), Some((Family::App, v("0.3.0"))));
         assert_eq!(
-            Family::from_tag("launcher-v1.2.0"),
-            Some((Family::Launcher, v("1.2.0")))
+            ReleaseFamily::from_tag("v0.3.0"),
+            Some((ReleaseFamily::App, v("0.3.0")))
         );
-        assert_eq!(Family::from_tag("v0.3"), None);
-        assert_eq!(Family::from_tag("version-1"), None);
-        assert_eq!(Family::Launcher.tag(&v("1.2.0")), "launcher-v1.2.0");
+        assert_eq!(
+            ReleaseFamily::from_tag("launcher-v1.2.0"),
+            Some((ReleaseFamily::Launcher, v("1.2.0")))
+        );
+        assert_eq!(ReleaseFamily::from_tag("v0.3"), None);
+        assert_eq!(ReleaseFamily::from_tag("version-1"), None);
+        assert_eq!(ReleaseFamily::Launcher.tag(&v("1.2.0")), "launcher-v1.2.0");
     }
 
     #[test]
     fn parses_both_families_without_drafts_or_strangers() {
         let releases = parse_releases(API).unwrap();
-        let shown: Vec<(Family, String, bool)> = releases
+        let shown: Vec<(ReleaseFamily, String, bool)> = releases
             .iter()
             .map(|r| (r.family, r.version.to_string(), r.is_stable()))
             .collect();
         assert_eq!(
             shown,
             [
-                (Family::Launcher, "1.0.0".to_owned(), true),
-                (Family::App, "0.3.0-beta.1".to_owned(), false),
-                (Family::App, "0.2.0".to_owned(), true),
-                (Family::App, "0.1.0".to_owned(), true),
+                (ReleaseFamily::Launcher, "1.0.0".to_owned(), true),
+                (ReleaseFamily::App, "0.3.0-beta.1".to_owned(), false),
+                (ReleaseFamily::App, "0.2.0".to_owned(), true),
+                (ReleaseFamily::App, "0.1.0".to_owned(), true),
             ]
         );
         let app = &releases[2];
@@ -263,15 +266,15 @@ mod tests {
     #[test]
     fn asset_names_match_the_publication_workflow() {
         assert_eq!(
-            Platform::WindowsX86_64.archive_name(Family::App),
+            Platform::WindowsX86_64.archive_name(ReleaseFamily::App),
             "ArchiBald-windows-x86_64.zip"
         );
         assert_eq!(
-            Platform::LinuxX86_64.archive_name(Family::Launcher),
+            Platform::LinuxX86_64.archive_name(ReleaseFamily::Launcher),
             "ArchiBald-Launcher-linux-x86_64.tar.gz"
         );
         assert_eq!(
-            Platform::MacosArm64.archive_name(Family::App),
+            Platform::MacosArm64.archive_name(ReleaseFamily::App),
             "ArchiBald-macos-arm64.zip"
         );
     }

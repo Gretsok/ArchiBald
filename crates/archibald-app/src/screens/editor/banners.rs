@@ -7,7 +7,7 @@ use crate::{
     session::ReadOnly,
     widgets::{self, Look},
 };
-use archibald_canvas::theme::{Palette, semibold};
+use archibald_canvas::theme::{Palette, semibold_font};
 use archibald_i18n::Lang;
 use archibald_store::Location;
 use egui::{FontId, Label, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -201,7 +201,7 @@ impl Editor {
 }
 
 fn semibold_text(text: &str) -> RichText {
-    RichText::new(text).font(FontId::new(14.0, semibold()))
+    RichText::new(text).font(FontId::new(14.0, semibold_font()))
 }
 
 /// Titre d'un bandeau, lu aussitôt par un lecteur d'écran : l'utilisateur doit savoir sans attendre
@@ -215,7 +215,7 @@ fn banner_title(ui: &mut Ui, title: &str) {
 
 /// Pastille « Transaction ».
 fn transaction_tag(ui: &mut Ui, palette: &Palette, text: &str) {
-    let font = FontId::new(12.0, semibold());
+    let font = FontId::new(12.0, semibold_font());
     let text = (ui.painter()).layout_no_wrap(text.to_owned(), font, palette.ink);
     let size = text.size() + vec2(26.0, 8.0);
     let (pill, _) = ui.allocate_exact_size(size, Sense::hover());

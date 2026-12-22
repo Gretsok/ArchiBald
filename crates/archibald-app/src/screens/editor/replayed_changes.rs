@@ -9,7 +9,7 @@ use crate::{
     sounds,
 };
 use archibald_canvas::Selection;
-use archibald_core::{EntityId, NodeId, Project, Step, StepKind, SystemId};
+use archibald_core::{EntityId, NodeId, Project, StoryStep, StoryStepKind, SystemId};
 use archibald_i18n::Lang;
 use archibald_store::TransactionId;
 use egui::Context;
@@ -116,18 +116,18 @@ impl Editor {
     }
 
     /// Fait entendre cette étape, et la garde sous les yeux.
-    fn present_replayed_step(&mut self, step: &Step) {
+    fn present_replayed_step(&mut self, step: &StoryStep) {
         let here = step.graph == self.graph;
         if let Some(sound) = sounds::replayed_step_sound(step) {
             let place = replay::position_of_step(step).filter(|_| here);
-            let pan = place.map_or(0.0, |at| self.canvas.pan_of(step.graph, at));
-            self.sound.offer(sound.at(pan));
+            let pan = place.map_or(0.0, |at| self.canvas.stereo_pan_of(step.graph, at));
+            self.sound.offer(sound.with_pan(pan));
         }
-        if !here || step.kind == StepKind::Removed || !self.replay.is_following() {
+        if !here || step.kind == StoryStepKind::Removed || !self.replay.is_following() {
             return;
         }
         let nodes = nodes_showing(self.current_project(), self.graph, step.subject);
-        self.canvas.follow(self.graph, nodes);
+        self.canvas.follow_nodes(self.graph, nodes);
     }
 
     /// Va au résultat à la demande de l'utilisateur : ce qui arrive d'un coup vient sous ses yeux.
@@ -140,7 +140,7 @@ impl Editor {
             .flat_map(|id| nodes_showing(self.current_project(), self.graph, id))
             .collect();
         if !nodes.is_empty() {
-            self.canvas.follow(self.graph, nodes);
+            self.canvas.follow_nodes(self.graph, nodes);
         }
     }
 
@@ -153,14 +153,14 @@ impl Editor {
         let path = self.path_of_open_graph();
         let skipped = self.replay.skip_to_result(self.now);
         if skipped.is_some_and(|steps| steps > MAX_STEPS_WITH_EFFECTS) {
-            self.canvas.skip_effects();
+            self.canvas.skip_next_change_effects();
         }
         self.repair_graph_and_selection(&path);
     }
 
     /// Ce que devient la lecture en cours quand l'utilisateur demande ceci.
     pub(super) fn adapt_replay_to(&mut self, action: &Action) {
-        let absent = |id: &EntityId| self.displayed_project().get(*id).is_none();
+        let absent = |id: &EntityId| self.displayed_project().entity(*id).is_none();
         let late = match action {
             // Pas encore arrivé dans la scène : trouvé par un point à revoir, un avis…
             Action::Reveal(target) => absent(target),
@@ -212,7 +212,7 @@ fn nodes_showing(project: &Project, graph: SystemId, id: EntityId) -> Vec<NodeId
         EntityId::Dependency(id) => {
             let ends = project.dependency(id).map(|d| [d.from, d.to]);
             let ends = ends.into_iter().flatten();
-            ends.filter_map(|end| project.visible_in(graph, end))
+            ends.filter_map(|end| project.node_representing(graph, end))
                 .map(NodeId::System)
                 .collect()
         }

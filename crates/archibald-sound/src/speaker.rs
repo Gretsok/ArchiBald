@@ -4,7 +4,7 @@
 //! périphérique, ou s'il disparaît, les sons sont perdus en silence et on réessaie plus tard.
 
 use crate::{
-    Output, Sound, Tuning,
+    Sound, SoundOutput, SoundSettings,
     mixer::{Mixer, Voice},
     score::{Cue, Timbre},
     synth::{VARIANTS, render},
@@ -34,7 +34,7 @@ const MAX_GAIN: f32 = 1.1;
 
 enum Message {
     Play(Sound, Instant),
-    Tune(Tuning),
+    Tune(SoundSettings),
 }
 
 /// Haut-parleurs de la machine.
@@ -44,7 +44,7 @@ pub struct Speaker {
 
 impl Speaker {
     /// `tuning` vaut jusqu'au premier [`Output::tune`].
-    pub fn new(tuning: Tuning) -> Self {
+    pub fn new(tuning: SoundSettings) -> Self {
         let (messages, inbox) = mpsc::channel();
         // Sans fil, l'envoi échoue et rien ne sonne : ce n'est pas une raison de ne pas démarrer.
         let _ = std::thread::Builder::new()
@@ -54,17 +54,17 @@ impl Speaker {
     }
 }
 
-impl Output for Speaker {
+impl SoundOutput for Speaker {
     fn play(&self, sound: Sound) {
         let _ = self.messages.send(Message::Play(sound, Instant::now()));
     }
 
-    fn tune(&self, tuning: Tuning) {
+    fn apply_settings(&self, tuning: SoundSettings) {
         let _ = self.messages.send(Message::Tune(tuning));
     }
 }
 
-fn play_messages(inbox: &Receiver<Message>, mut tuning: Tuning) {
+fn play_messages(inbox: &Receiver<Message>, mut tuning: SoundSettings) {
     let mut device: Option<OpenDevice> = None;
     let mut refused_at: Option<Instant> = None;
     let mut repetitions = RepetitionGuard::default();
@@ -180,7 +180,7 @@ impl OpenDevice {
         self.lost.load(Ordering::Relaxed)
     }
 
-    fn play(&mut self, sound: Sound, tuning: Tuning, variant: usize) {
+    fn play(&mut self, sound: Sound, tuning: SoundSettings, variant: usize) {
         let key = (sound.cue, tuning.timbre, variant, sound.degree);
         let rate = self.rate;
         let samples = (self.rendered.entry(key))
@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn asking_for_sound_never_waits() {
         // Muet : aucun périphérique n'est ouvert, quelle que soit la machine de test.
-        let speaker = Speaker::new(Tuning {
+        let speaker = Speaker::new(SoundSettings {
             volume: 0,
             timbre: Timbre::Wood,
         });
@@ -275,7 +275,7 @@ mod tests {
     #[ignore = "demande un périphérique audio"]
     fn this_machine_can_play() {
         let mut device = OpenDevice::open().expect("un périphérique de sortie");
-        let tuning = Tuning {
+        let tuning = SoundSettings {
             volume: 1,
             timbre: Timbre::Wood,
         };

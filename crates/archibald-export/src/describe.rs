@@ -6,7 +6,7 @@ use archibald_core::{Diagnostic, DiagnosticKind, EntityId, Project, Severity};
 use archibald_i18n::Lang;
 
 /// `[erreur] Projet / Système / Classe : message`, sans retour à la ligne final.
-pub fn describe(project: &Project, diagnostic: &Diagnostic, lang: Lang) -> String {
+pub fn describe_diagnostic(project: &Project, diagnostic: &Diagnostic, lang: Lang) -> String {
     let severity = match diagnostic.severity {
         Severity::Error => lang.tr("export.severity_error"),
         Severity::Warning => lang.tr("export.severity_warning"),
@@ -17,7 +17,7 @@ pub fn describe(project: &Project, diagnostic: &Diagnostic, lang: Lang) -> Strin
         lang,
     };
     let path = project
-        .get(diagnostic.target)
+        .entity(diagnostic.target)
         .map_or("?".to_owned(), |entity| describer.entity_path(&entity));
     let args = [
         ("severity", severity),

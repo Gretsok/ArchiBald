@@ -655,7 +655,12 @@ pub fn describe_changes(
 }
 
 /// Une ligne, p. ex. « Ajout de la classe Panier et de 3 attributs ».
-pub fn summarize(before: &Project, after: &Project, changes: &ChangeSet, lang: Lang) -> String {
+pub fn summarize_changes(
+    before: &Project,
+    after: &Project,
+    changes: &ChangeSet,
+    lang: Lang,
+) -> String {
     #[derive(PartialEq, Eq, PartialOrd, Ord)]
     enum Group {
         Added,

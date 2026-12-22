@@ -5,7 +5,7 @@
 
 use crate::{
     effects::Pose,
-    theme::motion::{QUICK, SPRING, ease_out, spring},
+    theme::motion::{QUICK_DURATION, SPRING_DURATION, ease_out, spring},
 };
 use archibald_core::{NodeId, SystemId};
 use egui::Pos2;
@@ -63,7 +63,7 @@ struct RoundTrip {
 static SELECTION: RoundTrip = RoundTrip {
     on: Curve {
         ease: spring,
-        time: SPRING,
+        time: SPRING_DURATION,
     },
     off: Curve {
         ease: ease_out,
@@ -73,11 +73,11 @@ static SELECTION: RoundTrip = RoundTrip {
 static HOVER: RoundTrip = RoundTrip {
     on: Curve {
         ease: ease_out,
-        time: QUICK,
+        time: QUICK_DURATION,
     },
     off: Curve {
         ease: ease_out,
-        time: QUICK,
+        time: QUICK_DURATION,
     },
 };
 
@@ -122,7 +122,7 @@ impl Transition {
 
 /// Avancée, de 0 à 1, de ce qui dure le temps d'un ressort.
 fn spring_progress(now: f64, start: f64) -> f32 {
-    ((now - start) as f32 / SPRING).clamp(0.0, 1.0)
+    ((now - start) as f32 / SPRING_DURATION).clamp(0.0, 1.0)
 }
 
 /// Ce que l'image en cours sait du graphe.
@@ -189,7 +189,7 @@ impl CardTransitions {
         turn_changed(&mut self.lift, selected, now, &SELECTION);
         turn_changed(&mut self.hover, frame.hovered, now, &HOVER);
         self.appear
-            .retain(|_, start| now - *start < f64::from(SPRING));
+            .retain(|_, start| now - *start < f64::from(SPRING_DURATION));
     }
 
     /// Fait apparaître ces cartes l'une après l'autre, de haut en bas et de gauche à droite.
@@ -225,7 +225,7 @@ impl CardTransitions {
         let now = self.now;
         !self.appear.is_empty()
             || (self.lift.values().chain(self.hover.values())).any(|t| !t.is_done(now))
-            || (self.hover.values()).any(|t| t.on && now - t.since < f64::from(SPRING))
+            || (self.hover.values()).any(|t| t.on && now - t.since < f64::from(SPRING_DURATION))
     }
 
     pub fn motion(&self) -> bool {
@@ -337,7 +337,7 @@ mod tests {
         // La dernière carte part au plus tard après la cascade.
         w.frame(CASCADE + 0.01);
         assert!(w.look(5).appear > 0.0);
-        w.frame(CASCADE + f64::from(SPRING) + 0.01);
+        w.frame(CASCADE + f64::from(SPRING_DURATION) + 0.01);
         assert!(!w.anim.is_running());
         assert!((0..6).all(|i| w.look(i).appear == 1.0));
     }

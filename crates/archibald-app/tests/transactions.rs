@@ -148,7 +148,13 @@ fn discarding_asks_first() {
     app.until_button("Appliquer");
     app.wait_until_idle();
     app.click("Abandonner…");
-    let status = |app: &App| ai::store(app).transaction(id).unwrap().transaction.status;
+    let status = |app: &App| {
+        ai::store(app)
+            .read_transaction(id)
+            .unwrap()
+            .transaction
+            .status
+    };
     assert_eq!(status(&app), TransactionStatus::Submitted);
     app.click("Abandonner la transaction");
     app.wait_until("discarded", |a| a.has("Transaction abandonnée"));
@@ -189,9 +195,9 @@ fn text_being_typed_stays_in_the_version_where_it_was_typed() {
     app.wait_until_idle();
     assert!(has_system(app.project(), "Paiement"));
     let mut store = ai::store(&app);
-    let id = store.transactions(false).unwrap()[0].id;
+    let id = store.list_transactions(false).unwrap()[0].id;
     assert!(has_system(
-        &store.transaction(id).unwrap().project,
+        &store.read_transaction(id).unwrap().project,
         "Caisse"
     ));
 }
@@ -201,8 +207,8 @@ fn ai_changes_are_marked_in_a_transaction_opened_by_the_user() {
     let mut app = App::shop(Options::default());
     begin(&mut app, "Essai");
     let mut store = ai::store(&app);
-    let open = store.transactions(false).unwrap().remove(0);
-    let project = store.transaction(open.id).unwrap().project;
+    let open = store.list_transactions(false).unwrap().remove(0);
+    let project = store.read_transaction(open.id).unwrap().project;
     let changes = ai::rename(&project, "Paiement", "Caisse");
     let by = Signature {
         author: "Claude".into(),
@@ -210,7 +216,7 @@ fn ai_changes_are_marked_in_a_transaction_opened_by_the_user() {
         ..Signature::default()
     };
     store
-        .commit_to(open.id, open.commits, &changes, &by)
+        .commit_to_transaction(open.id, open.commits, &changes, &by)
         .unwrap();
     app.wait_until("reloaded", |a| has_system(a.project(), "Caisse"));
     app.wait_until_idle();

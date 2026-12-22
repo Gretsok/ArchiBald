@@ -7,11 +7,11 @@ mod versions;
 
 use archibald_core::{Project, Severity, SystemId, diagnose};
 use archibald_export::{
-    describe, display_name, one_line, ordered_children, path_label, system_label, to_json,
-    to_markdown,
+    describe_diagnostic, display_name, one_line, ordered_children, path_label, system_label,
+    to_json, to_markdown,
 };
 use archibald_i18n::Lang;
-use archibald_store::{Location, PASSWORD_VARIABLE, Snapshot, Store, StoreError};
+use archibald_store::{Location, PASSWORD_VARIABLE, ProjectAtRevision, Store, StoreError};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::io::{Read, Write};
 use std::num::NonZeroUsize;
@@ -247,7 +247,7 @@ pub(crate) type Failure = String;
 pub(crate) struct OpenProject {
     pub store: Store,
     pub location: Location,
-    pub snapshot: Snapshot,
+    pub snapshot: ProjectAtRevision,
     pub lang: Lang,
 }
 
@@ -418,7 +418,7 @@ fn read_viewed_project(view: &ViewArgs, env: &Env) -> Result<(Project, Lang), Fa
         None => opened.snapshot.project.clone(),
         Some(query) => {
             let id = history::find_transaction(&mut opened, query)?;
-            opened.with_store(|s| s.transaction(id))?.project
+            opened.with_store(|s| s.read_transaction(id))?.project
         }
     };
     Ok((project, lang))
@@ -478,7 +478,7 @@ fn check_diagnostics(args: &CheckArgs, env: &Env, out: &mut dyn Write) -> Result
     };
     let mut text = String::new();
     for d in &diagnostics {
-        text.push_str(&one_line(&describe(&project, d, lang)));
+        text.push_str(&one_line(&describe_diagnostic(&project, d, lang)));
         text.push('\n');
     }
     text.push_str(&if diagnostics.is_empty() {

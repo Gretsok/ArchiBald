@@ -2,7 +2,9 @@
 
 use crate::{
     CanvasEvent, CanvasInput, CanvasState,
-    create::{NewNode, add_attribute, add_method, corner_under, creatable, link_problem, reversed},
+    create::{
+        NewNode, add_attribute, add_method, corner_under, creatable_nodes, link_problem, reversed,
+    },
     scene::Scene,
     theme,
 };
@@ -51,7 +53,7 @@ enum MenuChoice {
 /// Le système vient du contexte egui (`ctx.os()`), pas de la cible de compilation : l'application
 /// réelle y trouve celui de la machine, et les tests un système fixe, pour que les noms AccessKit
 /// et les captures soient les mêmes partout.
-pub fn command_key(os: OperatingSystem, text: impl Into<String>) -> String {
+pub fn shortcut_text_for_os(os: OperatingSystem, text: impl Into<String>) -> String {
     let text = text.into();
     match os == OperatingSystem::Mac {
         true => text.replace("Ctrl", "Cmd"),
@@ -149,7 +151,7 @@ impl CanvasState {
             MenuChoice::LinkTo(from, to) => self.create_dependency(input, from, to),
             MenuChoice::New(new, at) => self.create_node_at(input, new, corner_under(at, new)),
             MenuChoice::Fit => {
-                self.fit(input.graph);
+                self.fit_graph_to_view(input.graph);
                 Vec::new()
             }
             MenuChoice::Delete => {
@@ -184,13 +186,13 @@ impl CanvasState {
         };
         match target {
             MenuTarget::Create(at) => {
-                let all = creatable(input.project, input.graph);
+                let all = creatable_nodes(input.project, input.graph);
                 let new = new_node_buttons(menu.ui, input, &all);
                 menu.choice = new.map(|new| MenuChoice::New(new, at));
             }
             MenuTarget::Background(at) => {
                 // Le plus courant d'abord ; le reste dans un sous-menu.
-                let all = creatable(input.project, input.graph);
+                let all = creatable_nodes(input.project, input.graph);
                 let first = |new: &NewNode| {
                     matches!(new, NewNode::System(SystemKind::Standard))
                         || *new == NewNode::Class(ClassKind::Class)
@@ -218,7 +220,7 @@ impl CanvasState {
                         menu.choice = Some(MenuChoice::New(new, at));
                     }
                 }
-                let paste = command_key(os, input.lang.tr("canvas.key_paste"));
+                let paste = shortcut_text_for_os(os, input.lang.tr("canvas.key_paste"));
                 menu.ui.add_enabled_ui(self.can_paste(), |ui| {
                     let text = input.lang.tr("canvas.menu_paste");
                     if ui.add(Button::new(text).shortcut_text(paste)).clicked() {
@@ -243,7 +245,7 @@ impl CanvasState {
                     }
                     menu.ui.separator();
                 }
-                let shortcut = |key| command_key(os, input.lang.tr(key));
+                let shortcut = |key| shortcut_text_for_os(os, input.lang.tr(key));
                 let (copy, cut) = (shortcut("canvas.key_copy"), shortcut("canvas.key_cut"));
                 menu.entry("canvas.menu_copy", &copy, || MenuChoice::Copy);
                 menu.entry("canvas.menu_cut", &cut, || MenuChoice::Cut);
@@ -318,7 +320,7 @@ impl CanvasState {
         events: &mut Vec<CanvasEvent>,
     ) {
         let (lang, p) = (input.lang, input.palette);
-        let allowed = creatable(input.project, input.graph);
+        let allowed = creatable_nodes(input.project, input.graph);
         let action = NewNode::System(SystemKind::Action);
         // Un système externe ne contient que des actions.
         let (hint, choices): (_, &[_]) = if allowed.contains(&NewNode::System(SystemKind::Standard))
@@ -333,7 +335,7 @@ impl CanvasState {
         };
         ui.vertical_centered(|ui| {
             let title = lang.tr_with("canvas.empty_title", &[("name", name)]);
-            let font = egui::FontId::new(18.0, theme::display());
+            let font = egui::FontId::new(18.0, theme::title_font());
             ui.label(RichText::new(title).font(font).color(p.ink));
             ui.label(RichText::new(lang.tr(hint)).color(p.ink_soft));
             ui.add_space(10.0);
@@ -510,9 +512,12 @@ mod tests {
 
     #[test]
     fn the_command_key_replaces_ctrl_on_mac_only() {
-        assert_eq!(command_key(OperatingSystem::Mac, "Ctrl+Maj+Z"), "Cmd+Maj+Z");
+        assert_eq!(
+            shortcut_text_for_os(OperatingSystem::Mac, "Ctrl+Maj+Z"),
+            "Cmd+Maj+Z"
+        );
         for os in [OperatingSystem::Windows, OperatingSystem::Nix] {
-            assert_eq!(command_key(os, "Ctrl+Maj+Z"), "Ctrl+Maj+Z");
+            assert_eq!(shortcut_text_for_os(os, "Ctrl+Maj+Z"), "Ctrl+Maj+Z");
         }
     }
 }

@@ -418,11 +418,11 @@ fn transaction_list_and_show() {
     let f = fixture(|_, _| {});
     let (mut store, project) = open_store(&f);
     let tx = store
-        .begin(&signature("Claude", true, "Ajout du panier"))
+        .begin_transaction(&signature("Claude", true, "Ajout du panier"))
         .expect("begin");
     let id = tx.transaction.id;
     store
-        .commit_to(
+        .commit_to_transaction(
             id,
             0,
             &add_class(&project, "Catalogue", "Panier"),
@@ -474,12 +474,12 @@ fn apply_merges_and_closes_the_transaction() {
     let f = fixture(|_, _| {});
     let (mut store, project) = open_store(&f);
     let id = store
-        .begin(&signature("Claude", true, "Panier"))
+        .begin_transaction(&signature("Claude", true, "Panier"))
         .expect("begin")
         .transaction
         .id;
     store
-        .commit_to(
+        .commit_to_transaction(
             id,
             0,
             &add_class(&project, "Catalogue", "Panier"),
@@ -537,12 +537,12 @@ fn apply_merges_and_closes_the_transaction() {
 fn conflicting(f: &Fixture) -> TransactionId {
     let (mut store, project) = open_store(f);
     let id = store
-        .begin(&signature("Claude", true, "Renommer"))
+        .begin_transaction(&signature("Claude", true, "Renommer"))
         .expect("begin")
         .transaction
         .id;
     store
-        .commit_to(
+        .commit_to_transaction(
             id,
             0,
             &rename(&project, "Catalogue", "Vitrine"),
@@ -618,7 +618,7 @@ fn discard_abandons_a_transaction() {
     let f = fixture(|_, _| {});
     let (mut store, _) = open_store(&f);
     let id = store
-        .begin(&signature("Claude", true, "Rien"))
+        .begin_transaction(&signature("Claude", true, "Rien"))
         .expect("begin")
         .transaction
         .id;
@@ -834,13 +834,17 @@ fn history_and_transactions_neutralise_terminal_sequences() {
     let f = fixture(|_, _| {});
     let (mut store, project) = open_store(&f);
     let sign = signature(evil, true, evil);
-    let id = store.begin(&sign).expect("begin").transaction.id;
+    let id = store
+        .begin_transaction(&sign)
+        .expect("begin")
+        .transaction
+        .id;
     let unnamed = signature(evil, true, "");
     store
-        .commit_to(id, 0, &add_class(&project, "Catalogue", evil), &unnamed)
+        .commit_to_transaction(id, 0, &add_class(&project, "Catalogue", evil), &unnamed)
         .expect("commit_to");
     store
-        .commit_to(id, 1, &rename(&project, "Catalogue", evil), &sign)
+        .commit_to_transaction(id, 1, &rename(&project, "Catalogue", evil), &sign)
         .expect("commit_to");
     store
         .commit_signed(None, &add_class(&project, "Paiement", evil), &unnamed)
@@ -976,11 +980,13 @@ fn help_gives_exit_codes_and_examples() {
 fn ai_work_shows_in_a_transaction_opened_by_a_human() {
     let f = fixture(|_, _| {});
     let (mut store, project) = open_store(&f);
-    let opened = store.begin(&signature("ana", false, "Panier"));
+    let opened = store.begin_transaction(&signature("ana", false, "Panier"));
     let id = opened.expect("begin").transaction.id;
     let change = add_class(&project, "Catalogue", "Panier");
     let by_ai = signature("Claude", true, "");
-    store.commit_to(id, 0, &change, &by_ai).expect("commit_to");
+    store
+        .commit_to_transaction(id, 0, &change, &by_ai)
+        .expect("commit_to");
     let list = cli(&["transaction", "list", p(&f.path), "--lang", "en"]).out;
     assert!(list.contains("ana (with AI)"), "{list}");
     let id = short(id);
@@ -992,7 +998,7 @@ fn ai_work_shows_in_a_transaction_opened_by_a_human() {
 fn reading_commands_leave_the_file_untouched() {
     let f = fixture(|_, _| {});
     let (mut store, _) = open_store(&f);
-    let opened = store.begin(&signature("ana", false, "x"));
+    let opened = store.begin_transaction(&signature("ana", false, "x"));
     let id = short(opened.expect("begin").transaction.id);
     drop(store);
     let mut permissions = std::fs::metadata(&f.path).expect("metadata").permissions();
@@ -1051,13 +1057,15 @@ fn pin_shows_sets_and_clears_the_pinned_version() {
     assert!(r.out.contains("not pinned"), "{}", r.out);
     let r = cli(&["pin", p(&f.path), "0.3", "--lang", "en"]);
     assert_eq!(r.code, 0, "{}", r.err);
-    let info = Store::inspect(&Location::Sqlite(f.path.clone())).expect("inspect");
+    let info =
+        Store::read_info_without_opening(&Location::Sqlite(f.path.clone())).expect("inspect");
     assert_eq!(info.pin.map(|p| p.to_string()).as_deref(), Some("0.3"));
     let r = cli(&["pin", p(&f.path), "--lang", "en"]);
     assert!(r.out.contains("0.3"), "{}", r.out);
     let r = cli(&["pin", p(&f.path), "none", "--lang", "en"]);
     assert_eq!(r.code, 0, "{}", r.err);
-    let info = Store::inspect(&Location::Sqlite(f.path.clone())).expect("inspect");
+    let info =
+        Store::read_info_without_opening(&Location::Sqlite(f.path.clone())).expect("inspect");
     assert_eq!(info.pin, None);
     let r = cli(&["pin", p(&f.path), "0.3.1", "--lang", "en"]);
     assert_eq!(r.code, 2);
@@ -1086,9 +1094,10 @@ fn upgrade_asks_for_a_backup_choice_then_keeps_the_copy_at_the_old_format() {
     let r = cli(&["upgrade", p(&f.path), "--backup", p(&copy), "--lang", "en"]);
     assert_eq!(r.code, 0, "{}", r.err);
     assert!(r.out.contains('3') && r.out.contains(&archibald_store::FORMAT.to_string()));
-    let backup = Store::inspect(&Location::Sqlite(copy.clone())).expect("copy");
+    let backup = Store::read_info_without_opening(&Location::Sqlite(copy.clone())).expect("copy");
     assert_eq!(backup.format, 3);
-    let info = Store::inspect(&Location::Sqlite(f.path.clone())).expect("project");
+    let info =
+        Store::read_info_without_opening(&Location::Sqlite(f.path.clone())).expect("project");
     assert_eq!(info.format, archibald_store::FORMAT);
     assert_eq!(
         names(&f),
@@ -1103,7 +1112,7 @@ fn upgrade_asks_for_a_backup_choice_then_keeps_the_copy_at_the_old_format() {
     let r = cli(&["upgrade", p(&f.path), "--backup", p(&copy), "--lang", "en"]);
     assert_eq!(r.code, 2);
     assert_eq!(
-        Store::inspect(&Location::Sqlite(f.path.clone()))
+        Store::read_info_without_opening(&Location::Sqlite(f.path.clone()))
             .expect("project")
             .format,
         3,

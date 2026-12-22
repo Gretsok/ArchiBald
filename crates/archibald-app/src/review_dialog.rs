@@ -135,7 +135,7 @@ impl ReviewDialog {
         };
         if !signature.message.is_empty() {
             let text = RichText::new(&signature.message);
-            let text = text.font(FontId::new(18.0, theme::display()));
+            let text = text.font(FontId::new(18.0, theme::title_font()));
             ui.add(Label::new(text).wrap());
         }
         widgets::hint(ui, &byline(lang, signature, includes_ai, now_ms, date));
@@ -288,7 +288,7 @@ fn show_conflict(
     ui: &mut Ui,
     lang: Lang,
     conflict: &Conflict,
-    text: &archibald_export::ConflictText,
+    text: &archibald_export::ConflictDescription,
     choice: Option<Resolution>,
     revert: bool,
 ) -> Option<Resolution> {
@@ -309,7 +309,7 @@ fn show_conflict(
         .inner_margin(Margin::symmetric(16, 12));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let title = RichText::new(&text.title).font(FontId::new(14.5, theme::semibold()));
+        let title = RichText::new(&text.title).font(FontId::new(14.5, theme::semibold_font()));
         ui.add(Label::new(title).wrap());
         widgets::hint(ui, &text.reason);
         ui.add_space(10.0);
@@ -409,7 +409,7 @@ fn show_change(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(En
             badge.center(),
             egui::Align2::CENTER_CENTER,
             sign,
-            FontId::new(14.0, theme::semibold()),
+            FontId::new(14.0, theme::semibold_font()),
             color,
         );
         let small = egui::TextStyle::Small.resolve(ui.style());
@@ -460,7 +460,7 @@ fn show_change(ui: &mut Ui, lang: Lang, line: &ChangeLine, go: &mut dyn FnMut(En
 mod tests {
     use super::*;
     use archibald_core::{Change, ChangeSet, Position, Project, System};
-    use archibald_store::{CommitId, LoggedCommit, Revision, Snapshot};
+    use archibald_store::{CommitId, LoggedCommit, ProjectAtRevision, Revision};
     use std::{sync::Arc, time::Duration};
 
     fn revert() -> (Subject, ReviewData) {
@@ -477,7 +477,7 @@ mod tests {
             includes_ai: false,
             changes,
         };
-        let main = Snapshot {
+        let main = ProjectAtRevision {
             project,
             revision: Revision {
                 number: 1,

@@ -122,7 +122,7 @@ pub(crate) fn enclosing_application(project: &Project, id: SystemId) -> Option<&
 
 /// Périmètre réel d'un export : un identifiant inconnu donne la racine, une référence sa cible.
 pub(crate) fn effective_scope(project: &Project, scope: SystemId) -> SystemId {
-    let scope = project.resolve(scope);
+    let scope = project.reference_target_or_self(scope);
     if project.system(scope).is_some() {
         scope
     } else {

@@ -10,8 +10,8 @@
 //! Une installation s'extrait dans un dossier temporaire caché du même disque, puis est renommée
 //! d'un coup : une installation interrompue ne laisse jamais de version à moitié là.
 
-use crate::Error;
-use crate::choose::Installed;
+use crate::VersionError;
+use crate::choose::InstalledVersion;
 use crate::release::ArchiveKind;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -41,8 +41,8 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    pub fn parse(text: &str) -> Result<Self, Error> {
-        toml::from_str(text).map_err(|e| Error::Manifest(e.message().to_owned()))
+    pub fn parse(text: &str) -> Result<Self, VersionError> {
+        toml::from_str(text).map_err(|e| VersionError::Manifest(e.message().to_owned()))
     }
 
     pub fn to_toml(&self) -> String {
@@ -53,24 +53,24 @@ impl Manifest {
 
 /// Le dossier de données et ce qu'il contient.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Layout {
+pub struct InstallFolder {
     root: PathBuf,
 }
 
-impl Layout {
+impl InstallFolder {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
     }
 
     /// `ARCHIBALD_HOME` s'il est défini, sinon le dossier de données local de l'utilisateur (sans
     /// droits d'administrateur).
-    pub fn from_env() -> Result<Self, Error> {
+    pub fn from_env() -> Result<Self, VersionError> {
         if let Some(home) = std::env::var_os(HOME_VARIABLE).filter(|h| !h.is_empty()) {
             return Ok(Self::new(home));
         }
         directories::ProjectDirs::from("", "", "ArchiBald")
             .map(|d| Self::new(d.data_local_dir()))
-            .ok_or(Error::NoHome)
+            .ok_or(VersionError::NoHome)
     }
 
     pub fn root(&self) -> &Path {
@@ -86,7 +86,7 @@ impl Layout {
     }
 
     /// Le manifeste d'une version installée.
-    pub fn manifest(&self, version: &Version) -> Result<Manifest, Error> {
+    pub fn manifest(&self, version: &Version) -> Result<Manifest, VersionError> {
         Manifest::parse(&fs::read_to_string(
             self.version_dir(version).join(MANIFEST),
         )?)
@@ -94,7 +94,7 @@ impl Layout {
 
     /// Les versions installées, de la plus ancienne à la plus récente. Un dossier sans manifeste
     /// lisible, ou dont le nom ne correspond pas à son manifeste, est ignoré.
-    pub fn installed(&self) -> Result<Vec<Installed>, Error> {
+    pub fn installed_versions(&self) -> Result<Vec<InstalledVersion>, VersionError> {
         let entries = match fs::read_dir(self.versions_dir()) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             other => other?,
@@ -114,7 +114,7 @@ impl Layout {
                 continue;
             };
             if manifest.version.to_string() == name {
-                found.push(Installed {
+                found.push(InstalledVersion {
                     version: manifest.version,
                     format: manifest.format,
                 });
@@ -131,7 +131,7 @@ impl Layout {
         archive: &[u8],
         kind: ArchiveKind,
         expected: Option<&Version>,
-    ) -> Result<Manifest, Error> {
+    ) -> Result<Manifest, VersionError> {
         let versions = self.versions_dir();
         fs::create_dir_all(&versions)?;
         let staging = versions.join(format!(
@@ -153,31 +153,31 @@ impl Layout {
         archive: &[u8],
         kind: ArchiveKind,
         expected: Option<&Version>,
-    ) -> Result<Manifest, Error> {
+    ) -> Result<Manifest, VersionError> {
         fs::create_dir(staging)?;
         extract_archive(archive, kind, staging)?;
         let content = staging.join(ARCHIVE_ROOT);
         let text = fs::read_to_string(content.join(MANIFEST))
-            .map_err(|_| Error::Archive(format!("no {ARCHIVE_ROOT}/{MANIFEST}")))?;
+            .map_err(|_| VersionError::Archive(format!("no {ARCHIVE_ROOT}/{MANIFEST}")))?;
         let manifest = Manifest::parse(&text)?;
         if let Some(expected) = expected
             && *expected != manifest.version
         {
-            return Err(Error::UnexpectedVersion {
+            return Err(VersionError::UnexpectedVersion {
                 expected: expected.clone(),
                 found: manifest.version,
             });
         }
         let target = self.version_dir(&manifest.version);
         if target.exists() {
-            return Err(Error::AlreadyInstalled(manifest.version));
+            return Err(VersionError::AlreadyInstalled(manifest.version));
         }
         fs::rename(&content, &target)?;
         Ok(manifest)
     }
 
     /// Retire une version. Échoue (sans rien retirer d'utile) si elle tourne encore sous Windows.
-    pub fn uninstall(&self, version: &Version) -> Result<(), Error> {
+    pub fn uninstall(&self, version: &Version) -> Result<(), VersionError> {
         let dir = self.version_dir(version);
         // Renommée d'abord : si la suppression s'arrête à mi-chemin, ce qui reste n'est plus vu
         // comme une version installée.
@@ -205,30 +205,41 @@ pub fn matches_sha256(bytes: &[u8], expected_hex: &str) -> bool {
 }
 
 /// Chemin relatif sûr : rien que des noms ordinaires, ni `..`, ni racine, ni lecteur.
-fn to_safe_relative_path(path: &Path) -> Result<PathBuf, Error> {
+fn to_safe_relative_path(path: &Path) -> Result<PathBuf, VersionError> {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
             Component::Normal(part) => out.push(part),
             Component::CurDir => {}
-            _ => return Err(Error::Archive(format!("unsafe path {}", path.display()))),
+            _ => {
+                return Err(VersionError::Archive(format!(
+                    "unsafe path {}",
+                    path.display()
+                )));
+            }
         }
     }
     if out.as_os_str().is_empty() {
-        return Err(Error::Archive("empty path".into()));
+        return Err(VersionError::Archive("empty path".into()));
     }
     Ok(out)
 }
 
 /// Copie au plus ce qui reste du budget d'extraction.
-fn copy_within_budget(reader: &mut dyn Read, dest: &Path, budget: &mut u64) -> Result<(), Error> {
+fn copy_within_budget(
+    reader: &mut dyn Read,
+    dest: &Path,
+    budget: &mut u64,
+) -> Result<(), VersionError> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
     let mut file = fs::File::create_new(dest)?;
     let copied = io::copy(&mut reader.take(*budget + 1), &mut file)?;
     if copied > *budget {
-        return Err(Error::Archive("archive is too large once extracted".into()));
+        return Err(VersionError::Archive(
+            "archive is too large once extracted".into(),
+        ));
     }
     *budget -= copied;
     Ok(())
@@ -245,21 +256,21 @@ fn apply_unix_mode(path: &Path, mode: Option<u32>) -> Result<(), Error> {
 }
 
 #[cfg(not(unix))]
-fn apply_unix_mode(_path: &Path, _mode: Option<u32>) -> Result<(), Error> {
+fn apply_unix_mode(_path: &Path, _mode: Option<u32>) -> Result<(), VersionError> {
     Ok(())
 }
 
 /// Extrait une archive publiée dans `dest` (dossier existant), en refusant tout ce qui en
 /// sortirait : chemins qui remontent, liens, contenu démesuré.
-pub fn extract_archive(archive: &[u8], kind: ArchiveKind, dest: &Path) -> Result<(), Error> {
+pub fn extract_archive(archive: &[u8], kind: ArchiveKind, dest: &Path) -> Result<(), VersionError> {
     match kind {
         ArchiveKind::Zip => extract_zip(archive, dest),
         ArchiveKind::TarGz => extract_tar_gz(archive, dest),
     }
 }
 
-fn extract_zip(archive: &[u8], dest: &Path) -> Result<(), Error> {
-    let bad = |e: zip::result::ZipError| Error::Archive(e.to_string());
+fn extract_zip(archive: &[u8], dest: &Path) -> Result<(), VersionError> {
+    let bad = |e: zip::result::ZipError| VersionError::Archive(e.to_string());
     let mut zip = zip::ZipArchive::new(io::Cursor::new(archive)).map_err(bad)?;
     let mut budget = MAX_EXTRACTED_BYTES;
     for i in 0..zip.len() {
@@ -268,7 +279,7 @@ fn extract_zip(archive: &[u8], dest: &Path) -> Result<(), Error> {
         let relative = to_safe_relative_path(Path::new(&name))?;
         let target = dest.join(relative);
         if entry.is_symlink() {
-            return Err(Error::Archive(format!("link in archive: {name}")));
+            return Err(VersionError::Archive(format!("link in archive: {name}")));
         }
         if entry.is_dir() {
             fs::create_dir_all(&target)?;
@@ -280,7 +291,7 @@ fn extract_zip(archive: &[u8], dest: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn extract_tar_gz(archive: &[u8], dest: &Path) -> Result<(), Error> {
+fn extract_tar_gz(archive: &[u8], dest: &Path) -> Result<(), VersionError> {
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let mut budget = MAX_EXTRACTED_BYTES;
     for entry in tar.entries()? {
@@ -298,7 +309,7 @@ fn extract_tar_gz(archive: &[u8], dest: &Path) -> Result<(), Error> {
         } else if kind.is_pax_global_extensions() || kind.is_pax_local_extensions() {
             // Métadonnées étendues, déjà lues par `tar`.
         } else {
-            return Err(Error::Archive(format!(
+            return Err(VersionError::Archive(format!(
                 "unsupported entry in archive: {}",
                 path.display()
             )));
@@ -386,8 +397,8 @@ pub(crate) mod tests {
     #[test]
     fn installs_both_archive_kinds_side_by_side() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path());
-        assert!(layout.installed().unwrap().is_empty());
+        let layout = InstallFolder::new(dir.path());
+        assert!(layout.installed_versions().unwrap().is_empty());
         let zip = zip_archive(&borrow(&release_files(&manifest("0.3.2", 4))));
         let tgz = tar_gz_archive(&borrow(&release_files(&manifest("0.5.0", 6))));
         layout
@@ -396,7 +407,7 @@ pub(crate) mod tests {
         layout
             .install_archive(&tgz, ArchiveKind::TarGz, None)
             .unwrap();
-        let installed = layout.installed().unwrap();
+        let installed = layout.installed_versions().unwrap();
         let shown: Vec<(String, i64)> = installed
             .iter()
             .map(|i| (i.version.to_string(), i.format))
@@ -429,44 +440,47 @@ pub(crate) mod tests {
 
         assert!(matches!(
             layout.install_archive(&zip, ArchiveKind::Zip, None),
-            Err(Error::AlreadyInstalled(_))
+            Err(VersionError::AlreadyInstalled(_))
         ));
         layout.uninstall(&Version::new(0, 3, 2)).unwrap();
-        assert_eq!(layout.installed().unwrap().len(), 1);
+        assert_eq!(layout.installed_versions().unwrap().len(), 1);
     }
 
     #[test]
     fn refuses_the_wrong_version() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path());
+        let layout = InstallFolder::new(dir.path());
         let zip = zip_archive(&borrow(&release_files(&manifest("0.3.2", 4))));
         let r = layout.install_archive(&zip, ArchiveKind::Zip, Some(&Version::new(0, 4, 0)));
-        assert!(matches!(r, Err(Error::UnexpectedVersion { .. })), "{r:?}");
-        assert!(layout.installed().unwrap().is_empty());
+        assert!(
+            matches!(r, Err(VersionError::UnexpectedVersion { .. })),
+            "{r:?}"
+        );
+        assert!(layout.installed_versions().unwrap().is_empty());
     }
 
     #[test]
     fn refuses_archives_that_escape_or_lack_a_manifest() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("home"));
+        let layout = InstallFolder::new(dir.path().join("home"));
         let escaping = escaping_tar_gz("ArchiBald/../../evil");
         let r = layout.install_archive(&escaping, ArchiveKind::TarGz, None);
-        assert!(matches!(r, Err(Error::Archive(_))), "{r:?}");
+        assert!(matches!(r, Err(VersionError::Archive(_))), "{r:?}");
         assert!(!dir.path().join("evil").exists());
         let no_manifest = zip_archive(&[("ArchiBald/archibald-app", b"x")]);
         let r = layout.install_archive(&no_manifest, ArchiveKind::Zip, None);
-        assert!(matches!(r, Err(Error::Archive(_))), "{r:?}");
-        assert!(layout.installed().unwrap().is_empty());
+        assert!(matches!(r, Err(VersionError::Archive(_))), "{r:?}");
+        assert!(layout.installed_versions().unwrap().is_empty());
         assert!(matches!(
             layout.install_archive(b"pas une archive", ArchiveKind::Zip, None),
-            Err(Error::Archive(_))
+            Err(VersionError::Archive(_))
         ));
     }
 
     #[test]
     fn ignores_folders_that_are_not_versions() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path());
+        let layout = InstallFolder::new(dir.path());
         let versions = layout.versions_dir();
         fs::create_dir_all(versions.join("0.9.0")).unwrap();
         fs::create_dir_all(versions.join("0.8.0")).unwrap();
@@ -476,7 +490,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         fs::create_dir_all(versions.join(".install-1-2")).unwrap();
-        assert!(layout.installed().unwrap().is_empty());
+        assert!(layout.installed_versions().unwrap().is_empty());
     }
 
     #[test]

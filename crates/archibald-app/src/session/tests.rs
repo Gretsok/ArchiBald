@@ -4,7 +4,8 @@ use super::{
 };
 use archibald_core::{Change, Position, Resolutions, System, merge};
 use archibald_store::{
-    Commit, LoggedCommit, Pulse, Signature, Snapshot, Store, TransactionSnapshot,
+    ChangeCounters, LoggedCommit, ProjectAtRevision, RevisionChange, Signature, Store,
+    TransactionSnapshot,
 };
 use std::sync::Mutex;
 
@@ -113,7 +114,7 @@ impl FakeDb {
 impl Connector for FakeDb {
     fn open(&self, _: &Location) -> Result<Opened, Failure> {
         self.with(|s| s.opened += 1);
-        let snapshot = self.clone().load()?;
+        let snapshot = self.clone().read_project()?;
         Ok((Box::new(self.clone()), snapshot))
     }
     fn create(&self, location: &Location, _: &Project) -> Result<Opened, Failure> {
@@ -137,51 +138,51 @@ impl Backend for FakeDb {
     fn is_shared(&self) -> bool {
         self.with(|s| s.shared)
     }
-    fn info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
+    fn read_info(&mut self) -> Result<archibald_store::ProjectInfo, Failure> {
         Ok(self.with(|s| s.info.clone()))
     }
     fn is_maintainer(&mut self) -> Result<bool, Failure> {
         Ok(self.with(|s| s.maintainer))
     }
-    fn answer_pin(&mut self, pin: Option<archibald_store::Pin>) -> Result<(), Failure> {
+    fn answer_pin(&mut self, pin: Option<archibald_store::PinnedVersion>) -> Result<(), Failure> {
         self.with(|s| {
             s.info.pin = pin;
             s.info.pin_offered = true;
         });
         Ok(())
     }
-    fn load(&mut self) -> Result<Snapshot, Failure> {
+    fn read_project(&mut self) -> Result<ProjectAtRevision, Failure> {
         if let Some(failure) = self.with(|s| s.load_down.clone()) {
             return Err(failure);
         }
-        Ok(self.with(|s| Snapshot {
+        Ok(self.with(|s| ProjectAtRevision {
             project: s.project.clone(),
             revision: FakeDb::revision(s),
         }))
     }
-    fn pulse(&mut self) -> Result<Pulse, Failure> {
+    fn read_change_counters(&mut self) -> Result<ChangeCounters, Failure> {
         self.with(|s| match &s.pulse_down {
             Some(failure) => Err(failure.clone()),
-            None => Ok(Pulse {
+            None => Ok(ChangeCounters {
                 revision: FakeDb::revision(s),
                 transactions: 0,
             }),
         })
     }
-    fn transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
+    fn list_transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
         Ok(Vec::new())
     }
     fn history(&mut self, _: Option<i64>, _: usize) -> Result<Vec<LoggedCommit>, Failure> {
         Ok(Vec::new())
     }
     // Les transactions sont testées sur une vraie base, plus bas.
-    fn begin(&mut self, _: &Signature) -> Result<TransactionSnapshot, Failure> {
+    fn begin_transaction(&mut self, _: &Signature) -> Result<TransactionSnapshot, Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn transaction(&mut self, _: TransactionId) -> Result<TransactionSnapshot, Failure> {
+    fn read_transaction(&mut self, _: TransactionId) -> Result<TransactionSnapshot, Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn commit_to(
+    fn commit_to_transaction(
         &mut self,
         _: Reviewed,
         _: &ChangeSet,
@@ -189,24 +190,24 @@ impl Backend for FakeDb {
     ) -> Result<Transaction, Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn discard(&mut self, _: TransactionId) -> Result<(), Failure> {
+    fn discard_transaction(&mut self, _: TransactionId) -> Result<(), Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn apply(
+    fn apply_transaction(
         &mut self,
         _: Reviewed,
         _: Revision,
         _: &ChangeSet,
         _: &Signature,
-    ) -> Result<Commit, Failure> {
+    ) -> Result<RevisionChange, Failure> {
         Err(failure(FailureKind::Other))
     }
-    fn commit(
+    fn commit_to_main(
         &mut self,
         _: Option<Revision>,
         changes: &ChangeSet,
         _: &Signature,
-    ) -> Result<Commit, Failure> {
+    ) -> Result<RevisionChange, Failure> {
         self.with(|s| {
             if let Some(failure) = &s.down {
                 return Err(failure.clone());
@@ -219,7 +220,7 @@ impl Backend for FakeDb {
             s.number += 1;
             s.commits += 1;
             let after = FakeDb::revision(s);
-            Ok(Commit { before, after })
+            Ok(RevisionChange { before, after })
         })
     }
 }
@@ -349,7 +350,7 @@ fn a_shared_project_is_offered_a_pin_once_by_its_maintainer() {
     db.with(|s| s.shared = true);
     let mut session = db.session();
     assert!(offered(&mut session));
-    let pin: archibald_store::Pin = "0.1".parse().unwrap();
+    let pin: archibald_store::PinnedVersion = "0.1".parse().unwrap();
     session.answer_pin(Some(pin));
     until(&mut session, true, |_| db.with(|s| s.info.pin_offered));
     db.with(|s| assert_eq!(s.info.pin, Some(pin)));
@@ -600,7 +601,7 @@ fn a_transaction_is_written_apart_then_applied() {
     add(&mut session, "B");
     session.undo();
     assert!(session.wait_until_written(Duration::from_secs(2)));
-    assert!(names(&disk.store().load().unwrap().project).is_empty());
+    assert!(names(&disk.store().read_project().unwrap().project).is_empty());
 
     session.ask_review(Some(id));
     let data = event(&mut session, |e| match e {
@@ -621,7 +622,7 @@ fn a_transaction_is_written_apart_then_applied() {
     });
     until(&mut session, true, |s| s.transaction().is_none());
     assert_eq!(names(session.project()), ["A"]);
-    assert_eq!(names(&disk.store().load().unwrap().project), ["A"]);
+    assert_eq!(names(&disk.store().read_project().unwrap().project), ["A"]);
 
     session.ask_history(None);
     let page = event(&mut session, |e| match e {
@@ -638,15 +639,15 @@ fn writing_to_a_transaction_changed_elsewhere_keeps_both_sides() {
     let mut session = disk.session();
     let id = begin(&mut session, "Stock");
     let mut other = disk.store();
-    let snapshot = other.transaction(id).unwrap();
+    let snapshot = other.read_transaction(id).unwrap();
     let theirs = created(&snapshot.project, "Ailleurs");
     other
-        .commit_to(id, 0, &theirs, &Signature::default())
+        .commit_to_transaction(id, 0, &theirs, &Signature::default())
         .unwrap();
     add(&mut session, "Ici");
     until(&mut session, true, |s| names(s.project()).len() == 2);
     assert!(session.failure().is_none());
-    assert_eq!(names(&other.transaction(id).unwrap().project).len(), 2);
+    assert_eq!(names(&other.read_transaction(id).unwrap().project).len(), 2);
 }
 
 #[test]
@@ -656,7 +657,7 @@ fn work_continues_in_a_new_transaction_when_the_first_is_closed_elsewhere() {
     let id = begin(&mut session, "Stock");
     add(&mut session, "A");
     assert!(session.wait_until_written(Duration::from_secs(2)));
-    disk.store().discard(id).unwrap();
+    disk.store().discard_transaction(id).unwrap();
     add(&mut session, "B");
     event(&mut session, |e| {
         matches!(e, SessionEvent::ContinuedInNewTransaction).then_some(())
@@ -667,7 +668,7 @@ fn work_continues_in_a_new_transaction_when_the_first_is_closed_elsewhere() {
     assert_eq!(names(session.project()), ["A", "B"]);
     let open = session.transaction().unwrap();
     assert_eq!(open.signature.message, "Stock");
-    assert!(names(&disk.store().load().unwrap().project).is_empty());
+    assert!(names(&disk.store().read_project().unwrap().project).is_empty());
 }
 
 #[test]
@@ -675,7 +676,7 @@ fn a_transaction_closed_elsewhere_leads_back_to_the_main_version() {
     let disk = Disk::new();
     let mut session = disk.session();
     let id = begin(&mut session, "Stock");
-    disk.store().discard(id).unwrap();
+    disk.store().discard_transaction(id).unwrap();
     let status = event(&mut session, |e| match e {
         SessionEvent::TransactionClosed(status) => Some(status),
         _ => None,
@@ -694,8 +695,8 @@ fn a_transaction_submitted_elsewhere_is_announced_once() {
         by_ai: true,
         message: "Panier".into(),
     };
-    let id = other.begin(&by).unwrap().transaction.id;
-    other.submit(id).unwrap();
+    let id = other.begin_transaction(&by).unwrap().transaction.id;
+    other.submit_transaction(id).unwrap();
     let new = event(&mut session, |e| match e {
         SessionEvent::TransactionsSubmitted(new) => Some(new),
         _ => None,
@@ -718,8 +719,8 @@ fn a_transaction_already_waiting_is_announced_on_opening() {
         by_ai: true,
         message: "Panier".into(),
     };
-    let id = other.begin(&by).unwrap().transaction.id;
-    other.submit(id).unwrap();
+    let id = other.begin_transaction(&by).unwrap().transaction.id;
+    other.submit_transaction(id).unwrap();
     let mut session = disk.session();
     let new = event(&mut session, |e| match e {
         SessionEvent::TransactionsSubmitted(new) => Some(new),
@@ -750,10 +751,10 @@ fn a_change_that_cannot_be_kept_is_said_and_blocks_nothing() {
     assert!(session.wait_until_written(Duration::from_secs(2)));
     // Supprimé ailleurs, puis rempli ici avant que la session ne l'apprenne.
     let mut other = disk.store();
-    let project = other.load().unwrap().project;
+    let project = other.read_project().unwrap().project;
     let gone = project.systems().find(|s| s.name == "A").unwrap().clone();
     let delete = ChangeSet(vec![Change::deleted(gone)]);
-    other.commit(&delete).unwrap();
+    other.commit_to_main(&delete).unwrap();
     let mut systems = session.project().systems();
     let parent = systems.find(|s| s.name == "A").map(|s| s.id);
     drop(systems);
@@ -765,7 +766,7 @@ fn a_change_that_cannot_be_kept_is_said_and_blocks_nothing() {
     });
     until(&mut session, true, |s| names(s.project()) == ["B"]);
     assert_eq!(session.status(), SyncStatus::Saved);
-    assert_eq!(names(&disk.store().load().unwrap().project), ["B"]);
+    assert_eq!(names(&disk.store().read_project().unwrap().project), ["B"]);
 }
 
 #[test]
@@ -773,8 +774,8 @@ fn an_ordinary_reading_does_not_end_a_move() {
     let disk = Disk::new();
     let mut session = disk.session();
     let mut other = disk.store();
-    let changes = created(&other.load().unwrap().project, "Ailleurs");
-    other.commit(&changes).unwrap();
+    let changes = created(&other.read_project().unwrap().project, "Ailleurs");
+    other.commit_to_main(&changes).unwrap();
     until(&mut session, false, |s| s.has_unread_changes);
     session.poll(true);
     assert!(session.reading);
@@ -844,7 +845,7 @@ fn a_project_file_removed_during_use_is_not_silently_written() {
     std::fs::rename(path.with_extension("bak"), &path).unwrap();
     session.retry_writes();
     until(&mut session, true, |s| s.unwritten_count() == 0);
-    assert_eq!(names(&disk.store().load().unwrap().project), ["A"]);
+    assert_eq!(names(&disk.store().read_project().unwrap().project), ["A"]);
 }
 
 #[test]
@@ -903,7 +904,10 @@ fn an_old_project_is_refused_then_read_or_upgraded_with_a_copy() {
 
     let (_, snapshot) = StoreConnector.open_read_only(&location).unwrap();
     assert_eq!(snapshot.project.name(), "Boutique");
-    assert_eq!(Store::inspect(&location).unwrap().format, 3);
+    assert_eq!(
+        Store::read_info_without_opening(&location).unwrap().format,
+        3
+    );
 
     // Une copie impossible (le fichier existe) arrête tout.
     let taken = disk.dir.path().join("pris.archibald");
@@ -913,15 +917,23 @@ fn an_old_project_is_refused_then_read_or_upgraded_with_a_copy() {
         .err()
         .unwrap();
     assert_eq!(failed.kind, FailureKind::BackupFailed);
-    assert_eq!(Store::inspect(&location).unwrap().format, 3);
+    assert_eq!(
+        Store::read_info_without_opening(&location).unwrap().format,
+        3
+    );
 
     let copy = disk.dir.path().join("avant.archibald");
     StoreConnector.upgrade(&location, Some(&copy)).unwrap();
     assert_eq!(
-        Store::inspect(&location).unwrap().format,
+        Store::read_info_without_opening(&location).unwrap().format,
         archibald_store::FORMAT
     );
-    assert_eq!(Store::inspect(&Location::Sqlite(copy)).unwrap().format, 3);
+    assert_eq!(
+        Store::read_info_without_opening(&Location::Sqlite(copy))
+            .unwrap()
+            .format,
+        3
+    );
 }
 
 #[test]

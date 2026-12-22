@@ -9,7 +9,7 @@ use crate::{
     dialog::{self, JustOpened, ListKeys},
     icons::Icon,
     kinds, motion,
-    rank::{fold, rank_folded},
+    rank::{fold_case_and_accents, rank_folded},
     widgets,
 };
 use archibald_canvas::theme::{self, Palette};
@@ -157,19 +157,22 @@ impl BoundaryIndex {
                 }
                 above.reverse();
                 let connection = connection_text(system);
-                let mut searched_names = vec![fold(&system.name)];
+                let mut searched_names = vec![fold_case_and_accents(&system.name)];
                 for s in &above {
                     groups
                         .entry(s.id)
                         .or_insert_with(|| (display_name(lang, &s.name), s.kind));
-                    searched_names.push(fold(&s.name));
+                    searched_names.push(fold_case_and_accents(&s.name));
                 }
                 BoundaryPoint {
                     id: system.id,
                     kind: system.kind,
                     name: display_name(lang, &system.name),
                     // L'adresse entière : `connection` en tait le début.
-                    searched_connection: fold(&format!("{connection} {}", system.route)),
+                    searched_connection: fold_case_and_accents(&format!(
+                        "{connection} {}",
+                        system.route
+                    )),
                     connection,
                     path: above.iter().map(|s| s.id).collect(),
                     outside_application: top_application.is_none(),
@@ -209,7 +212,7 @@ impl BoundaryIndex {
         query: &str,
         collapsed: &HashSet<Group>,
     ) -> Vec<Row> {
-        let query = fold(query);
+        let query = fold_case_and_accents(query);
         let searching = !query.trim().is_empty();
         let mut rows = Vec::new();
         for outside in [false, true] {
@@ -304,13 +307,16 @@ fn leads_with_connection(kind: SystemKind) -> bool {
 /// souligner que souligner à côté.
 fn matched_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let folded: Vec<String> = chars.iter().map(|(_, c)| fold(&c.to_string())).collect();
+    let folded: Vec<String> = chars
+        .iter()
+        .map(|(_, c)| fold_case_and_accents(&c.to_string()))
+        .collect();
     if folded.iter().any(|f| f.chars().count() != 1) {
         return Vec::new();
     }
     let folded: Vec<char> = folded.iter().filter_map(|f| f.chars().next()).collect();
     let mut found = Vec::new();
-    for word in fold(query).split_whitespace() {
+    for word in fold_case_and_accents(query).split_whitespace() {
         let word: Vec<char> = word.chars().collect();
         if word.is_empty() || word.len() > folded.len() {
             continue;
@@ -660,7 +666,7 @@ impl BoundaryDialog {
         let radius = theme::RADIUS_CONTROL - 2;
         if designated {
             // Fond allégé et anneau : la ligne active se voit sans dépendre de la seule teinte.
-            painter.rect_filled(rect, radius, palette.halo());
+            painter.rect_filled(rect, radius, palette.selection_halo());
             painter.rect_stroke(
                 rect,
                 radius,
@@ -674,7 +680,7 @@ impl BoundaryDialog {
         let y = rect.center().y;
         let square = |x: f32, side: f32| Rect::from_center_size(pos2(x, y), vec2(side, side));
         let body = FontId::proportional(13.5);
-        let strong = FontId::new(13.5, theme::semibold());
+        let strong = FontId::new(13.5, theme::semibold_font());
         let mono = FontId::monospace(13.0);
         let mut job = LayoutJob::default();
         let append_soft = |job: &mut LayoutJob, text: &str| {

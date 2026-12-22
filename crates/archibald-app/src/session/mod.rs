@@ -214,7 +214,7 @@ pub enum SessionEvent {
     /// Cette demande a échoué ; rien n'a changé.
     RequestRefused(RequestKind, Failure),
     /// Proposer de figer le projet sur cette version : base d'équipe, à son responsable, une fois.
-    PinOffered(archibald_store::Pin),
+    PinOffered(archibald_store::PinnedVersion),
     /// Le rafraîchissement demandé n'a rien trouvé de nouveau. S'il a trouvé quelque chose,
     /// `ChangedElsewhere` le dit.
     AlreadyUpToDate,
@@ -246,7 +246,7 @@ impl Session {
 
     /// Montré pour mémoire : la transaction ouverte l'a supprimé.
     pub fn is_removed(&self, id: EntityId) -> bool {
-        self.project().get(id).is_none() && self.project_with_removed().get(id).is_some()
+        self.project().entity(id).is_none() && self.project_with_removed().entity(id).is_some()
     }
 
     /// Vrai si `findings` correspond au projet affiché.
@@ -351,7 +351,7 @@ impl Session {
     }
 
     /// Fige le projet sur `pin`, ou le laisse libre ; la question ne sera plus posée.
-    pub fn answer_pin(&mut self, pin: Option<archibald_store::Pin>) {
+    pub fn answer_pin(&mut self, pin: Option<archibald_store::PinnedVersion>) {
         let _ = self.tx.send(Request::AnswerPin(pin));
     }
 

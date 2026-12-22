@@ -35,7 +35,7 @@ impl Sound {
         }
     }
 
-    pub const fn at(mut self, pan: f32) -> Self {
+    pub const fn with_pan(mut self, pan: f32) -> Self {
         self.pan = pan;
         self
     }
@@ -43,22 +43,22 @@ impl Sound {
 
 /// Réglages de l'utilisateur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Tuning {
+pub struct SoundSettings {
     /// De 0 (muet) à 100.
     pub volume: u8,
     pub timbre: Timbre,
 }
 
 /// Ce qui fait entendre les sons. Aucun appel n'attend ni n'échoue.
-pub trait Output {
+pub trait SoundOutput {
     fn play(&self, sound: Sound);
-    fn tune(&self, tuning: Tuning);
+    fn apply_settings(&self, tuning: SoundSettings);
 }
 
 /// Aucun son : tests, captures.
-pub struct Silence;
+pub struct SilentOutput;
 
-impl Output for Silence {
+impl SoundOutput for SilentOutput {
     fn play(&self, _: Sound) {}
-    fn tune(&self, _: Tuning) {}
+    fn apply_settings(&self, _: SoundSettings) {}
 }

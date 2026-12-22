@@ -566,7 +566,7 @@ fn submit_podcasts(app: &App, lang: Lang) {
         by_ai: true,
         message: t("Ajouter les podcasts", "Add podcasts").into(),
     };
-    let snapshot = store.begin(&by).unwrap();
+    let snapshot = store.begin_transaction(&by).unwrap();
     let id = snapshot.transaction.id;
     let project = &snapshot.project;
     let root = project.root();
@@ -620,15 +620,17 @@ fn submit_podcasts(app: &App, lang: Lang) {
     let mut workspace = Workspace::new(snapshot.project.clone());
     for (count, command) in (0..).zip(commands) {
         let changes = workspace.execute(command).unwrap();
-        store.commit_to(id, count, &changes, &by).unwrap();
+        store
+            .commit_to_transaction(id, count, &changes, &by)
+            .unwrap();
     }
-    store.submit(id).unwrap();
+    store.submit_transaction(id).unwrap();
 }
 
 /// Une modification faite sur le poste d'un collègue, signée de son nom.
 fn elsewhere(app: &App, author: &str, command: impl FnOnce(&Project) -> Command) {
     let mut store = ai::store(app);
-    let project = store.load().unwrap().project;
+    let project = store.read_project().unwrap().project;
     let mut workspace = Workspace::new(project.clone());
     let changes = workspace.execute(command(&project)).unwrap();
     let by = Signature {

@@ -732,7 +732,7 @@ impl MarkdownRenderer<'_> {
     /// Champs définis par un système, pour son contenu ou pour lui seul : leur sens éclaire les
     /// valeurs.
     fn field_lines(&self, system: SystemId, scope: MetadataScope) -> Vec<String> {
-        let fields = self.project.fields_of(system, scope).into_iter();
+        let fields = self.project.fields_with_scope(system, scope).into_iter();
         fields.map(|f| self.field_line(f)).collect()
     }
 

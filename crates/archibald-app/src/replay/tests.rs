@@ -120,7 +120,7 @@ fn the_last_step_leaves_exactly_the_real_project() {
         last = replay.scene().cloned().or(last);
     }
     // La dernière étape rend la main au vrai projet : la précédente n'en était qu'à un pas.
-    let story = story(&last.unwrap(), &after);
+    let story = steps_between(&last.unwrap(), &after);
     assert!(story.len() <= 1);
     assert!(!replay.is_playing());
 }
@@ -468,8 +468,8 @@ fn a_line_names_a_link_by_its_ends_even_once_deleted() {
             .collect::<Vec<_>>()
     };
     let link = format!("A → {}", display_name(Lang::Fr, ""));
-    assert!(texts(&empty, &full).contains(&(StepKind::Added, link.clone())));
-    assert!(texts(&full, &empty).contains(&(StepKind::Removed, link)));
+    assert!(texts(&empty, &full).contains(&(StoryStepKind::Added, link.clone())));
+    assert!(texts(&full, &empty).contains(&(StoryStepKind::Removed, link)));
 }
 
 #[test]
@@ -478,6 +478,12 @@ fn a_step_tells_its_place() {
     let mut a = system(empty.root(), "A");
     a.position = Position::new(320.0, 40.0);
     let full = with(&empty, vec![create(&a)]);
-    assert_eq!(position_of_step(&story(&empty, &full)[0]), Some(a.position));
-    assert_eq!(position_of_step(&story(&full, &empty)[0]), Some(a.position));
+    assert_eq!(
+        position_of_step(&steps_between(&empty, &full)[0]),
+        Some(a.position)
+    );
+    assert_eq!(
+        position_of_step(&steps_between(&full, &empty)[0]),
+        Some(a.position)
+    );
 }

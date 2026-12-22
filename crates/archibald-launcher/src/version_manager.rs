@@ -7,8 +7,8 @@ use crate::{
 };
 use archibald_i18n::Lang;
 use archibald_versions::{
-    ArchiveKind, CHECKSUMS, Client, Error, Family, Layout, Manifest, Platform, Version,
-    VersionLine, WantedVersion, expected_sha256, matches_sha256,
+    ArchiveKind, CHECKSUMS, InstallFolder, Manifest, Platform, ReleaseClient, ReleaseFamily,
+    Version, VersionError, VersionLine, WantedVersion, expected_sha256, matches_sha256,
 };
 use std::ffi::OsString;
 use std::path::Path;
@@ -35,7 +35,7 @@ pub fn parse_wanted_version(text: &str) -> Option<WantedVersion> {
 }
 
 /// Exécute la commande ; les échecs sont écrits sur la sortie d'erreur, dans la langue `lang`.
-pub fn run_command(layout: &Layout, lang: Lang, args: Vec<OsString>) -> ExitCode {
+pub fn run_command(layout: &InstallFolder, lang: Lang, args: Vec<OsString>) -> ExitCode {
     let args: Vec<String> = args
         .into_iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -68,8 +68,8 @@ pub fn run_command(layout: &Layout, lang: Lang, args: Vec<OsString>) -> ExitCode
     }
 }
 
-fn list_installed(layout: &Layout, lang: Lang) -> Result<(), String> {
-    let installed = layout.installed().map_err(|e| e.describe(lang))?;
+fn list_installed(layout: &InstallFolder, lang: Lang) -> Result<(), String> {
+    let installed = layout.installed_versions().map_err(|e| e.describe(lang))?;
     if installed.is_empty() {
         println!("{}", lang.tr("launcher.installed_none"));
     }
@@ -95,10 +95,10 @@ fn list_installed(layout: &Layout, lang: Lang) -> Result<(), String> {
 }
 
 fn list_available(lang: Lang) -> Result<(), String> {
-    let releases = Client::new()
-        .releases()
+    let releases = ReleaseClient::new()
+        .fetch_releases()
         .map_err(|e| describe_failed_check(lang, &e))?;
-    for r in releases.iter().filter(|r| r.family == Family::App) {
+    for r in releases.iter().filter(|r| r.family == ReleaseFamily::App) {
         let kind = match r.is_stable() {
             true => "",
             false => lang.tr("launcher.prerelease_marker"),
@@ -120,13 +120,13 @@ fn print_installed(lang: Lang, manifest: &Manifest) {
     );
 }
 
-fn install_published(layout: &Layout, lang: Lang, text: &str) -> Result<(), String> {
+fn install_published(layout: &InstallFolder, lang: Lang, text: &str) -> Result<(), String> {
     let no_release = || lang.tr("launcher.no_release").to_owned();
     let wanted = parse_wanted_version(text).ok_or_else(|| describe_invalid_version(lang, text))?;
     let platform = Platform::current().ok_or_else(no_release)?;
-    let client = Client::new();
+    let client = ReleaseClient::new();
     let releases = client
-        .releases()
+        .fetch_releases()
         .map_err(|e| describe_failed_check(lang, &e))?;
     let release = find_release(&releases, &wanted).ok_or_else(no_release)?;
     let manifest = client
@@ -150,7 +150,7 @@ pub fn archive_kind_from_name(path: &Path) -> Option<ArchiveKind> {
 
 /// Installe une archive téléchargée à la main (sans réseau). Si le `SHA256SUMS` de la version est
 /// à côté, l'archive doit lui correspondre ; sinon elle s'installe, avec un avertissement.
-fn install_archive_file(layout: &Layout, lang: Lang, path: &Path) -> Result<(), String> {
+fn install_archive_file(layout: &InstallFolder, lang: Lang, path: &Path) -> Result<(), String> {
     let shown = path.display().to_string();
     let kind = archive_kind_from_name(path)
         .ok_or_else(|| lang.tr_with("launcher.not_an_archive", &[("path", &shown)]))?;
@@ -165,7 +165,7 @@ fn install_archive_file(layout: &Layout, lang: Lang, path: &Path) -> Result<(), 
         .and_then(|text| expected_sha256(&text, name))
     {
         Some(expected) if !matches_sha256(&bytes, &expected) => {
-            return Err(Error::Checksum.describe(lang));
+            return Err(VersionError::Checksum.describe(lang));
         }
         Some(_) => {}
         None => eprintln!("{}", lang.tr("launcher.unverified")),
@@ -180,7 +180,7 @@ fn install_archive_file(layout: &Layout, lang: Lang, path: &Path) -> Result<(), 
     Ok(())
 }
 
-fn uninstall(layout: &Layout, lang: Lang, text: &str) -> Result<(), String> {
+fn uninstall(layout: &InstallFolder, lang: Lang, text: &str) -> Result<(), String> {
     let version = parse_version(lang, text)?;
     layout.uninstall(&version).map_err(|e| e.describe(lang))?;
     let mut settings = layout.settings();
@@ -197,13 +197,13 @@ fn uninstall(layout: &Layout, lang: Lang, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn set_default(layout: &Layout, lang: Lang, text: &str) -> Result<(), String> {
+fn set_default(layout: &InstallFolder, lang: Lang, text: &str) -> Result<(), String> {
     let mut settings = layout.settings();
     if text == "none" {
         settings.default = None;
     } else {
         let version = parse_version(lang, text)?;
-        let installed = layout.installed().map_err(|e| e.describe(lang))?;
+        let installed = layout.installed_versions().map_err(|e| e.describe(lang))?;
         if !installed.iter().any(|i| i.version == version) {
             return Err(lang.tr_with("launcher.missing_exact", &[("version", text)]));
         }

@@ -40,7 +40,7 @@ impl Editor {
 
     pub(super) fn reveal(&mut self, target: EntityId, lang: Lang) {
         let project = displayed_project(&self.replay, &self.session);
-        if project.get(target).is_none() {
+        if project.entity(target).is_none() {
             // Par exemple un élément de l'historique, supprimé depuis.
             self.notices.refuse(lang.tr("command.not_found"));
             return;
@@ -79,7 +79,7 @@ impl Editor {
         match node_containing(project, target) {
             Some((graph, node)) => {
                 self.open_graph(graph);
-                self.canvas.reveal(graph, node);
+                self.canvas.reveal_node(graph, node);
                 self.canvas.selection = Selection {
                     nodes: BTreeSet::from([node]),
                     dependency: None,
@@ -99,7 +99,7 @@ impl Editor {
     /// Double-clic sur un renvoi : son système visé, dans son graphe, sélectionné et cadré.
     pub(super) fn go_to_target(&mut self, reference: SystemId, lang: Lang) {
         let project = self.displayed_project();
-        let target = project.resolve(reference);
+        let target = project.reference_target_or_self(reference);
         if target == reference || project.system(target).is_none() {
             self.notices.refuse(lang.tr("references.broken"));
             return;

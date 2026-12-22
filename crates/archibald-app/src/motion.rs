@@ -7,7 +7,7 @@
 //! temps eux-mêmes et voient toujours la même image. Une image suivante n'est demandée que tant
 //! qu'un mouvement est en cours.
 
-use archibald_canvas::theme::motion::{QUICK, ease_out, spring};
+use archibald_canvas::theme::motion::{QUICK_DURATION, ease_out, spring};
 use egui::{Context, Id, Pos2, Response, Ui, emath::TSTransform, layers::ShapeIdx, vec2};
 
 /// Ouverture d'une fenêtre ou d'un menu.
@@ -24,7 +24,7 @@ fn enabled_id() -> Id {
 /// Active ou coupe les animations, celles d'egui comprises (fondus, dépliages, défilements).
 pub fn set_enabled(ctx: &Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(enabled_id(), on));
-    ctx.all_styles_mut(|style| style.animation_time = if on { QUICK } else { 0.0 });
+    ctx.all_styles_mut(|style| style.animation_time = if on { QUICK_DURATION } else { 0.0 });
 }
 
 pub fn enabled(ctx: &Context) -> bool {
@@ -95,7 +95,7 @@ pub fn toggle(ctx: &Context, id: Id, on: bool, duration: f32) -> f32 {
 /// Avancement du survol, de 0 à 1 ; un contrôle désactivé reste à 0.
 pub fn hover_progress(response: &Response) -> f32 {
     let id = response.id.with("hover");
-    toggle(&response.ctx, id, response.hovered(), QUICK)
+    toggle(&response.ctx, id, response.hovered(), QUICK_DURATION)
 }
 
 /// État d'un bouton pressé, gardé d'une image à l'autre : relâché en plein enfoncement, il repart de
@@ -126,7 +126,11 @@ pub fn press_scale(ctx: &Context, id: Id, down: bool) -> f32 {
             let t = progress(ctx, state.since, PRESS);
             state.from + (PRESSED_SCALE - state.from) * ease_out(t)
         } else {
-            let t = progress(ctx, state.since, archibald_canvas::theme::motion::SPRING);
+            let t = progress(
+                ctx,
+                state.since,
+                archibald_canvas::theme::motion::SPRING_DURATION,
+            );
             state.from + (1.0 - state.from) * spring(t)
         }
     };
