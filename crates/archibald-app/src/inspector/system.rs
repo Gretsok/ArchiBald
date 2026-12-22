@@ -18,7 +18,13 @@ impl View<'_> {
             (false, false) => self.tr(system_kind_key(system.kind)).to_owned(),
         };
         let kind = system.kind;
-        self.header(ui, &header, Icon::System, |view, ui| {
+        // L'icône du genre, comme sur le graphe ; la racine reste un système.
+        let icon = if is_root {
+            Icon::System
+        } else {
+            Icon::of_kind(kind)
+        };
+        self.header(ui, &header, icon, |view, ui| {
             if !open
                 && !kind.is_leaf()
                 && widgets::menu_item(ui, view.tr("inspector.open"), None, true)

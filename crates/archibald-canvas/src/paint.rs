@@ -8,7 +8,7 @@ use crate::{
     ChangeMark,
     anim::{Animations, Look},
     camera::Camera,
-    content::{Body, EdgeKind, Kind},
+    content::{Body, EdgeKind, Kind, NodeContent},
     geometry::Side,
     glyph::icon_shapes,
     layout::{
@@ -17,7 +17,7 @@ use crate::{
     },
     routing::Route,
     scene::{LABEL_SIZE, Scene},
-    text::{FontMeasure, step_zoom, zoom_step},
+    text::{self, FontMeasure, step_zoom, zoom_step},
     theme::{self, Palette, RADIUS_CARD, motion},
 };
 use archibald_core::{EntityId, NodeId, SystemKind};
@@ -1057,11 +1057,15 @@ impl Pencil<'_> {
         let stroke = Stroke::new(1.5 * zoom.min(1.0), p.hatch());
         let step = 7.0 * zoom;
         // Traits à 135° découpés à la bande, coins arrondis compris.
-        let inside = |q: Pos2| inside_rounded(q, band.expand2(vec2(0.0, radius)), radius);
+        // La carte, prolongée sous la bande : seuls ses coins du haut découpent les traits.
+        // Rentrée d'un demi-trait : l'épaisseur du trait ne dépasse pas non plus du bord.
+        let card = Rect::from_min_max(band.min, band.max + vec2(0.0, radius));
+        let half = stroke.width / 2.0 + 0.5;
+        let inside = |q: Pos2| inside_rounded(q, card.shrink(half), (radius - half).max(0.0));
         let mut x = band.left() - height;
         while x < band.right() {
             let (from, to) = (pos2(x, band.bottom()), pos2(x + height, band.top()));
-            const PIECES: usize = 6;
+            const PIECES: usize = 16;
             for k in 0..PIECES {
                 let a = from.lerp(to, k as f32 / PIECES as f32);
                 let b = from.lerp(to, (k + 1) as f32 / PIECES as f32);
@@ -1128,39 +1132,23 @@ impl Pencil<'_> {
         };
         let pad = 4.0 + radius * 0.3;
         let mut room = (rect.size() - Vec2::splat(2.0 * pad)).max(Vec2::ZERO);
+        let mut center_x = rect.center().x;
         if pill {
             room.x -= ARROW_DEPTH * zoom;
+            center_x -= ARROW_DEPTH * zoom / 2.0;
         }
+        // L'icône prend sa place d'un seul côté : le nom garde le reste, sur deux lignes s'il le
+        // faut, comme celui d'un système.
         if mark > 0.0 {
-            room.x = (room.x - 2.0 * (mark + 4.0)).max(0.0);
+            let side = mark + 4.0;
+            room.x = (room.x - side).max(0.0);
+            center_x += side / 2.0;
         }
-        // Un endpoint se reconnaît de loin à sa méthode et à sa route.
-        let (text, face) = match node.system() {
-            Some(body) if body.kind == SystemKind::HttpEndpoint => {
-                let route = if body.route.is_empty() {
-                    "/"
-                } else {
-                    &body.route
-                };
-                let text = match method_text(body.method) {
-                    Some(method) => format!("{method} {route}"),
-                    None => route.to_owned(),
-                };
-                (text, Face::Mono)
-            }
-            Some(body) if body.kind == SystemKind::Reference => {
-                let aim = body.reference.as_ref().map(|a| a.name.clone());
-                (aim.unwrap_or_default(), Face::Title)
-            }
-            _ => (node.name.clone(), Face::Title),
-        };
         let step = zoom_step(zoom);
-        let center_x = if pill {
-            rect.center().x - ARROW_DEPTH * zoom / 2.0
-        } else {
-            rect.center().x
-        };
-        scene.texts[i].name(m, &text, face, step, room, p.ink);
+        if !scene.texts[i].named_at(step) {
+            let (text, face) = far_text(node, room, step, m);
+            scene.texts[i].name(m, &text, face, step, room, p.ink);
+        }
         let Some(galley) = scene.texts[i].galleys.first() else {
             return;
         };
@@ -1710,6 +1698,35 @@ fn inside_rounded(q: Pos2, rect: Rect, radius: f32) -> bool {
     let cx = q.x.clamp(rect.left() + r, rect.right() - r);
     let cy = q.y.clamp(rect.top() + r, rect.bottom() - r);
     q.distance(pos2(cx, cy)) <= r + 0.01
+}
+
+/// Ce qu'un nœud montre de loin. Un endpoint se reconnaît à sa méthode et à sa route ; si elles
+/// ne tiennent pas en entier, son nom, plus lisible qu'une route abrégée.
+fn far_text(node: &NodeContent, room: Vec2, step: i32, m: &mut FontMeasure<'_>) -> (String, Face) {
+    match node.system() {
+        Some(body) if body.kind == SystemKind::HttpEndpoint => {
+            let route = if body.route.is_empty() {
+                "/"
+            } else {
+                &body.route
+            };
+            let text = match method_text(body.method) {
+                Some(method) => format!("{method} {route}"),
+                None => route.to_owned(),
+            };
+            let named = !node.name.trim().is_empty();
+            if named && !text::fits_whole(m, &text, Face::Mono, step, room) {
+                (node.name.clone(), Face::Title)
+            } else {
+                (text, Face::Mono)
+            }
+        }
+        Some(body) if body.kind == SystemKind::Reference => {
+            let aim = body.reference.as_ref().map(|a| a.name.clone());
+            (aim.unwrap_or_default(), Face::Title)
+        }
+        _ => (node.name.clone(), Face::Title),
+    }
 }
 
 /// Contour fermé d'un rectangle aux coins arrondis, pour le tracer en tireté.

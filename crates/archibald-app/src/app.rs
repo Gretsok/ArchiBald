@@ -148,6 +148,11 @@ impl ArchiBald {
         self.editor.as_deref()
     }
 
+    /// Pour les tests : agir sur le projet ouvert sans passer par la souris.
+    pub fn editor_mut(&mut self) -> Option<&mut Editor> {
+        self.editor.as_deref_mut()
+    }
+
     fn apply_settings(&self, ctx: &Context) {
         ctx.set_theme(self.settings.theme.preference());
         ctx.set_zoom_factor(f32::from(self.settings.ui_scale) / 100.0);

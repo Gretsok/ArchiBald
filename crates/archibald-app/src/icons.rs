@@ -26,6 +26,18 @@ pub enum Icon {
     Sync,
     Folder,
     Database,
+    /// Genres de nœuds (maquette « Catalogue des genres ») : fenêtre d'une application.
+    Application,
+    /// Nuage d'un système externe.
+    External,
+    /// « Exécuter » : une action.
+    Action,
+    /// Horloge d'une tâche.
+    Task,
+    /// « Entrer » : un endpoint HTTP.
+    Endpoint,
+    /// Flèche courbe d'un renvoi.
+    Reference,
 }
 
 type Line = &'static [(f32, f32)];
@@ -166,6 +178,69 @@ impl Icon {
                     (13.0, 12.5),
                 ],
             ],
+            Self::Application => &[
+                &[
+                    (2.0, 3.0),
+                    (14.0, 3.0),
+                    (14.0, 13.0),
+                    (2.0, 13.0),
+                    (2.0, 3.0),
+                ],
+                &[(2.0, 6.0), (14.0, 6.0)],
+            ],
+            // Polygone approché du nuage de la maquette.
+            Self::External => &[&[
+                (4.5, 12.5),
+                (12.0, 12.5),
+                (14.2, 11.2),
+                (14.6, 9.0),
+                (13.6, 7.3),
+                (12.0, 6.9),
+                (11.0, 4.6),
+                (8.6, 3.5),
+                (6.0, 4.2),
+                (4.4, 7.6),
+                (2.4, 8.6),
+                (2.0, 10.6),
+                (3.0, 12.1),
+                (4.5, 12.5),
+            ]],
+            Self::Action => &[
+                &[(2.0, 8.0), (9.0, 8.0)],
+                &[(6.0, 5.0), (9.0, 8.0), (6.0, 11.0)],
+                &[(13.0, 3.0), (13.0, 13.0)],
+            ],
+            Self::Task => &[&[(8.0, 5.0), (8.0, 8.0), (10.0, 9.5)]],
+            Self::Endpoint => &[
+                &[(2.0, 8.0), (10.0, 8.0)],
+                &[(7.0, 5.0), (10.0, 8.0), (7.0, 11.0)],
+                &[(11.0, 3.0), (13.5, 3.0), (13.5, 13.0), (11.0, 13.0)],
+            ],
+            // Courbe quadratique (3,13) → (11,6), contrôle (3,6), échantillonnée.
+            Self::Reference => &[
+                &[
+                    (3.0, 13.0),
+                    (3.5, 9.94),
+                    (5.0, 7.75),
+                    (7.5, 6.44),
+                    (11.0, 6.0),
+                ],
+                &[(8.5, 3.0), (11.5, 6.0), (8.5, 9.0)],
+            ],
+        }
+    }
+
+    /// Icône d'un genre de nœud ; le système classique garde celle des systèmes.
+    pub fn of_kind(kind: archibald_core::SystemKind) -> Self {
+        use archibald_core::SystemKind;
+        match kind {
+            SystemKind::Standard => Self::System,
+            SystemKind::Application => Self::Application,
+            SystemKind::External => Self::External,
+            SystemKind::Action => Self::Action,
+            SystemKind::Task => Self::Task,
+            SystemKind::HttpEndpoint => Self::Endpoint,
+            SystemKind::Reference => Self::Reference,
         }
     }
 
@@ -198,6 +273,14 @@ impl Icon {
                     angle: 0.0,
                 };
                 painter.add(ellipse);
+            }
+            Self::Application => {
+                for x in [4.0, 5.8] {
+                    painter.circle_filled(at(x, 4.5), 0.55 * unit, color);
+                }
+            }
+            Self::Task => {
+                painter.circle_stroke(at(8.0, 8.0), 5.5 * unit, stroke);
             }
             _ => {}
         }

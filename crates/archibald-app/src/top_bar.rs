@@ -10,10 +10,10 @@ use crate::{
     widgets::{self, Look},
 };
 use archibald_canvas::{
-    DraggedNodes, move_into,
+    DraggedNodes, NewNode, creatable, move_into,
     theme::{self, Palette, motion::QUICK},
 };
-use archibald_core::{EntityId, SystemId};
+use archibald_core::{ClassKind, EntityId, SystemId, SystemKind};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
 use egui::{
@@ -218,6 +218,7 @@ impl TopBar<'_> {
             "keys.new_class",
             Action::NewClass,
         );
+        self.new_node_menu(ui, out);
         separator(ui, palette);
         for (icon, name, shortcut, enabled, action) in [
             (
@@ -241,6 +242,13 @@ impl TopBar<'_> {
                 true,
                 Action::Pick(PickerPurpose::Search),
             ),
+            (
+                Icon::Endpoint,
+                "entry_points.title",
+                "entry_points.keys",
+                true,
+                Action::ShowEntryPoints,
+            ),
         ] {
             let name = format!("{} ({})", tr(name), keys(ui.ctx(), self.lang, shortcut));
             let response = ui
@@ -251,6 +259,7 @@ impl TopBar<'_> {
             }
         }
         separator(ui, palette);
+        self.refresh_button(ui, palette, compact, out);
         let mut main = |ui: &mut Ui, look, icon, name, shortcut, action| {
             let response = widgets::button_with(ui, look, Some(icon), tr(name), compact);
             if response
@@ -277,6 +286,84 @@ impl TopBar<'_> {
             out.push(Action::ToggleInspector);
         }
         widgets::more_menu(ui, tr("bar.more"), |ui| self.menu(ui, out));
+    }
+
+    /// Les autres genres de nœuds permis dans le graphe ouvert : la liste, l'ordre et les mots du
+    /// menu du graphe (`creatable`), sans les deux qui ont leur bouton.
+    fn new_node_menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {
+        let others: Vec<NewNode> = creatable(self.session.shown(), self.graph)
+            .into_iter()
+            .filter(|new| {
+                !matches!(
+                    new,
+                    NewNode::System(SystemKind::Standard) | NewNode::Class(ClassKind::Class)
+                )
+            })
+            .collect();
+        let name = self.lang.tr("node.menu_other");
+        ui.add_enabled_ui(!others.is_empty(), |ui| {
+            widgets::menu_below(ui, Icon::ChevronDown, name, |ui| {
+                for new in others {
+                    if widgets::menu_item(ui, self.lang.tr(new.name_key()), None, true) {
+                        out.push(Action::NewNode(new));
+                    }
+                }
+            });
+        });
+    }
+
+    /// « Rafraîchir » : relit la base tout de suite. Pendant la lecture, désactivé et dit en
+    /// toutes lettres ; quand la session sait déjà que la base a avancé, une pastille le signale.
+    fn refresh_button(&self, ui: &mut Ui, palette: &Palette, compact: bool, out: &mut Vec<Action>) {
+        let lang = self.lang;
+        let running = self.session.is_refreshing();
+        let count = self.session.newer_count().filter(|_| !running);
+        let newer = count.is_some();
+        let text = lang.tr(if running {
+            "refresh.running"
+        } else {
+            "refresh.button"
+        });
+        let response = ui
+            .add_enabled_ui(!running, |ui| {
+                widgets::button_with(ui, Look::Outline, Some(Icon::Sync), text, compact)
+            })
+            .inner;
+        let n = count.unwrap_or_default().to_string();
+        let newer_text = lang.tr_with("refresh.newer", &[("n", &n)]);
+        if newer {
+            // La pastille ne dit rien seule : le nom lu et l'infobulle le disent aussi.
+            let name = newer_text.clone();
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label(name));
+            let font = FontId::new(10.5, theme::semibold());
+            let galley = ui.painter().layout_no_wrap(n.clone(), font, palette.panel);
+            let size = vec2((galley.size().x + 8.0).max(16.0), 16.0);
+            let center = pos2(response.rect.right() - 2.0, response.rect.top() + 2.0);
+            let pill = Rect::from_center_size(center, size);
+            ui.painter().rect(
+                pill,
+                8,
+                palette.pencil,
+                Stroke::new(1.5, palette.panel),
+                egui::StrokeKind::Outside,
+            );
+            ui.painter()
+                .galley(pill.center() - galley.size() / 2.0, galley, palette.panel);
+        }
+        let help = if self.session.transaction().is_some() {
+            "refresh.help_transaction"
+        } else {
+            "refresh.help"
+        };
+        let keys = keys(ui.ctx(), lang, "refresh.keys");
+        let mut tip = format!("{} ({keys})\n{}", lang.tr("refresh.button"), lang.tr(help));
+        if newer {
+            tip = format!("{newer_text}\n{tip}");
+        }
+        if response.on_hover_text(tip).clicked() {
+            out.push(Action::Refresh);
+        }
     }
 
     fn menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {

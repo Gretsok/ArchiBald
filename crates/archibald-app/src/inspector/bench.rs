@@ -70,6 +70,11 @@ impl Bench {
                 Action::Execute(command) => self.execute(command),
                 Action::Focus(key) => self.focus = Some(key),
                 Action::Reveal(id) => self.revealed.push(id),
+                // Comme l'éditeur : le renvoi mène à sa cible, le même chemin que le double-clic.
+                Action::GoToTarget(reference) => {
+                    let target = self.project().resolve(reference);
+                    self.revealed.push(EntityId::System(target));
+                }
                 _ => {}
             }
         }

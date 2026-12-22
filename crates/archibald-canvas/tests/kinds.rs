@@ -235,3 +235,20 @@ fn a_shortcut_creates_an_action_and_leaves_open_a_leaf_for_renaming() {
         "{events:?}"
     );
 }
+
+/// Un renvoi demande une cible : le graphe dit où le placer et laisse l'application la choisir.
+#[test]
+fn the_background_menu_asks_for_a_new_reference() {
+    let (mut h, _) = open();
+    press(&mut h, egui::pos2(1400.0, 900.0), PointerButton::Secondary);
+    h.run();
+    h.get_by_label("Autres nœuds").click();
+    h.run();
+    h.get_by_label("Nouveau renvoi…").click();
+    h.run();
+    let events = h.state_mut().take();
+    assert!(
+        matches!(&events[..], [CanvasEvent::NewReference(_)]),
+        "{events:?}"
+    );
+}

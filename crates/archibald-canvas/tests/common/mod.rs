@@ -536,7 +536,9 @@ impl Host {
                         self.graph = parent;
                     }
                 }
-                CanvasEvent::Rename(_) | CanvasEvent::ShowReferences(_) => {}
+                CanvasEvent::Rename(_)
+                | CanvasEvent::ShowReferences(_)
+                | CanvasEvent::NewReference(_) => {}
             }
         }
         self.events.extend(events);

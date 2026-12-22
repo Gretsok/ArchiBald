@@ -482,6 +482,53 @@ available = "ArchiBald {version} is available."
 later = "Later"
 failed = "Failed: {reason}"
 
+# --- Screens: entry points, references, refresh, new kinds ---
+
+[nodes]
+standard = "System"
+application = "Application"
+external = "External system"
+action = "Action"
+task = "Task"
+endpoint = "HTTP endpoint"
+reference = "Reference"
+menu = "Other nodes"
+reference_item = "Reference to a system…"
+reference_title = "Refer to which system?"
+new_application = "New application"
+new_external = "New external system"
+new_action = "New action"
+new_task = "New task"
+new_endpoint = "New endpoint"
+new_reference = "Reference"
+
+[entry_points]
+title = "Entry points"
+keys = "Ctrl+Shift+E"
+filter = "Filter entry points"
+filter_hint = "Name, route, method or time"
+tree = "Project entry points"
+outside = "Outside any application"
+none = "No entry point in this project. Add a task or an HTTP endpoint to an application."
+no_result = "No entry point matches."
+help = "↑ ↓ browse · ← → collapse, expand · Enter: go to the node · Esc: close"
+
+[references]
+title = "References to {name}"
+help = "Each reference points here from another graph. Pick one to go there."
+none = "No reference points to this system any more."
+list = "References"
+go = "{place}, go to the reference"
+broken = "This reference no longer points to any system."
+
+[refresh]
+button = "Refresh"
+running = "Refreshing…"
+keys = "F5"
+help = "Reads the project again from the database, to see right away what a colleague just wrote. Anything waiting to be saved is saved first."
+help_transaction = "Reads the open transaction and the main version's revision again. Nothing is applied or merged."
+newer = "Refresh: {n} change(s) made elsewhere waiting"
+up_to_date = "Already up to date."
 # Inspector: node kinds, comments, context links, inputs and outputs.
 [inspecting]
 kind = "Kind"

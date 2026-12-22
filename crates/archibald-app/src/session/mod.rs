@@ -85,10 +85,12 @@ impl Opening {
                     sent: 0,
                     acked: 0,
                     revision: loaded.main,
+                    shown_main: loaded.main.number,
                     failure: None,
                     offline: None,
                     stale: false,
                     loading: false,
+                    refreshing: false,
                     epoch: 0,
                     transaction: None,
                     transactions: Vec::new(),
@@ -134,6 +136,12 @@ pub struct Session {
     /// La base contient des changements que nous n'avons pas encore lus.
     stale: bool,
     loading: bool,
+    /// L'utilisateur a demandé de relire la base ; vrai jusqu'à ce que la lecture soit montrée ou
+    /// ait échoué.
+    refreshing: bool,
+    /// Révision de la version principale que reflète le projet affiché, écritures d'ici
+    /// comprises : l'écart avec `revision` compte ce que d'autres ont publié depuis.
+    shown_main: i64,
     epoch: u64,
     /// La transaction où l'on travaille.
     transaction: Option<Transaction>,
@@ -180,6 +188,11 @@ pub enum Event {
     Refused(Asked, Failure),
     /// Proposer de figer le projet sur cette version : base d'équipe, à son responsable, une fois.
     OfferPin(archibald_store::Pin),
+    /// Le rafraîchissement demandé n'a rien trouvé de nouveau. S'il a trouvé quelque chose,
+    /// `Changed` le dit.
+    UpToDate,
+    /// Le rafraîchissement demandé n'a pas pu lire la base.
+    RefreshFailed(Failure),
 }
 
 impl Session {
@@ -407,6 +420,37 @@ impl Session {
         let _ = self.tx.send(Request::Retry);
     }
 
+    /// Relit tout de suite la base, sans attendre la prochaine surveillance : un collègue vient
+    /// peut-être d'écrire. Ce qui attend d'être écrit l'est d'abord, par le fil de la base, dans
+    /// l'ordre ; rien n'est perdu. Dans une transaction, c'est elle qui est relue, avec la
+    /// révision de la version principale : rien n'est appliqué ni fusionné.
+    pub fn refresh(&mut self) {
+        if self.refreshing || self.moving {
+            return;
+        }
+        self.refreshing = self.tx.send(Request::Load).is_ok();
+        // La surveillance n'en demande pas une seconde pendant celle-ci.
+        self.loading |= self.refreshing;
+    }
+
+    /// Un rafraîchissement demandé est en cours.
+    pub fn is_refreshing(&self) -> bool {
+        self.refreshing
+    }
+
+    /// La base contient des changements venus d'ailleurs, pas encore affichés (par exemple
+    /// pendant une saisie).
+    pub fn knows_newer(&self) -> bool {
+        self.stale && self.read_only.is_none()
+    }
+
+    /// Combien de changements de la version principale attendent d'être affichés, quand la
+    /// session le sait : au moins un dès qu'elle sait que la base a avancé.
+    pub fn newer_count(&self) -> Option<i64> {
+        let behind = self.revision.number - self.shown_main;
+        self.knows_newer().then_some(behind.max(1))
+    }
+
     /// Renonce aux changements non écrits et relit la base.
     pub fn discard_unwritten(&mut self) {
         self.failure = None;
@@ -465,6 +509,7 @@ impl Session {
                     self.moving = false;
                 }
                 self.loading = false;
+                self.refreshing = false;
                 self.outdated_by_newer();
                 return None;
             }
@@ -474,7 +519,10 @@ impl Session {
             Reply::Written { seq, at } => {
                 self.acked = self.acked.max(seq);
                 match (at, &mut self.transaction) {
-                    (Stamp::Main(revision), _) => self.revision = revision,
+                    (Stamp::Main(revision), _) => {
+                        self.shown_main = self.shown_main.max(revision.number);
+                        self.revision = revision;
+                    }
                     (Stamp::Transaction(info), Some(open)) if open.id == info.id => {
                         *open = *info;
                     }
@@ -513,6 +561,9 @@ impl Session {
             Reply::OfferPin(pin) => self.events.push(Event::OfferPin(pin)),
             Reply::LoadFailed(failure) => {
                 self.loading = false;
+                if std::mem::take(&mut self.refreshing) {
+                    self.events.push(Event::RefreshFailed(failure.clone()));
+                }
                 self.offline = Some(failure);
                 self.stale = true;
             }
@@ -524,11 +575,16 @@ impl Session {
                 self.loading = false;
                 self.landing |= moved;
                 self.stale = seq != self.sent || self.pending() > 0 || !may_reload;
+                // Sinon, la surveillance relira plus tard ; le rafraîchissement reste en cours.
                 if !self.stale {
                     if std::mem::take(&mut self.landing) {
                         self.moving = false;
                     }
-                    return self.replace(*snapshot);
+                    let replaced = self.replace(*snapshot);
+                    if std::mem::take(&mut self.refreshing) && replaced.is_none() {
+                        self.events.push(Event::UpToDate);
+                    }
+                    return replaced;
                 }
             }
             Reply::Opened(_) | Reply::OpenFailed(_) => {}
@@ -538,6 +594,7 @@ impl Session {
 
     fn replace(&mut self, loaded: Loaded) -> Option<Reloaded> {
         self.revision = loaded.main;
+        self.shown_main = loaded.main.number;
         let here = self.transaction.as_ref().map(|t| t.id);
         let (transaction, base) = loaded.transaction.unzip();
         let there = transaction.as_ref().map(|t: &Transaction| t.id);

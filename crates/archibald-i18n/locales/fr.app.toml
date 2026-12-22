@@ -482,6 +482,53 @@ available = "ArchiBald {version} est disponible."
 later = "Plus tard"
 failed = "Échec : {reason}"
 
+# --- Écrans : points d'entrée, références, rafraîchir, nouveaux genres ---
+
+[nodes]
+standard = "Système"
+application = "Application"
+external = "Système externe"
+action = "Action"
+task = "Tâche"
+endpoint = "Endpoint HTTP"
+reference = "Renvoi"
+menu = "Autres nœuds"
+reference_item = "Renvoi vers un système…"
+reference_title = "Renvoyer vers quel système ?"
+new_application = "Nouvelle application"
+new_external = "Nouveau système externe"
+new_action = "Nouvelle action"
+new_task = "Nouvelle tâche"
+new_endpoint = "Nouvel endpoint"
+new_reference = "Renvoi"
+
+[entry_points]
+title = "Points d'entrée"
+keys = "Ctrl+Maj+E"
+filter = "Filtrer les points d'entrée"
+filter_hint = "Nom, route, méthode ou moment"
+tree = "Points d'entrée du projet"
+outside = "Hors application"
+none = "Aucun point d'entrée dans ce projet. Ajoutez une tâche ou un endpoint HTTP dans une application."
+no_result = "Aucun point d'entrée ne correspond."
+help = "↑ ↓ parcourir · ← → replier, déplier · Entrée : aller au nœud · Échap : fermer"
+
+[references]
+title = "Références de {name}"
+help = "Chaque référence renvoie ici depuis un autre graphe. Choisissez-en une pour y aller."
+none = "Plus aucune référence ne vise ce système."
+list = "Références"
+go = "{place}, aller à la référence"
+broken = "Ce renvoi ne vise plus aucun système."
+
+[refresh]
+button = "Rafraîchir"
+running = "Rafraîchissement…"
+keys = "F5"
+help = "Relit le projet depuis la base, pour voir tout de suite ce qu'un collègue vient d'écrire. Ce qui attend d'être enregistré l'est d'abord."
+help_transaction = "Relit la transaction ouverte et la révision de la version principale. Rien n'est appliqué ni fusionné."
+newer = "Rafraîchir : {n} changement(s) venu(s) d'ailleurs en attente"
+up_to_date = "Déjà à jour."
 # Inspecteur : genres de nœuds, commentaires, liens de contexte, entrées et sorties.
 [inspecting]
 kind = "Genre"
