@@ -12,8 +12,8 @@ use crate::{
     geometry::Side,
     glyph::icon_shapes,
     layout::{
-        ARROW_DEPTH, BADGE, BAND, Face, Mark, SYSTEM_NAME_LINE, SYSTEM_PAD, SYSTEM_TOP, Tone,
-        class_icon, method_text, system_icon,
+        ARROW_DEPTH, BADGE, BAND, Face, Mark, NOTCH_DEPTH, SYSTEM_NAME_LINE, SYSTEM_PAD,
+        SYSTEM_TOP, Tone, class_icon, method_text, system_icon,
     },
     routing::Route,
     scene::{LABEL_SIZE, Scene},
@@ -78,11 +78,33 @@ pub struct Highlight {
     pub motion: bool,
 }
 
+/// Silhouette d'une carte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    /// Rectangle arrondi.
+    Sheet,
+    /// Bord droit en pointe : un point d'entrée pousse vers la droite.
+    Arrow,
+    /// Bord gauche entaillé, où les flèches viennent se loger : un point de sortie reçoit.
+    Notch,
+}
+
+impl Form {
+    fn of(kind: Kind) -> Self {
+        if kind.is_entry_point() {
+            Self::Arrow
+        } else if kind.is_exit_point() {
+            Self::Notch
+        } else {
+            Self::Sheet
+        }
+    }
+}
+
 /// Apparence d'une carte, selon son genre.
 #[derive(Clone, Copy)]
 struct Card {
-    /// Silhouette en flèche (points d'entrée), sinon rectangle arrondi.
-    arrow: bool,
+    form: Form,
     /// Rayon à l'écran.
     radius: f32,
     fill: Color32,
@@ -106,19 +128,66 @@ impl Card {
     }
 }
 
-/// Le contour d'une carte, rectangle arrondi ou flèche, à l'écran.
+/// Le contour d'une carte à l'écran.
 struct Silhouette {
-    arrow: bool,
+    form: Form,
     radius: f32,
-    /// Profondeur de la pointe.
+    /// Profondeur de la pointe ou de l'encoche.
     depth: f32,
     /// Avancée de la pointe au survol.
     advance: f32,
 }
 
 impl Silhouette {
-    /// Polygone convexe de la flèche, élargi de `grow` (négatif : rétréci).
+    fn new(kind: Kind, zoom: f32, radius: f32, advance: f32) -> Self {
+        let form = Form::of(kind);
+        let depth = match form {
+            Form::Notch => NOTCH_DEPTH,
+            Form::Arrow | Form::Sheet => ARROW_DEPTH,
+        };
+        Self {
+            form,
+            radius,
+            depth: depth * zoom,
+            advance,
+        }
+    }
+
+    /// Un rectangle arrondi se dessine sans polygone, à moindre coût.
+    fn is_sheet(&self) -> bool {
+        self.form == Form::Sheet
+    }
+
+    /// Polygone de la silhouette, élargi de `grow` (négatif : rétréci). Il se remplit en éventail
+    /// depuis son premier point.
     fn points(&self, rect: Rect, grow: f32) -> Vec<Pos2> {
+        match self.form {
+            Form::Notch => self.notch(rect, grow),
+            Form::Arrow | Form::Sheet => self.arrow(rect, grow),
+        }
+    }
+
+    /// Forme à encoche. Elle n'est pas convexe, or egui remplit un polygone en éventail depuis son
+    /// premier point : celui-ci est au milieu du bord droit, d'où l'on voit tout le contour. Les
+    /// triangles couvrent alors la forme exactement. Le sens horaire compte : egui retournerait
+    /// la liste, et changerait de premier point.
+    fn notch(&self, rect: Rect, grow: f32) -> Vec<Pos2> {
+        let r = rect.expand(grow);
+        let round = (self.radius + grow).max(0.0);
+        let joint = 3.0 * (self.depth / NOTCH_DEPTH).min(1.0);
+        let corners = [
+            r.right_center(),
+            r.right_bottom(),
+            r.left_bottom(),
+            pos2(r.left() + self.depth, r.center().y),
+            r.left_top(),
+            r.right_top(),
+        ];
+        rounded_corners(&corners, &[0.0, round, joint, joint, joint, round])
+    }
+
+    /// Flèche, convexe.
+    fn arrow(&self, rect: Rect, grow: f32) -> Vec<Pos2> {
         let r = rect.expand(grow);
         let tip_x = r.right() - self.depth * 0.05 + self.advance;
         let shoulder = r.right() - self.depth;
@@ -136,15 +205,12 @@ impl Silhouette {
 
     /// Contour fermé, pour le tracer en tirets.
     fn outline(&self, rect: Rect, grow: f32) -> Vec<Pos2> {
-        if self.arrow {
-            let mut points = self.points(rect, grow);
-            if let Some(first) = points.first().copied() {
-                points.push(first);
-            }
-            points
-        } else {
-            rounded_outline(rect.expand(grow), (self.radius + grow).max(0.0))
+        if self.is_sheet() {
+            return rounded_outline(rect.expand(grow), (self.radius + grow).max(0.0));
         }
+        let mut points = self.points(rect, grow);
+        points.extend(points.first().copied());
+        points
     }
 }
 
@@ -370,12 +436,24 @@ impl Pencil<'_> {
 
     /// Points d'écran d'un tracé, ses bouts suivant les cartes soulevées. Renvoie aussi le
     /// déplacement vertical de chaque segment, pour que le texte posé dessus le suive.
-    fn lifted_route(&self, route: &Route, width: f32, lifts: (f32, f32)) -> (Vec<Pos2>, Vec<f32>) {
+    /// `notches` : de combien chaque bout s'avance dans une encoche, en unités du graphe.
+    fn lifted_route(
+        &self,
+        route: &Route,
+        width: f32,
+        lifts: (f32, f32),
+        notches: (f32, f32),
+    ) -> (Vec<Pos2>, Vec<f32>) {
         let mut points: Vec<Pos2> = (route.points.iter())
             .map(|p| self.crisp_line(self.point(*p), width))
             .collect();
         let before: Vec<f32> = points.iter().map(|p| p.y).collect();
         let n = points.len();
+        // Une encoche n'est qu'à gauche : le bout, horizontal, s'y prolonge vers la droite.
+        if let [first, .., last] = &mut points[..] {
+            first.x += notches.0 * self.zoom();
+            last.x += notches.1 * self.zoom();
+        }
         let (from, to) = lifts;
         if n >= 2 && (from != 0.0 || to != 0.0) {
             // Un bout sur un côté gauche ou droit glisse le long de ce côté avec le segment qui y
@@ -446,7 +524,7 @@ impl Pencil<'_> {
             self.edge_weight()
         };
         let lifts = (self.lift(looks[edge.from]), self.lift(looks[edge.to]));
-        let (mut points, shifts) = self.lifted_route(route, width, lifts);
+        let (mut points, shifts) = self.lifted_route(route, width, lifts, scene.edge_notches(i));
 
         // La pointe touche la carte, sous le feuillet d'un système si elle arrive par-dessous.
         let n = route.to.normal();
@@ -699,7 +777,7 @@ impl Pencil<'_> {
             };
             let stroke = Stroke::new(1.0, color);
             let lifts = (self.lift(looks[arrow.from]), self.lift(looks[arrow.to]));
-            let (points, _) = self.lifted_route(route, 1.0, lifts);
+            let (points, _) = self.lifted_route(route, 1.0, lifts, scene.type_notches(i));
             out.push(Shape::line(self.bend(&points), stroke));
             if let (Some(first), Some(last)) = (points.first(), points.last()) {
                 let n = route.to.normal();
@@ -744,23 +822,19 @@ impl Pencil<'_> {
         let radius = card.radius;
         let lift = look.lift.max(0.0);
         let zoom = self.zoom();
-        // La pointe d'un point d'entrée s'avance au survol ; rien ne bouge sans animations.
-        let advance = if card.arrow && light.motion {
+        // La pointe d'un point d'entrée s'avance au survol ; rien ne bouge sans animations. Une
+        // encoche reste en place : les flèches y sont logées.
+        let advance = if card.form == Form::Arrow && light.motion {
             3.0 * zoom.min(1.0) * look.hover
         } else {
             0.0
         };
-        let shape = Silhouette {
-            arrow: card.arrow,
-            radius,
-            depth: ARROW_DEPTH * zoom,
-            advance,
-        };
+        let shape = Silhouette::new(kind, zoom, radius, advance);
 
         // Halo de la sélection, sous la carte : il ne déborde que dehors.
         if lift > 0.0 {
             let halo = Stroke::new(5.0 * lift, p.halo());
-            if card.arrow {
+            if !shape.is_sheet() {
                 let points = shape.points(rect, 2.0 + 2.5 * lift);
                 out.push(Shape::closed_line(points, halo));
             } else {
@@ -773,11 +847,12 @@ impl Pencil<'_> {
             }
         }
         if !removed && zoom >= SHADOW_ZOOM {
-            // Sous une flèche, l'ombre d'un rectangle qui s'arrête avant la pointe.
-            let under = if card.arrow {
-                rect.with_max_x(rect.right() - shape.depth * 0.7)
-            } else {
-                rect
+            // Sous une flèche, l'ombre d'un rectangle qui s'arrête avant la pointe ; sous une
+            // encoche, d'un rectangle qui commence dedans.
+            let under = match shape.form {
+                Form::Arrow => rect.with_max_x(rect.right() - shape.depth * 0.7),
+                Form::Notch => rect.with_min_x(rect.left() + shape.depth * 0.7),
+                Form::Sheet => rect,
             };
             // L'ombre de contact tient dans un pixel : de loin, le contour suffit à la remplacer.
             if zoom >= CONTACT_ZOOM && card.contact {
@@ -825,7 +900,7 @@ impl Pencil<'_> {
         } else {
             Stroke::NONE
         };
-        if card.arrow {
+        if !shape.is_sheet() {
             let inset = if ringed { ring.width / 2.0 } else { 0.0 };
             out.push(Shape::convex_polygon(
                 shape.points(rect, -inset),
@@ -863,7 +938,7 @@ impl Pencil<'_> {
             }
             Some(mark) => {
                 let stroke = Stroke::new(self.weight(1.5), p.mark(mark));
-                if card.arrow {
+                if !shape.is_sheet() {
                     let points = shape.points(rect, -stroke.width / 2.0);
                     out.push(Shape::closed_line(points, stroke));
                 } else {
@@ -876,7 +951,7 @@ impl Pencil<'_> {
         }
         if lift > 0.0 {
             let ink = Stroke::new(2.0, p.accent.gamma_multiply(lift.min(1.0)));
-            if card.arrow {
+            if !shape.is_sheet() {
                 out.push(Shape::closed_line(shape.points(rect, 1.0), ink));
             } else {
                 let ring = RectShape::stroke(rect, radius, ink, StrokeKind::Outside);
@@ -890,7 +965,7 @@ impl Pencil<'_> {
                 3.0
             };
             let ink = Stroke::new(2.0, p.pencil);
-            if card.arrow {
+            if !shape.is_sheet() {
                 out.push(Shape::closed_line(shape.points(rect, gap + 1.0), ink));
             } else {
                 let ring =
@@ -898,14 +973,17 @@ impl Pencil<'_> {
                 out.push(Shape::Rect(ring));
             }
         }
-        if card.arrow && light.motion && look.pulse < 1.0 && self.detailed() {
+        if !shape.is_sheet() && light.motion && look.pulse < 1.0 && self.detailed() {
             self.pulse(scene, i, rect, look.pulse, out);
         }
 
         let soft = self.soft();
         if let Some(mark) = mark {
             // Pastille à cheval sur le bord supérieur, côté droit (avant la pointe d'une flèche).
-            let shift = if card.arrow { shape.depth } else { 0.0 };
+            let shift = match shape.form {
+                Form::Arrow => shape.depth,
+                Form::Notch | Form::Sheet => 0.0,
+            };
             let at = pos2(rect.right() - 22.0 * soft - shift, rect.top());
             self.mark_pill(at, mark, out);
         }
@@ -931,7 +1009,7 @@ impl Pencil<'_> {
     fn card(&self, kind: Kind) -> Card {
         let p = self.palette;
         let mut card = Card {
-            arrow: false,
+            form: Form::of(kind),
             radius: self.radius(),
             fill: p.sheet,
             rest: p.rule,
@@ -972,18 +1050,23 @@ impl Pencil<'_> {
                     ..marked
                 };
             }
+            Kind::System(SystemKind::Task | SystemKind::HttpEndpoint) => {
+                card = Card {
+                    rest: p.entry,
+                    hovered: p.entry,
+                    width: 1.5,
+                    ..card
+                };
+            }
             Kind::System(
-                SystemKind::Task
-                | SystemKind::HttpEndpoint
-                | SystemKind::HttpCall
+                SystemKind::HttpCall
                 | SystemKind::File
                 | SystemKind::Message
                 | SystemKind::Notification,
             ) => {
                 card = Card {
-                    arrow: true,
-                    rest: p.entry,
-                    hovered: p.entry,
+                    rest: p.exit,
+                    hovered: p.exit,
                     width: 1.5,
                     ..card
                 };
@@ -1018,7 +1101,7 @@ impl Pencil<'_> {
             let scale = self.zoom().clamp(0.5, 1.0);
             let outline = shape.outline(rect, -stroke.width / 2.0);
             self.dashes(&outline, stroke, 6.0 * scale, 4.0 * scale, 0.0, out);
-        } else if card.arrow {
+        } else if !shape.is_sheet() {
             out.push(Shape::closed_line(
                 shape.points(rect, -stroke.width / 2.0),
                 stroke,
@@ -1089,7 +1172,7 @@ impl Pencil<'_> {
         out.push(Shape::hline(rect.x_range(), y, rule));
     }
 
-    /// Anneau qui part de la pastille d'un point d'entrée quand on le survole, une fois.
+    /// Anneau qui part de la pastille d'un point d'entrée ou de sortie quand on le survole, une fois.
     fn pulse(&self, scene: &Scene, i: usize, rect: Rect, progress: f32, out: &mut Vec<Shape>) {
         let Some(pill) = scene.layouts[i].pill else {
             return;
@@ -1098,7 +1181,7 @@ impl Pencil<'_> {
         let t = motion::ease_out(progress);
         let center = rect.min + pill.center.to_vec2() * zoom;
         let radius = (pill.radius + 8.0 * t) * zoom;
-        let color = self.palette.entry.gamma_multiply(0.5 * (1.0 - t));
+        let color = self.tone(pill.tone).gamma_multiply(0.5 * (1.0 - t));
         out.push(Shape::circle_stroke(
             center,
             radius,
@@ -1126,7 +1209,8 @@ impl Pencil<'_> {
                 Kind::Class(k) => class_icon(k),
             })
             .flatten();
-        let pill = kind.is_entry_point();
+        let form = Form::of(kind);
+        let pill = form != Form::Sheet;
         let mark = match (icon, pill) {
             (Some(_), true) => 20.0,
             (Some(_), false) => 14.0,
@@ -1140,9 +1224,16 @@ impl Pencil<'_> {
         let pad = 4.0 + radius * 0.3;
         let mut room = (rect.size() - Vec2::splat(2.0 * pad)).max(Vec2::ZERO);
         let mut center_x = rect.center().x;
-        if pill {
-            room.x -= ARROW_DEPTH * zoom;
-            center_x -= ARROW_DEPTH * zoom / 2.0;
+        match form {
+            Form::Arrow => {
+                room.x -= ARROW_DEPTH * zoom;
+                center_x -= ARROW_DEPTH * zoom / 2.0;
+            }
+            Form::Notch => {
+                room.x -= NOTCH_DEPTH * zoom;
+                center_x += NOTCH_DEPTH * zoom / 2.0;
+            }
+            Form::Sheet => {}
         }
         // L'icône prend sa place d'un seul côté : le nom garde le reste, sur deux lignes s'il le
         // faut, comme celui d'un système.
@@ -1166,9 +1257,13 @@ impl Pencil<'_> {
         let x = center_x - galley.size().x / 2.0 - 4.0 - mark / 2.0;
         let square = Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(mark));
         if pill {
-            out.push(Shape::circle_filled(square.center(), mark / 2.0, p.entry));
+            let (fill, ink) = match form {
+                Form::Notch => (p.exit, p.on_exit),
+                Form::Arrow | Form::Sheet => (p.entry, p.on_entry),
+            };
+            out.push(Shape::circle_filled(square.center(), mark / 2.0, fill));
             let glyph = Rect::from_center_size(square.center(), Vec2::splat(mark * 0.6));
-            out.extend(icon_shapes(icon, glyph, p.on_entry, 1.25));
+            out.extend(icon_shapes(icon, glyph, ink, 1.25));
         } else {
             let color = match kind {
                 Kind::System(SystemKind::Reference) => p.ink_soft,
@@ -1318,19 +1413,26 @@ impl Pencil<'_> {
         }
         if let Some(pill) = layout.pill {
             let center = rect.min + pill.center.to_vec2() * zoom;
-            out.push(Shape::circle_filled(center, pill.radius * zoom, p.entry));
+            out.push(Shape::circle_filled(
+                center,
+                pill.radius * zoom,
+                self.tone(pill.tone),
+            ));
             let glyph = Rect::from_center_size(center, Vec2::splat(14.0 * zoom));
-            out.extend(icon_shapes(pill.icon, glyph, p.on_entry, 1.25));
+            let ink = match pill.tone {
+                Tone::Exit => p.on_exit,
+                _ => p.on_entry,
+            };
+            out.extend(icon_shapes(pill.icon, glyph, ink, 1.25));
         }
         for glyph in &layout.glyphs {
-            let color = match glyph.tone {
-                Tone::Ink => p.ink,
-                Tone::Soft => p.ink_soft,
-                Tone::Pencil => p.pencil,
-                Tone::Entry => p.entry,
-            };
+            let color = self.tone(glyph.tone);
             out.extend(icon_shapes(glyph.icon, place(glyph.rect), color, 1.0));
         }
+    }
+
+    fn tone(&self, tone: Tone) -> Color32 {
+        tone_color(self.palette, tone)
     }
 
     /// Emplacement du cadenas, en haut à droite d'un système affiché en `rect`, à hauteur de la
@@ -1449,17 +1551,28 @@ impl Pencil<'_> {
 
     // --- Création de lien ---
 
-    pub fn handle_at(&self, rect: Rect, side: Side) -> Pos2 {
+    /// Milieu d'un côté d'une carte, à l'écran : là où part un lien. À gauche d'un point de
+    /// sortie, c'est le fond de l'encoche.
+    fn anchor_at(&self, rect: Rect, side: Side, kind: Kind) -> Pos2 {
         let rect = self.rect(rect);
-        side.at(rect, side.middle_along(rect)) + side.normal() * HANDLE_OFFSET
+        let notch = match (side, Form::of(kind)) {
+            (Side::Left, Form::Notch) => NOTCH_DEPTH * self.zoom(),
+            _ => 0.0,
+        };
+        side.at(rect, side.middle_along(rect)) + vec2(notch, 0.0)
+    }
+
+    pub fn handle_at(&self, rect: Rect, side: Side, kind: Kind) -> Pos2 {
+        self.anchor_at(rect, side, kind) + side.normal() * HANDLE_OFFSET
     }
 
     fn handles(&self, scene: &Scene, light: &Highlight, looks: &[Look], out: &mut Vec<Shape>) {
         let Some(i) = light.handles else { return };
         let p = self.palette;
         let up = vec2(0.0, -self.lift(looks[i]));
+        let kind = scene.content.nodes[i].kind();
         for side in Side::ALL {
-            let at = self.handle_at(scene.rects[i], side) + up;
+            let at = self.handle_at(scene.rects[i], side, kind) + up;
             let active = light.hovered_handle == Some(side);
             let radius = if active { 9.0 } else { 7.0 };
             let (fill, ring, ink) = if active {
@@ -1491,14 +1604,13 @@ impl Pencil<'_> {
     }
 
     /// Le lien en cours de création, du système de départ vers `to`.
-    pub fn rubber_band(&self, from: Rect, to: Pos2, valid: bool) {
+    pub fn rubber_band(&self, from: Rect, kind: Kind, to: Pos2, valid: bool) {
         let p = self.palette;
-        let rect = self.rect(from);
         let start = Side::ALL
             .into_iter()
-            .map(|side| side.at(rect, side.middle_along(rect)))
+            .map(|side| self.anchor_at(from, side, kind))
             .min_by(|a, b| a.distance(to).total_cmp(&b.distance(to)))
-            .unwrap_or(rect.center());
+            .unwrap_or(self.rect(from).center());
         let along = to - start;
         if along.length() < 4.0 {
             return;
@@ -1522,11 +1634,18 @@ impl Pencil<'_> {
     }
 
     /// Contour du système visé par le lien en cours.
-    pub fn target(&self, rect: Rect, valid: bool) {
+    pub fn target(&self, rect: Rect, kind: Kind, valid: bool) {
         let p = self.palette;
         let rect = self.rect(rect);
         let radius = self.radius();
-        if valid {
+        let shape = Silhouette::new(kind, self.zoom(), radius, 0.0);
+        if valid && !shape.is_sheet() {
+            for (grow, width, color) in [(4.5, 5.0, p.halo()), (1.0, 2.0, p.accent)] {
+                let points = shape.points(rect, grow);
+                let line = Shape::closed_line(points, Stroke::new(width, color));
+                self.painter.add(line);
+            }
+        } else if valid {
             let halo = Stroke::new(5.0, p.halo());
             self.painter.add(RectShape::stroke(
                 rect.expand(2.0),
@@ -1538,8 +1657,7 @@ impl Pencil<'_> {
             self.painter
                 .add(RectShape::stroke(rect, radius, ring, StrokeKind::Outside));
         } else {
-            let ring = rect.expand(4.0);
-            let outline = rounded_outline(ring, radius + 4.0);
+            let outline = shape.outline(rect, 4.0);
             let mut out = Vec::new();
             let stroke = Stroke::new(2.0, p.error);
             self.dashes(&outline, stroke, 6.0, 4.0, 0.0, &mut out);
@@ -1617,6 +1735,17 @@ fn fade(shape: &mut Shape, alpha: f32) {
     adjust_colors(shape, move |color| *color = color.gamma_multiply(alpha));
 }
 
+/// Couleur d'un texte ou d'une icône posés par la mise en page.
+pub fn tone_color(p: &Palette, tone: Tone) -> Color32 {
+    match tone {
+        Tone::Ink => p.ink,
+        Tone::Soft => p.ink_soft,
+        Tone::Pencil => p.pencil,
+        Tone::Entry => p.entry,
+        Tone::Exit => p.exit,
+    }
+}
+
 fn pill_size(soft: f32) -> Vec2 {
     vec2(24.0, 16.0) * soft
 }
@@ -1675,7 +1804,7 @@ fn rounded_polygon(corners: &[Pos2], round: f32) -> Vec<Pos2> {
     out
 }
 
-/// Polygone convexe dont chaque coin a son propre arrondi.
+/// Polygone dont chaque coin, saillant ou rentrant, a son propre arrondi.
 fn rounded_corners(corners: &[Pos2], rounds: &[f32]) -> Vec<Pos2> {
     let n = corners.len();
     let mut out = Vec::with_capacity(n * 6);
@@ -1836,12 +1965,8 @@ mod tests {
     #[test]
     fn an_entry_point_is_an_arrow_whose_tip_reaches_the_right_edge() {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(240.0, 100.0));
-        let shape = Silhouette {
-            arrow: true,
-            radius: 14.0,
-            depth: ARROW_DEPTH,
-            advance: 0.0,
-        };
+        let kind = Kind::System(SystemKind::Task);
+        let shape = Silhouette::new(kind, 1.0, 14.0, 0.0);
         let points = shape.points(rect, 0.0);
         assert!(points.iter().all(|p| rect.expand(0.01).contains(*p)));
         let tip = points.iter().copied().max_by(|a, b| a.x.total_cmp(&b.x));
@@ -1867,6 +1992,74 @@ mod tests {
             .map(|p| p.x)
             .fold(0.0, f32::max);
         assert!(further > tip.x + 2.0);
+    }
+
+    /// Le vrai remplissage d'egui : surface couverte par des triangles opaques, et vrai si `q` en
+    /// fait partie.
+    fn filled(points: Vec<Pos2>, stroke: Stroke, q: Pos2) -> (f32, bool) {
+        let options = egui::epaint::TessellationOptions {
+            feathering: false,
+            ..Default::default()
+        };
+        let mut tessellator = egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new());
+        let mut mesh = egui::Mesh::default();
+        let shape = Shape::convex_polygon(points, Color32::WHITE, stroke);
+        tessellator.tessellate_shape(shape, &mut mesh);
+        let (mut area, mut inside) = (0.0, false);
+        for t in mesh.indices.chunks(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.vertices[i as usize].pos);
+            let cross = |a: Pos2, b: Pos2, c: Pos2| (b - a).x * (c - a).y - (b - a).y * (c - a).x;
+            area += cross(a, b, c).abs() / 2.0;
+            let sides = [cross(a, b, q), cross(b, c, q), cross(c, a, q)];
+            inside |= sides.iter().all(|s| *s > 0.0) || sides.iter().all(|s| *s < 0.0);
+        }
+        (area, inside)
+    }
+
+    #[test]
+    fn an_exit_point_is_filled_without_covering_its_notch() {
+        for (size, zoom) in [
+            (vec2(240.0, 88.0), 1.0),
+            (vec2(320.0, 320.0), 1.0),
+            (vec2(264.0, 156.0), 3.0),
+            (vec2(264.0, 156.0), 0.05),
+        ] {
+            let rect = Rect::from_min_size(pos2(10.0, 20.0), size * zoom);
+            let kind = Kind::System(SystemKind::File);
+            let shape = Silhouette::new(kind, zoom, 14.0 * zoom, 0.0);
+            let depth = NOTCH_DEPTH * zoom;
+            for grow in [0.0, -0.75, 1.0, 4.5, 10.0] {
+                let points = shape.points(rect, grow);
+                let next = points.iter().cycle().skip(1);
+                let exact: f32 = points
+                    .iter()
+                    .zip(next)
+                    .map(|(a, b)| a.x * b.y - b.x * a.y)
+                    .sum();
+                // Positif : sens horaire à l'écran, celui qu'egui garde tel quel.
+                assert!(exact > 0.0);
+                let vertex = rect.left_center() + vec2(depth, 0.0);
+                let (area, notch) = filled(
+                    points,
+                    Stroke::NONE,
+                    vertex - vec2(depth / 2.0 + grow.max(0.0), 0.0),
+                );
+                let exact = exact / 2.0;
+                assert!(
+                    (area - exact).abs() < exact * 0.002,
+                    "{size} {grow} : {area} {exact}"
+                );
+                assert!(!notch, "encoche couverte : {size} {grow}");
+            }
+            let points = shape.points(rect, 0.0);
+            assert!(points.iter().all(|p| rect.expand(0.01).contains(*p)));
+            let (_, body) = filled(
+                points,
+                Stroke::NONE,
+                rect.left_center() + vec2(depth * 1.2, 0.3),
+            );
+            assert!(body, "le fond de l'encoche est plein");
+        }
     }
 
     #[test]

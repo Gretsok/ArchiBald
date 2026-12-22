@@ -25,6 +25,14 @@ pub enum Icon {
     Task,
     /// « Entrer » : un endpoint HTTP.
     Endpoint,
+    /// « Sortir » : un appel HTTP.
+    HttpCall,
+    /// « Page cornée » : un fichier écrit.
+    File,
+    /// « Enveloppe » : un message publié.
+    Message,
+    /// « Cloche » : une notification.
+    Notification,
     /// « Accolades » : une structure.
     Struct,
     /// « Liste à puces » : une énumération.
@@ -199,6 +207,37 @@ impl Pen {
                 self.line(&[(7.0, 5.0), (10.0, 8.0), (7.0, 11.0)], out);
                 self.line(&[(11.0, 3.0), (13.5, 3.0), (13.5, 13.0), (11.0, 13.0)], out);
             }
+            Icon::HttpCall => {
+                self.line(&[(5.0, 3.0), (2.5, 3.0), (2.5, 13.0), (5.0, 13.0)], out);
+                self.line(&[(6.0, 8.0), (14.0, 8.0)], out);
+                self.line(&[(11.0, 5.0), (14.0, 8.0), (11.0, 11.0)], out);
+            }
+            Icon::File => {
+                let page = [
+                    (4.0, 2.0),
+                    (9.5, 2.0),
+                    (12.5, 5.0),
+                    (12.5, 14.0),
+                    (4.0, 14.0),
+                ];
+                self.closed(page.iter().map(|(x, y)| self.at(*x, *y)).collect(), out);
+                self.line(&[(9.5, 2.0), (9.5, 5.0), (12.5, 5.0)], out);
+                self.line(&[(6.5, 8.5), (10.0, 8.5)], out);
+                self.line(&[(6.5, 11.0), (10.0, 11.0)], out);
+            }
+            Icon::Message => {
+                let envelope = [(2.5, 4.0), (13.5, 4.0), (13.5, 12.0), (2.5, 12.0)];
+                self.closed(envelope.iter().map(|(x, y)| self.at(*x, *y)).collect(), out);
+                self.line(&[(2.5, 4.5), (8.0, 9.0), (13.5, 4.5)], out);
+            }
+            Icon::Notification => {
+                let mut bell = vec![self.at(2.8, 12.0), self.at(4.0, 11.0)];
+                self.arc((8.0, 7.5), 4.0, PI, TAU, &mut bell);
+                bell.extend([self.at(12.0, 11.0), self.at(13.2, 12.0)]);
+                self.closed(bell, out);
+                self.line(&[(6.8, 14.0), (9.2, 14.0)], out);
+                self.line(&[(8.0, 2.2), (8.0, 3.4)], out);
+            }
             Icon::Struct => {
                 let left = [
                     (6.0, 2.5),
@@ -301,13 +340,17 @@ fn quadratic(a: (f32, f32), c: (f32, f32), b: (f32, f32), t: f32) -> (f32, f32) 
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 15] = [
+    const ALL: [Icon; 19] = [
         Icon::Action,
         Icon::Application,
         Icon::External,
         Icon::Reference,
         Icon::Task,
         Icon::Endpoint,
+        Icon::HttpCall,
+        Icon::File,
+        Icon::Message,
+        Icon::Notification,
         Icon::Struct,
         Icon::Enum,
         Icon::Comment,

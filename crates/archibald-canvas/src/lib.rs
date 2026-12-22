@@ -39,7 +39,7 @@ use text::{Advances, AtlasWatch, FontMeasure, NodeText};
 use theme::Palette;
 
 pub use clipboard::{DraggedNodes, move_into};
-pub use create::{NewNode, creatable};
+pub use create::{NewNode, NewNodeGroup, creatable};
 pub use menu::command_key;
 
 /// Ce que l'utilisateur a demandé pendant cette image.
@@ -476,7 +476,7 @@ impl CanvasState {
         }
         light.handles = self.handle_owner(scene, pencil.camera.zoom);
         if let (Some(i), Some(p)) = (light.handles, inside) {
-            light.hovered_handle = interaction::handle_under(pencil, scene.rects[i], p);
+            light.hovered_handle = interaction::handle_under(pencil, scene, i, p);
         }
         light
     }

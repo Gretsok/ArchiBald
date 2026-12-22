@@ -11,7 +11,7 @@ use crate::{
 };
 use crate::{
     content::{Io, NodeContent, SystemBody},
-    layout::method_text,
+    layout::{exit_ios, method_text, missing_place},
 };
 use archibald_core::{ClassKind, DependencyId, EntityId, NodeId, SystemId, SystemKind};
 use archibald_i18n::Lang;
@@ -314,6 +314,10 @@ fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
                     let (one, many) = ("node.entry_point_one", "node.entry_point_many");
                     parts.push(count(lang, one, many, body.entry_points));
                 }
+                if body.exit_points > 0 {
+                    let (one, many) = ("node.exit_point_one", "node.exit_point_many");
+                    parts.push(count(lang, one, many, body.exit_points));
+                }
                 if body.references > 0 {
                     let (one, many) = ("node.reference_one", "node.reference_many");
                     parts.push(count(lang, one, many, body.references));
@@ -413,8 +417,8 @@ fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
 }
 
 /// Début du nom d'un système : son genre, puis ce qui le désigne le mieux. « Tâche Nettoyage
-/// nocturne », « Endpoint HTTP POST /commandes, Passer une commande », « Renvoi vers
-/// Comptabilité, Back-office › Finances ».
+/// nocturne », « Endpoint HTTP POST /commandes, Passer une commande », « Fichier Facture,
+/// factures/{mois}.pdf », « Renvoi vers Comptabilité, Back-office › Finances ».
 fn system_title(node: &NodeContent, body: &SystemBody, lang: Lang) -> Vec<String> {
     let kind = |key: &'static str| format!("{} {}", lang.tr(key), node.name);
     match body.kind {
@@ -423,10 +427,25 @@ fn system_title(node: &NodeContent, body: &SystemBody, lang: Lang) -> Vec<String
         SystemKind::External => vec![kind("node.long_external")],
         SystemKind::Action => vec![kind("node.kind_action")],
         SystemKind::Task => vec![kind("node.kind_task")],
-        SystemKind::HttpCall => vec![kind("node.kind_http_call")],
-        SystemKind::File => vec![kind("node.kind_file")],
-        SystemKind::Message => vec![kind("node.kind_message")],
-        SystemKind::Notification => vec![kind("node.kind_notification")],
+        SystemKind::HttpCall => {
+            let mut title = lang.tr("node.kind_http_call").to_owned();
+            for part in [method_text(body.method), Some(body.place())] {
+                if let Some(part) = part.filter(|p| !p.is_empty()) {
+                    title = format!("{title} {part}");
+                }
+            }
+            let missing = body.place().is_empty().then(|| missing_place(body));
+            let missing = missing.map(|key| lang.tr(key).to_owned());
+            let mut out = vec![title];
+            out.extend(missing);
+            out.push(node.name.clone());
+            out
+        }
+        SystemKind::File => vec![kind("node.kind_file"), destination(body, lang)],
+        SystemKind::Message => vec![kind("node.kind_message"), destination(body, lang)],
+        SystemKind::Notification => {
+            vec![kind("node.kind_notification"), destination(body, lang)]
+        }
         SystemKind::HttpEndpoint => {
             let route = if body.route.is_empty() {
                 "/"
@@ -457,9 +476,45 @@ fn system_title(node: &NodeContent, body: &SystemBody, lang: Lang) -> Vec<String
     }
 }
 
-/// Ce que dit la carte d'une action ou d'une tâche.
+fn destination(body: &SystemBody, lang: Lang) -> String {
+    match body.place() {
+        "" => lang.tr(missing_place(body)).to_owned(),
+        place => place.to_owned(),
+    }
+}
+
+/// Valeurs typées puis texte libre, en entier.
+fn summary(io: &Io, lang: Lang) -> String {
+    let values = io.values.iter().map(|v| match v.type_text() {
+        ty if ty.is_empty() => v.name.clone(),
+        ty => format!("{}: {ty}", v.name),
+    });
+    let mut all: Vec<String> = values.collect();
+    if !io.text.is_empty() {
+        all.push(io.text.clone());
+    }
+    if all.is_empty() {
+        lang.tr("node.nothing").to_owned()
+    } else {
+        all.join(", ")
+    }
+}
+
+/// Ce qu'un point de sortie envoie et reçoit ; rien s'il ne le décrit pas.
+pub(crate) fn exchanges(body: &SystemBody, lang: Lang) -> Vec<String> {
+    if !body.kind.is_exit_point() {
+        return Vec::new();
+    }
+    exit_ios(body)
+        .into_iter()
+        .filter(|(.., io)| !io.is_empty())
+        .map(|(_, _, key, io)| lang.tr_with(key, &[("value", &summary(io, lang))]))
+        .collect()
+}
+
+/// Ce que dit la carte d'une action, d'une tâche ou d'un point de sortie.
 fn details(body: &SystemBody, lang: Lang) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out = exchanges(body, lang);
     if body.kind == SystemKind::Task {
         for (key, text) in [
             ("node.schedule_is", &body.schedule),
@@ -471,21 +526,7 @@ fn details(body: &SystemBody, lang: Lang) -> Vec<String> {
         }
     }
     if body.kind == SystemKind::Action {
-        let summary = |io: &Io| {
-            let values = io.values.iter().map(|v| match v.type_text() {
-                ty if ty.is_empty() => v.name.clone(),
-                ty => format!("{}: {ty}", v.name),
-            });
-            let mut all: Vec<String> = values.collect();
-            if !io.text.is_empty() {
-                all.push(io.text.clone());
-            }
-            if all.is_empty() {
-                lang.tr("node.nothing").to_owned()
-            } else {
-                all.join(", ")
-            }
-        };
+        let summary = |io: &Io| summary(io, lang);
         out.push(lang.tr_with("node.input_is", &[("value", &summary(&body.input))]));
         out.push(lang.tr_with("node.output_is", &[("value", &summary(&body.output))]));
     }

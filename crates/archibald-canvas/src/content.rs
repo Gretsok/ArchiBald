@@ -67,7 +67,7 @@ pub enum Body {
 pub struct SystemBody {
     pub kind: SystemKind,
     pub strict: bool,
-    /// Contenu direct, sans les actions, points d'entrée et renvois, comptés à part.
+    /// Contenu direct, sans les actions, points d'entrée ou de sortie et renvois, comptés à part.
     pub systems: usize,
     pub references: usize,
     pub classes: usize,
@@ -75,18 +75,33 @@ pub struct SystemBody {
     pub actions: Vec<String>,
     /// Points d'entrée : parmi tous ses descendants pour une application, sinon contenu direct.
     pub entry_points: usize,
+    /// Points de sortie, comptés de la même façon.
+    pub exit_points: usize,
     /// Métadonnées renseignées : (champ, valeur).
     pub metadata: Vec<(String, String)>,
     pub externals: Vec<External>,
-    /// Entrée et sortie d'une action ou d'un point d'entrée.
+    /// Entrée et sortie d'une action ou d'un point d'entrée ; pour un point de sortie, ce qui est
+    /// envoyé et la réponse.
     pub input: Io,
     pub output: Io,
     pub schedule: String,
     pub recurrence: String,
     pub method: HttpMethod,
     pub route: String,
+    /// Où écrit un fichier, un message, une notification.
+    pub destination: String,
     /// Ce que vise une référence ; `None` hors d'une référence.
     pub reference: Option<Aim>,
+}
+
+impl SystemBody {
+    /// Où écrit un point de sortie : l'adresse d'un appel, la destination des autres.
+    pub fn place(&self) -> &str {
+        match self.kind {
+            SystemKind::HttpCall => &self.route,
+            _ => &self.destination,
+        }
+    }
 }
 
 /// Entrée ou sortie : valeurs typées, puis texte libre.
@@ -168,6 +183,10 @@ pub enum Kind {
 impl Kind {
     pub fn is_entry_point(self) -> bool {
         matches!(self, Self::System(k) if k.is_entry_point())
+    }
+
+    pub fn is_exit_point(self) -> bool {
+        matches!(self, Self::System(k) if k.is_exit_point())
     }
 }
 
@@ -301,20 +320,24 @@ impl Reader<'_> {
         let mut actions: HashMap<SystemId, Vec<&System>> = HashMap::new();
         let mut classes: HashMap<SystemId, usize> = HashMap::new();
         let mut references: HashMap<SystemId, usize> = HashMap::new();
-        let mut entry_points: HashMap<SystemId, usize> = HashMap::new();
+        // Par système : (points d'entrée, points de sortie).
+        let mut points: HashMap<SystemId, (usize, usize)> = HashMap::new();
+        let count_point = |points: &mut HashMap<SystemId, (usize, usize)>, owner, exit| {
+            let (entries, exits) = points.entry(owner).or_default();
+            *(if exit { exits } else { entries }) += 1;
+        };
         for s in project.systems() {
             let Some(parent) = s.parent else { continue };
             match s.kind {
                 SystemKind::Action => actions.entry(parent).or_default().push(s),
                 SystemKind::Reference => *references.entry(parent).or_default() += 1,
-                SystemKind::Task
-                | SystemKind::HttpEndpoint
-                | SystemKind::HttpCall
+                SystemKind::Task | SystemKind::HttpEndpoint => {
+                    count_point(&mut points, parent, false);
+                }
+                SystemKind::HttpCall
                 | SystemKind::File
                 | SystemKind::Message
-                | SystemKind::Notification => {
-                    *entry_points.entry(parent).or_default() += 1;
-                }
+                | SystemKind::Notification => count_point(&mut points, parent, true),
                 SystemKind::Standard | SystemKind::Application | SystemKind::External => {
                     *systems.entry(parent).or_default() += 1;
                 }
@@ -327,12 +350,13 @@ impl Reader<'_> {
         let has_application =
             (project.child_systems(self.graph)).any(|s| s.kind == SystemKind::Application);
         if has_application {
-            for s in project.systems().filter(|s| s.kind.is_entry_point()) {
-                // Le parent a déjà compté le point d'entrée comme contenu direct.
+            let is_point = |s: &&System| s.kind.is_entry_point() || s.kind.is_exit_point();
+            for s in project.systems().filter(is_point) {
+                // Le parent a déjà compté ce point comme contenu direct.
                 let inner = project.ancestors_or_self(s.id).skip(2);
                 for a in inner.take_while(|a| a.id != self.graph) {
                     if a.kind == SystemKind::Application && a.parent == Some(self.graph) {
-                        *entry_points.entry(a.id).or_default() += 1;
+                        count_point(&mut points, a.id, s.kind.is_exit_point());
                     }
                 }
             }
@@ -368,6 +392,7 @@ impl Reader<'_> {
                 Some(aim) if aim.target.is_some() => aim.name.clone(),
                 _ => self.named(&s.name),
             };
+            let (entries, exits) = points.get(&s.id).copied().unwrap_or_default();
             NodeContent {
                 id: NodeId::System(s.id),
                 name,
@@ -381,7 +406,8 @@ impl Reader<'_> {
                     references: references.get(&s.id).copied().unwrap_or(0),
                     classes: classes.get(&s.id).copied().unwrap_or(0),
                     actions: own_actions.iter().map(|a| self.named(&a.name)).collect(),
-                    entry_points: entry_points.get(&s.id).copied().unwrap_or(0),
+                    entry_points: entries,
+                    exit_points: exits,
                     metadata,
                     externals: Vec::new(),
                     input: io(IoDirection::Input),
@@ -390,6 +416,7 @@ impl Reader<'_> {
                     recurrence: flat(&s.recurrence),
                     method: s.http_method,
                     route: flat(&s.route),
+                    destination: flat(&s.destination),
                     reference: aim,
                 })),
             }
@@ -398,7 +425,7 @@ impl Reader<'_> {
     }
 
     fn io(&self, system: &System, direction: IoDirection) -> Io {
-        if !system.kind.has_io() {
+        if !system.kind.accepts_io(direction) {
             return Io::default();
         }
         let values = self.project.io_values(system.id, direction).into_iter();
@@ -967,6 +994,62 @@ mod tests {
             "ni la tâche, ni l'endpoint, ni les actions"
         );
         assert_eq!(body.entry_points, 2);
+    }
+
+    #[test]
+    fn exit_points_are_counted_apart_with_the_descendants_of_an_application() {
+        let (mut w, root) = World::new();
+        let app = w.kind(root, "Boutique", SystemKind::Application);
+        let orders = w.system(app, "Commandes");
+        w.kind(app, "Annoncer", SystemKind::Message);
+        w.kind(orders, "Débiter", SystemKind::HttpCall);
+        w.kind(orders, "Facturer", SystemKind::File);
+        w.kind(orders, "Commander", SystemKind::HttpEndpoint);
+        let tools = w.system(root, "Outils");
+        w.kind(tools, "Prévenir", SystemKind::Notification);
+        let inner = w.system(tools, "Plus profond");
+        w.kind(inner, "Écrire", SystemKind::File);
+        let c = w.content(root);
+        let counts = |i: usize| {
+            let body = c.nodes[i].system().expect("système");
+            (body.systems, body.entry_points, body.exit_points)
+        };
+        assert_eq!(counts(0), (1, 1, 3), "application : tous ses descendants");
+        assert_eq!(counts(1), (1, 0, 1), "système : son contenu direct");
+    }
+
+    #[test]
+    fn an_exit_point_carries_its_destination_and_what_it_sends() {
+        let (mut w, root) = World::new();
+        let mut point = |name: &str, kind, change: fn(&mut System)| {
+            let mut s = System::new(Some(root), name, Position::default());
+            s.kind = kind;
+            change(&mut s);
+            w.entities.push(s.into());
+        };
+        point("Débiter", SystemKind::HttpCall, |s| {
+            s.http_method = HttpMethod::Post;
+            s.route = "https://api.exemple\n/v1".into();
+            s.input = "le montant".into();
+            s.output = "payé, ou refusé".into();
+        });
+        point("Facturer", SystemKind::File, |s| {
+            s.destination = " factures/{mois}.pdf ".into();
+            s.input = "la facture".into();
+        });
+        let c = w.content(root);
+        let call = c.nodes[0].system().expect("système");
+        assert_eq!(call.method, HttpMethod::Post);
+        assert_eq!(call.route, "https://api.exemple /v1");
+        assert_eq!(
+            (call.input.text.as_str(), call.output.text.as_str()),
+            ("le montant", "payé, ou refusé")
+        );
+        let file = c.nodes[1].system().expect("système");
+        assert_eq!(file.destination, "factures/{mois}.pdf");
+        assert_eq!(file.input.text, "la facture");
+        assert!(file.output.is_empty());
+        assert!(c.nodes[1].kind().is_exit_point() && !c.nodes[1].kind().is_entry_point());
     }
 
     #[test]

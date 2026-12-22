@@ -182,3 +182,31 @@ fn a_thousand_nodes() {
         );
     }
 }
+
+/// Mille points d'entrée, puis mille points de sortie : l'encoche ne doit rien coûter de plus que
+/// la pointe.
+#[test]
+#[ignore = "mesure, à lancer en release"]
+fn a_thousand_exit_points() {
+    for (name, kind) in [("tâches", SystemKind::Task), ("fichiers", SystemKind::File)] {
+        let mut s = Shop::empty("Racine");
+        let root = s.root;
+        let place = |i: usize| ((i % COLUMNS) as f32 * 360.0, (i / COLUMNS) as f32 * 280.0);
+        let nodes: Vec<SystemId> = (0..1000)
+            .map(|i| s.kind(root, kind, &format!("Nœud {i}"), place(i)))
+            .collect();
+        for i in 1..nodes.len() {
+            s.link(nodes[i - 1], nodes[i], "");
+        }
+        let mut bench = Bench::new(s.project());
+        bench.frame(Vec::new());
+        let wiggle = |i: usize| pos2(960.0 + (i % 40) as f32 * 5.0, 540.0 + (i % 7) as f32);
+        for zoom in [0.1, 0.35, 1.0] {
+            bench.host.canvas.set_zoom(root, zoom);
+            bench.frame(Vec::new());
+            bench.measure(&format!("{name}, zoom {zoom}, survol"), |_, i| {
+                vec![Event::PointerMoved(wiggle(i))]
+            });
+        }
+    }
+}

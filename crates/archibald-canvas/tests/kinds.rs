@@ -5,7 +5,7 @@ mod common;
 
 use archibald_canvas::{CanvasEvent, NewNode, creatable};
 use archibald_core::*;
-use common::{GalleryIds, Host, TestApp, gallery, harness};
+use common::{GalleryIds, Host, TestApp, exits, gallery, harness};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Theme};
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -251,4 +251,152 @@ fn the_background_menu_asks_for_a_new_reference() {
         matches!(&events[..], [CanvasEvent::NewReference(_)]),
         "{events:?}"
     );
+}
+
+#[test]
+fn an_exit_point_says_where_it_writes_and_what_it_sends() {
+    let (project, _) = exits();
+    let mut h = harness(Host::new(project), (1480.0, 800.0), Theme::Light);
+    h.run();
+    let call = label(&h, "Appel HTTP");
+    assert!(
+        call.starts_with(
+            "Appel HTTP POST https://api.stripe.com/charges, Débiter la carte, \
+             envoyé : paiement: Paiement, réponse : Payé, ou refusé."
+        ),
+        "{call}"
+    );
+    assert!(call.contains("utilisé par Encaisser"), "{call}");
+    // Abrégée sur la carte, la destination se lit en entier.
+    let file = label(&h, "Fichier");
+    assert!(
+        file.starts_with(
+            "Fichier Écrire la facture, \
+             comptabilite/factures/{annee}/{mois}/facture-{numero}.pdf"
+        ) && file.contains("a un commentaire, 1 lien de contexte"),
+        "{file}"
+    );
+    let message = label(&h, "Message Annoncer le paiement");
+    assert!(
+        message.contains("commandes.payees, contenu : commande: Commande"),
+        "{message}"
+    );
+    let notification = label(&h, "Notification Confirmer");
+    assert!(
+        notification.contains("destination à préciser, contenu : Numéro et montant."),
+        "{notification}"
+    );
+    let application = label(&h, "Application Expédition");
+    assert!(
+        application.contains("1 point d'entrée, 2 points de sortie"),
+        "{application}"
+    );
+}
+
+/// L'encoche est du vide : un clic y prend la flèche qui s'y loge, un clic sur la carte la carte.
+#[test]
+fn a_click_in_the_notch_takes_the_arrow() {
+    let (project, ids) = exits();
+    let mut h = harness(Host::new(project), (1480.0, 800.0), Theme::Light);
+    h.run();
+    let card = h.get_by_label_contains("Appel HTTP").rect();
+    press(
+        &mut h,
+        card.left_center() + egui::vec2(6.0, 0.0),
+        PointerButton::Primary,
+    );
+    h.run();
+    let selection = h.state().canvas.selection.clone();
+    assert!(selection.nodes.is_empty());
+    let chosen = selection.dependency.expect("la dépendance");
+    let to = h.state().project.dependency(chosen).map(|d| d.to);
+    assert_eq!(to, Some(ids.call));
+    press(
+        &mut h,
+        card.left_center() + egui::vec2(30.0, 0.0),
+        PointerButton::Primary,
+    );
+    h.run();
+    let nodes = &h.state().canvas.selection.nodes;
+    assert!(nodes.contains(&NodeId::System(ids.call)));
+}
+
+/// La poignée gauche d'un point de sortie se prend dans son encoche.
+#[test]
+fn a_link_starts_from_the_handle_in_the_notch() {
+    let (project, ids) = exits();
+    let mut host = Host::new(project);
+    host.canvas.set_zoom(ids.root, 1.0);
+    host.canvas.reveal(ids.root, NodeId::System(ids.message));
+    let mut h = harness(host, (1200.0, 800.0), Theme::Light);
+    h.run();
+    let at = |h: &TestApp, part: &str| h.get_by_label_contains(part).rect();
+    let (from, to) = (at(&h, "Message Annoncer"), at(&h, "Fichier Écrire"));
+    h.hover_at(from.center());
+    h.run();
+    let handle = from.left_center() + egui::vec2(18.0 - 14.0, 0.0);
+    h.hover_at(handle);
+    h.run();
+    h.drag_at(handle);
+    h.run();
+    h.hover_at(to.center());
+    h.run();
+    h.drop_at(to.center());
+    h.run();
+    let created = h
+        .state()
+        .project
+        .dependencies()
+        .any(|d| d.from == ids.message && d.to == ids.file);
+    assert!(created);
+}
+
+/// Dans une fenêtre basse, le menu de création défile au lieu de déborder ; au clavier, la
+/// première entrée a le focus et la dernière reste accessible.
+#[test]
+fn the_creation_menu_fits_a_low_window() {
+    let (project, ids) = exits();
+    let mut host = Host::new(project);
+    host.canvas.request_focus();
+    host.canvas.reveal(ids.root, NodeId::System(ids.action));
+    let mut h = harness(host, (700.0, 300.0), Theme::Light);
+    h.run();
+    h.key_press(Key::N);
+    h.run();
+    assert!(h.get_by_label_contains("Nouveau système S").is_focused());
+    assert!(h.query_by_label("Points de sortie").is_some());
+    for _ in 1..NewNode::ALL.len() {
+        h.key_press(Key::ArrowDown);
+        h.run();
+    }
+    let last = h.get_by_label("Nouveau renvoi…");
+    assert!(last.is_focused());
+    assert!(
+        last.rect().bottom() <= 300.0 && last.rect().top() >= 0.0,
+        "{:?}",
+        last.rect()
+    );
+}
+
+/// Une adresse trop longue pour la carte se lit en entier dans l'infobulle.
+#[test]
+fn the_tip_of_an_exit_point_gives_its_whole_address() {
+    let (project, ids) = exits();
+    let address = format!("https://api.exemple.com/{}fin", "segment/".repeat(20));
+    let mut entities = project.entities();
+    for e in &mut entities {
+        if let Entity::System(s) = e
+            && s.id == ids.call
+        {
+            s.route.clone_from(&address);
+        }
+    }
+    let project = Project::from_entities(entities).expect("une racine");
+    let mut h = harness(Host::new(project), (1480.0, 800.0), Theme::Light);
+    h.run();
+    let card = h.get_by_label_contains("Appel HTTP").rect();
+    h.hover_at(card.center());
+    h.run_steps(40);
+    assert!(h.query_by_label(&format!("POST {address}")).is_some());
+    assert!(h.query_by_label("réponse : Payé, ou refusé.").is_some());
 }

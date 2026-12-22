@@ -2,7 +2,8 @@
 //! polices ne changent.
 
 use crate::{
-    layout::{Face, LABEL_SPACING, Line, Measure, NodeLayout, Tone, wrap},
+    layout::{Face, LABEL_SPACING, Line, Measure, NodeLayout, wrap},
+    paint::tone_color,
     theme::{self, Palette},
 };
 use egui::{
@@ -150,12 +151,7 @@ fn layout_line(ctx: &Context, line: &Line, zoom: f32, p: &Palette) -> Arc<Galley
         ..LayoutJob::default()
     };
     for span in &line.spans {
-        let color = match span.tone {
-            Tone::Ink => p.ink,
-            Tone::Soft => p.ink_soft,
-            Tone::Pencil => p.pencil,
-            Tone::Entry => p.entry,
-        };
+        let color = tone_color(p, span.tone);
         let font = FontId::new(line.size * zoom, family(span.face));
         let mut format = TextFormat::simple(font, color);
         if span.face == Face::Label {
