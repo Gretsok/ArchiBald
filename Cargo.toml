@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -13,7 +13,7 @@ publish = false
 # Publication de l'application (cargo xtask) : format des données de la dernière version publiée
 # (un correctif ne doit jamais le changer), et lanceur le plus ancien qui sait la démarrer.
 [workspace.metadata.archibald]
-format = 4
+format = 6
 min_launcher = "0.1.0"
 
 [workspace.dependencies]
