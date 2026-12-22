@@ -62,11 +62,13 @@ impl Files for FakeFiles {
     }
 }
 
+/// Un vrai projet d'un format plus ancien, ou le numéro d'un format plus récent.
 fn set_format(path: &Path, format: i64) {
-    let conn = rusqlite::Connection::open(path).unwrap();
     if format < archibald_store::FORMAT {
-        conn.execute_batch("DROP TABLE archibald_meta").unwrap();
+        archibald_store::rewrite_sqlite_at_format(path, format).unwrap();
+        return;
     }
+    let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute("UPDATE schema_version SET version = ?1", [format])
         .unwrap();
 }

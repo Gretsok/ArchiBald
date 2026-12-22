@@ -2340,3 +2340,36 @@ fn a_colleague_s_revision_is_seen_without_reloading() {
         );
     });
 }
+
+/// L'utilitaire des autres crates : un vrai projet à chaque format connu, relu à l'identique ; un
+/// projet que l'ancien format ne sait pas dire est refusé.
+#[test]
+fn projects_can_be_written_at_any_older_format() {
+    let mut project = Project::new("ancien");
+    let a = System::new(Some(project.root()), "A", Position::default());
+    let class = Class::new(a.id, "C", Position::default());
+    project.apply(&ChangeSet(vec![Change::created(a), Change::created(class)]));
+    for format in 1..=FORMAT {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.archibald");
+        archibald_store::create_sqlite_at_format(&path, &project, format).unwrap();
+        let location = Location::Sqlite(path.clone());
+        assert_eq!(Store::inspect(&location).unwrap().format, format);
+        assert_eq!(Store::open_read_only(&location).unwrap().1.project, project);
+        // Et retour : la réécriture d'un projet au format courant.
+        Store::upgrade(&location).unwrap();
+        archibald_store::rewrite_sqlite_at_format(&path, format).unwrap();
+        assert_eq!(Store::inspect(&location).unwrap().format, format);
+        assert_eq!(Store::open_read_only(&location).unwrap().1.project, project);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("k.archibald");
+    let k = kinds();
+    let refused = archibald_store::create_sqlite_at_format(&path, &k.project, FORMAT - 1);
+    assert!(
+        matches!(refused, Err(StoreError::Corrupt(_))),
+        "{refused:?}"
+    );
+    let refused = archibald_store::create_sqlite_at_format(&path, &project, FORMAT + 1);
+    assert!(refused.is_err());
+}

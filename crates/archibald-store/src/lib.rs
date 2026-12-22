@@ -623,6 +623,51 @@ impl Store {
 
 /// Recrée dans `dest` le schéma de `version`, puis y copie chaque table, d'un seul instantané.
 /// Sert pour PostgreSQL ; marche depuis n'importe quel moteur.
+/// Pour les tests des autres crates : crée en `path` (absent ou vide) un vrai projet SQLite au
+/// format `format`, tel qu'une version de l'époque l'aurait écrit (ses migrations, ses colonnes).
+/// Reste juste à chaque nouvelle migration. Refuse un projet que ce format ne sait pas exprimer.
+#[doc(hidden)]
+pub fn create_sqlite_at_format(
+    path: &Path,
+    project: &Project,
+    format: i64,
+) -> Result<(), StoreError> {
+    let count = usize::try_from(format)
+        .ok()
+        .filter(|n| (1..=schema::MIGRATIONS.len()).contains(n))
+        .ok_or_else(|| StoreError::Corrupt(format!("unknown format {format}")))?;
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > 0) {
+        return Err(StoreError::AlreadyExists);
+    }
+    let mut conn = Conn::open_sqlite(path, FileAccess::Create)?;
+    conn.batch("PRAGMA foreign_keys = ON")?;
+    conn.transaction(TxMode::Write, |c| {
+        for script in &schema::MIGRATIONS[..count] {
+            c.batch(script)?;
+        }
+        repo::initialize_legacy(c, project, now_ms())
+    })
+}
+
+/// Pour les tests des autres crates : réécrit le projet SQLite de `path` au format `format`
+/// ([`create_sqlite_at_format`]). L'historique et les transactions ne sont pas gardés.
+#[doc(hidden)]
+pub fn rewrite_sqlite_at_format(path: &Path, format: i64) -> Result<(), StoreError> {
+    let (store, snapshot) = Store::open_read_only(&Location::Sqlite(path.to_owned()))?;
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(StoreError::InvalidLocation(e.to_string()));
+            }
+            _ => {}
+        }
+    }
+    create_sqlite_at_format(path, &snapshot.project, format)
+}
+
 fn copy_to_sqlite(source: &mut Conn, version: i64, dest: &Path) -> Result<(), StoreError> {
     let mut options = std::fs::OpenOptions::new();
     options
@@ -755,148 +800,9 @@ mod tests {
         assert_eq!(loc.display_name(), "u@h:1/d");
     }
 
-    /// Écrit `project` comme le faisaient les versions 1 à 4 : seulement les colonnes qu'elles
-    /// connaissaient. Pas de champ de métadonnées (sa portée n'existe qu'à partir de V3).
+    /// Écrit `project` comme le faisait une version de l'époque, dans une base déjà migrée.
     fn write_legacy(c: &mut Conn, project: &Project) -> Result<(), StoreError> {
-        use archibald_core::{Entity, Passing, TypeRef, TypeSpec};
-        use sql::Value;
-        let t = |id: &dyn std::fmt::Display| Value::Text(id.to_string());
-        let ty = |spec: &TypeSpec| -> (Value, Option<archibald_core::ClassId>) {
-            match &spec.ty {
-                TypeRef::External(s) => (Value::Text(s.clone()), None),
-                TypeRef::Class(id) => (Value::Null, Some(*id)),
-                _ => (Value::Null, None),
-            }
-        };
-        let passing = |p: Passing| {
-            Value::from(match p {
-                Passing::Unspecified => "unspecified",
-                Passing::Copy => "copy",
-                Passing::Reference => "reference",
-            })
-        };
-        c.execute(
-            "INSERT INTO sync_state (id, revision, updated_at_ms) VALUES (1, 0, 42)",
-            &[],
-        )?;
-        for entity in project.entities() {
-            match entity {
-                Entity::System(s) => c.execute(
-                    "INSERT INTO systems (id, parent_id, is_root, name, description, \
-                     strict_dependencies, pos_x, pos_y) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    &[
-                        t(&s.id),
-                        s.parent.map(|p| p.to_string()).into(),
-                        s.parent.is_none().into(),
-                        s.name.as_str().into(),
-                        s.description.as_str().into(),
-                        s.strict_dependencies.into(),
-                        s.position.x.into(),
-                        s.position.y.into(),
-                    ],
-                )?,
-                Entity::Dependency(d) => c.execute(
-                    "INSERT INTO dependencies VALUES (?, ?, ?, ?)",
-                    &[
-                        t(&d.id),
-                        t(&d.from),
-                        t(&d.to),
-                        d.description.as_str().into(),
-                    ],
-                )?,
-                Entity::Class(k) => c.execute(
-                    "INSERT INTO classes VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    &[
-                        t(&k.id),
-                        t(&k.system),
-                        k.name.as_str().into(),
-                        k.description.as_str().into(),
-                        k.attributes_exhaustive.into(),
-                        k.methods_exhaustive.into(),
-                        k.position.x.into(),
-                        k.position.y.into(),
-                    ],
-                )?,
-                Entity::Attribute(a) => {
-                    let (external, class) = ty(&a.spec);
-                    c.execute(
-                        "INSERT INTO attributes VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        &[
-                            t(&a.id),
-                            t(&a.class),
-                            a.name.as_str().into(),
-                            a.description.as_str().into(),
-                            external,
-                            passing(a.spec.passing),
-                            a.order.into(),
-                        ],
-                    )?;
-                    if let Some(class) = class {
-                        c.execute(
-                            "INSERT INTO type_references (attribute_id, target_class_id) \
-                             VALUES (?, ?)",
-                            &[t(&a.id), t(&class)],
-                        )?;
-                    }
-                    0
-                }
-                Entity::Method(m) => c.execute(
-                    "INSERT INTO methods VALUES (?, ?, ?, ?, ?)",
-                    &[
-                        t(&m.id),
-                        t(&m.class),
-                        m.name.as_str().into(),
-                        m.description.as_str().into(),
-                        m.order.into(),
-                    ],
-                )?,
-                Entity::Parameter(p) => {
-                    let (external, class) = ty(&p.spec);
-                    c.execute(
-                        "INSERT INTO parameters VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        &[
-                            t(&p.id),
-                            t(&p.method),
-                            p.name.as_str().into(),
-                            p.description.as_str().into(),
-                            external,
-                            passing(p.spec.passing),
-                            p.order.into(),
-                        ],
-                    )?;
-                    if let Some(class) = class {
-                        c.execute(
-                            "INSERT INTO type_references (parameter_id, target_class_id) \
-                             VALUES (?, ?)",
-                            &[t(&p.id), t(&class)],
-                        )?;
-                    }
-                    0
-                }
-                Entity::ReturnValue(r) => {
-                    let (external, class) = ty(&r.spec);
-                    c.execute(
-                        "INSERT INTO return_values VALUES (?, ?, ?, ?)",
-                        &[
-                            t(&r.method),
-                            r.description.as_str().into(),
-                            external,
-                            passing(r.spec.passing),
-                        ],
-                    )?;
-                    if let Some(class) = class {
-                        c.execute(
-                            "INSERT INTO type_references (return_method_id, target_class_id) \
-                             VALUES (?, ?)",
-                            &[t(&r.method), t(&class)],
-                        )?;
-                    }
-                    0
-                }
-                other => panic!("absent des anciens formats : {other:?}"),
-            };
-        }
-        Ok(())
+        repo::initialize_legacy(c, project, 42)
     }
 
     /// Un projet écrit par une version au format 4 (genres, commentaires, liens, entrées et
