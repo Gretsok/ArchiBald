@@ -2,10 +2,11 @@
 //! s'adressent à l'IA.
 
 use crate::{
+    ResultForAi,
     ops::{CommitArgs, explicit_null, text_or_null},
-    refs::{Aliases, Kind, path_of, resolve, system_of},
-    schema::light,
-    session::{Outcome, Output, Reply, Session},
+    refs::{Aliases, Kind, path_of, resolve_reference, system_of},
+    schema::lightened,
+    session::{Reply, Session, ToolOutput},
     text::quoted,
     view,
 };
@@ -236,10 +237,8 @@ paid\", \"destination\": \"orders.paid\", \"inputs\": [{\"name\": \"order\", \"t
 #[serde(deny_unknown_fields)]
 struct OverviewArgs {
     /// Id or path of the system to show. Default: the whole project.
-    #[serde(default)]
     scope: Option<String>,
     /// How many levels of systems to open. Default: all. 0 shows the scope alone.
-    #[serde(default)]
     depth: Option<usize>,
 }
 
@@ -255,10 +254,8 @@ enum Format {
 #[serde(deny_unknown_fields)]
 struct SpecsArgs {
     /// Id or path of a system, e.g. "Billing" or "Billing/Invoicing". Default: the whole project.
-    #[serde(default)]
     scope: Option<String>,
     /// Default: markdown.
-    #[serde(default)]
     format: Option<Format>,
 }
 
@@ -268,7 +265,6 @@ struct SearchArgs {
     /// Words to find, all of them.
     query: String,
     /// Maximum number of results. Default: 30.
-    #[serde(default)]
     limit: Option<usize>,
 }
 
@@ -276,7 +272,6 @@ struct SearchArgs {
 #[serde(deny_unknown_fields)]
 struct PointsArgs {
     /// Id or path of a system, to only list what it contains. Default: the whole project.
-    #[serde(default)]
     scope: Option<String>,
 }
 
@@ -291,7 +286,6 @@ struct ReferencesArgs {
 #[serde(deny_unknown_fields)]
 struct DiagnosticsArgs {
     /// Id or path of a system, to only check it and its content. Default: the whole project.
-    #[serde(default)]
     scope: Option<String>,
 }
 
@@ -299,13 +293,10 @@ struct DiagnosticsArgs {
 #[serde(deny_unknown_fields)]
 struct HistoryArgs {
     /// Id of a transaction, or title of an open one. Default: the main version.
-    #[serde(default)]
     transaction: Option<String>,
     /// Main version only: show the commits before this revision.
-    #[serde(default)]
     before: Option<i64>,
     /// Main version only: maximum number of commits. Default: 20.
-    #[serde(default)]
     limit: Option<usize>,
 }
 
@@ -337,7 +328,6 @@ struct SwitchArgs {
 #[serde(deny_unknown_fields)]
 struct TransactionArgs {
     /// Id or title of an open transaction. Default: the current one.
-    #[serde(default)]
     transaction: Option<String>,
 }
 
@@ -345,7 +335,6 @@ struct TransactionArgs {
 #[serde(deny_unknown_fields)]
 struct ApplyArgs {
     /// Id or title of an open transaction. Default: the current one.
-    #[serde(default)]
     transaction: Option<String>,
     /// One choice per conflict, after get_diff or a refused call showed them.
     #[serde(default)]
@@ -393,7 +382,7 @@ impl Server {
         Ok(Self {
             session,
             access,
-            tools: Arc::new(tools(access)?),
+            tools: Arc::new(declare_tools(access)?),
         })
     }
 
@@ -419,7 +408,7 @@ impl Server {
     }
 }
 
-fn tools(access: Access) -> Result<Vec<Tool>, String> {
+fn declare_tools(access: Access) -> Result<Vec<Tool>, String> {
     fn tool<T: JsonSchema + 'static>(
         name: &'static str,
         title: &str,
@@ -428,7 +417,7 @@ fn tools(access: Access) -> Result<Vec<Tool>, String> {
     ) -> Result<Tool, String> {
         let hints = hints.open_world(false);
         Ok(
-            Tool::new(name, description, light(schema_for_input::<T>()?))
+            Tool::new(name, description, lightened(schema_for_input::<T>()?))
                 .with_title(title)
                 .with_annotations(hints),
         )
@@ -475,17 +464,17 @@ fn tools(access: Access) -> Result<Vec<Tool>, String> {
     Ok(tools)
 }
 
-fn scope_of(project: &Project, scope: Option<&str>) -> Result<SystemId, String> {
+fn find_system(project: &Project, scope: Option<&str>) -> Result<SystemId, String> {
     let Some(text) = scope else {
         return Ok(project.root());
     };
     let none = Aliases::new();
-    match resolve(project, &none, text, &[Kind::System]) {
+    match resolve_reference(project, &none, text, &[Kind::System]) {
         Ok(EntityId::System(id)) => Ok(id),
         Ok(_) => Err(format!("\"{text}\" is not a system.")),
         Err(e) => {
             // Viser une classe est naturel : dire aussitôt quel système la contient.
-            let inner = resolve(project, &none, text, &[Kind::Class]);
+            let inner = resolve_reference(project, &none, text, &[Kind::Class]);
             let system = inner.ok().and_then(|id| system_of(project, id));
             Err(match system {
                 Some(s) => {
@@ -498,79 +487,99 @@ fn scope_of(project: &Project, scope: Option<&str>) -> Result<SystemId, String> 
     }
 }
 
-fn parse<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
+fn parse_arguments<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
     serde_json::from_value(arguments).map_err(|e| format!("Invalid arguments: {e}."))
 }
 
 /// Lit les arguments puis répond ; une erreur de forme n'atteint pas la session.
-fn call(session: &mut Session, tool: &str, arguments: Value) -> Outcome<Output> {
+fn answer_tool_call(
+    session: &mut Session,
+    tool: &str,
+    arguments: Value,
+) -> ResultForAi<ToolOutput> {
     let lang = session.lang();
     match tool {
         "get_overview" => {
-            let args: OverviewArgs = parse(arguments)?;
+            let args: OverviewArgs = parse_arguments(arguments)?;
             let project = session.project();
-            let scope = scope_of(project, args.scope.as_deref())?;
-            Ok(Output::Text(view::overview(project, scope, args.depth)))
+            let scope = find_system(project, args.scope.as_deref())?;
+            Ok(ToolOutput::Text(view::overview(project, scope, args.depth)))
         }
         "get_specs" => {
-            let args: SpecsArgs = parse(arguments)?;
+            let args: SpecsArgs = parse_arguments(arguments)?;
             let project = session.project();
-            let scope = scope_of(project, args.scope.as_deref())?;
-            Ok(Output::Text(match args.format.unwrap_or_default() {
+            let scope = find_system(project, args.scope.as_deref())?;
+            Ok(ToolOutput::Text(match args.format.unwrap_or_default() {
                 Format::Markdown => archibald_export::to_markdown(project, scope, lang),
                 Format::Json => archibald_export::to_json(project, scope),
             }))
         }
         "search" => {
-            let args: SearchArgs = parse(arguments)?;
+            let args: SearchArgs = parse_arguments(arguments)?;
             if args.query.trim().is_empty() {
                 return Err("\"query\" must contain at least one word.".into());
             }
             let limit = args.limit.unwrap_or(30);
             let found = view::search(session.project(), &args.query, limit);
-            Ok(Output::Json(found))
+            Ok(ToolOutput::Json(found))
         }
         "get_entry_points" | "get_exit_points" => {
-            let args: PointsArgs = parse(arguments)?;
+            let args: PointsArgs = parse_arguments(arguments)?;
             let project = session.project();
-            let scope = scope_of(project, args.scope.as_deref())?;
-            Ok(Output::Text(match tool {
+            let scope = find_system(project, args.scope.as_deref())?;
+            Ok(ToolOutput::Text(match tool {
                 "get_entry_points" => view::entry_points(project, scope),
                 _ => view::exit_points(project, scope),
             }))
         }
         "get_references" => {
-            let args: ReferencesArgs = parse(arguments)?;
+            let args: ReferencesArgs = parse_arguments(arguments)?;
             let project = session.project();
-            let system = scope_of(project, Some(&args.system))?;
-            Ok(Output::Json(view::references(project, system)))
+            let system = find_system(project, Some(&args.system))?;
+            Ok(ToolOutput::Json(view::references_json(project, system)))
         }
         "get_diagnostics" => {
-            let args: DiagnosticsArgs = parse(arguments)?;
+            let args: DiagnosticsArgs = parse_arguments(arguments)?;
             let project = session.project();
-            let scope = scope_of(project, args.scope.as_deref())?;
-            Ok(Output::Json(view::diagnostics(project, scope, lang)))
+            let scope = find_system(project, args.scope.as_deref())?;
+            Ok(ToolOutput::Json(view::diagnostics_json(
+                project, scope, lang,
+            )))
         }
         "get_history" => {
-            let args: HistoryArgs = parse(arguments)?;
+            let args: HistoryArgs = parse_arguments(arguments)?;
             let limit = args.limit.unwrap_or(20);
-            session.history(args.transaction.as_deref(), args.before, limit)
+            session.describe_history(args.transaction.as_deref(), args.before, limit)
         }
-        "begin_transaction" => session.begin(&parse::<BeginArgs>(arguments)?.title),
-        "commit_changes" => session.commit(&parse(arguments)?),
-        "list_transactions" => session.list(parse::<ListArgs>(arguments)?.include_closed),
-        "switch_transaction" => {
-            session.switch(parse::<SwitchArgs>(arguments)?.transaction.as_deref())
+        "begin_transaction" => {
+            session.begin_transaction(&parse_arguments::<BeginArgs>(arguments)?.title)
         }
-        "get_diff" => session.diff(parse::<TransactionArgs>(arguments)?.transaction.as_deref()),
-        "submit_transaction" => {
-            session.submit(parse::<TransactionArgs>(arguments)?.transaction.as_deref())
+        "commit_changes" => session.commit_operations(&parse_arguments(arguments)?),
+        "list_transactions" => {
+            session.list_transactions(parse_arguments::<ListArgs>(arguments)?.include_closed)
         }
-        "discard_transaction" => {
-            session.discard(parse::<TransactionArgs>(arguments)?.transaction.as_deref())
-        }
+        "switch_transaction" => session.switch_transaction(
+            parse_arguments::<SwitchArgs>(arguments)?
+                .transaction
+                .as_deref(),
+        ),
+        "get_diff" => session.diff_transaction(
+            parse_arguments::<TransactionArgs>(arguments)?
+                .transaction
+                .as_deref(),
+        ),
+        "submit_transaction" => session.submit_transaction(
+            parse_arguments::<TransactionArgs>(arguments)?
+                .transaction
+                .as_deref(),
+        ),
+        "discard_transaction" => session.discard_transaction(
+            parse_arguments::<TransactionArgs>(arguments)?
+                .transaction
+                .as_deref(),
+        ),
         "apply_transaction" => {
-            let args: ApplyArgs = parse(arguments)?;
+            let args: ApplyArgs = parse_arguments(arguments)?;
             let choices = args.resolutions.into_iter().map(|c| {
                 let resolution = match c.keep {
                     Side::Main => Resolution::KeepTarget,
@@ -579,19 +588,19 @@ fn call(session: &mut Session, tool: &str, arguments: Value) -> Outcome<Output> 
                 (c.conflict, resolution)
             });
             let choices: Vec<_> = choices.collect();
-            session.apply(args.transaction.as_deref(), &choices)
+            session.apply_transaction(args.transaction.as_deref(), &choices)
         }
         other => Err(format!("Unknown tool \"{other}\".")),
     }
 }
 
 /// Le contenu d'abord, seul dans son bloc : un JSON doit rester lisible par un programme.
-fn to_result(reply: Reply<Output>) -> CallToolResult {
+fn to_tool_result(reply: Reply<ToolOutput>) -> CallToolResult {
     let mut result = match reply.result {
-        Ok(Output::Text(text)) => CallToolResult::success(vec![ContentBlock::text(text)]),
-        Ok(Output::Json(mut value)) => {
+        Ok(ToolOutput::Text(text)) => CallToolResult::success(vec![ContentBlock::text(text)]),
+        Ok(ToolOutput::Json(mut value)) => {
             // Certains clients ne montrent que le contenu structuré.
-            value["viewing"] = reply.viewing.as_str().into();
+            value["viewing"] = reply.viewed_version.as_str().into();
             if !reply.news.is_empty() {
                 value["news"] = json!(reply.news);
             }
@@ -599,8 +608,8 @@ fn to_result(reply: Reply<Output>) -> CallToolResult {
         }
         Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
     };
-    if !reply.viewing.is_empty() {
-        let viewing = format!("Viewing {}.", reply.viewing);
+    if !reply.viewed_version.is_empty() {
+        let viewing = format!("Viewing {}.", reply.viewed_version);
         result.content.push(ContentBlock::text(viewing));
     }
     result
@@ -610,14 +619,14 @@ fn to_result(reply: Reply<Output>) -> CallToolResult {
 }
 
 /// `archibald://specs` ou `archibald://specs/<id>`.
-fn read_specs(session: &Session, uri: &str) -> Outcome<String> {
+fn read_specs_resource(session: &Session, uri: &str) -> ResultForAi<String> {
     let scope = match uri.strip_prefix(SPECS_URI) {
         Some("") => None,
         Some(rest) if rest.starts_with('/') => Some(&rest[1..]),
         _ => return Err(format!("unknown resource \"{uri}\"")),
     };
     let project = session.project();
-    let scope = scope_of(project, scope)?;
+    let scope = find_system(project, scope)?;
     Ok(archibald_export::to_markdown(
         project,
         scope,
@@ -625,7 +634,7 @@ fn read_specs(session: &Session, uri: &str) -> Outcome<String> {
     ))
 }
 
-fn resources(project: &Project) -> Vec<Resource> {
+fn list_specs_resources(project: &Project) -> Vec<Resource> {
     let resource = |uri: String, name: &str, description: String| {
         Resource::new(uri, name)
             .with_description(description)
@@ -633,12 +642,12 @@ fn resources(project: &Project) -> Vec<Resource> {
     };
     let whole = resource(
         SPECS_URI.into(),
-        &view::shown(project.name()),
+        &view::display_name(project.name()),
         "Complete specs of the project.".into(),
     );
     let parts = project.child_systems(project.root()).map(|s| {
         let uri = format!("{SPECS_URI}/{}", s.id);
-        let name = view::shown(&s.name);
+        let name = view::display_name(&s.name);
         resource(
             uri,
             &name,
@@ -689,10 +698,10 @@ impl ServerHandler for Server {
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let reply = self
             .with_session(&context, move |session| {
-                session.run(|session| call(session, &name, arguments))
+                session.answer(|session| answer_tool_call(session, &name, arguments))
             })
             .await?;
-        Ok(to_result(reply).into())
+        Ok(to_tool_result(reply).into())
     }
 
     async fn list_resources(
@@ -700,7 +709,9 @@ impl ServerHandler for Server {
         _: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        let list = |session: &mut Session| session.peek(|s| Ok(resources(s.project())));
+        let list = |session: &mut Session| {
+            session.answer_without_news(|s| Ok(list_specs_resources(s.project())))
+        };
         let reply = self.with_session(&context, list).await?;
         let resources = reply.result;
         let resources = resources.map_err(|e| ErrorData::internal_error(e, None))?;
@@ -724,12 +735,14 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let uri = request.uri.clone();
-        let read = move |session: &mut Session| session.peek(|s| read_specs(s, &uri));
+        let read = move |session: &mut Session| {
+            session.answer_without_news(|s| read_specs_resource(s, &uri))
+        };
         let reply = self.with_session(&context, read).await?;
         let specs = reply
             .result
             .map_err(|e| ErrorData::resource_not_found(e, None))?;
-        let text = format!("> Version: {}.\n\n{specs}", reply.viewing);
+        let text = format!("> Version: {}.\n\n{specs}", reply.viewed_version);
         let contents = ResourceContents::text(text, request.uri).with_mime_type("text/markdown");
         Ok(ReadResourceResult::new(vec![contents]).into())
     }

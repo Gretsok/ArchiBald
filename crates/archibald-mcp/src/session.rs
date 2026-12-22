@@ -2,9 +2,9 @@
 //! n'écrit que dans une transaction ; la base tranche si quelqu'un d'autre écrit au même moment.
 
 use crate::{
-    diff,
-    ops::{Operation, RawCommitArgs, op_name, parse_operations},
-    plan::{self, Plan},
+    ResultForAi, diff,
+    ops::{CommitArgs, Operation, operation_name, parse_operations},
+    plan::{CommitPlan, plan_operations},
     refs::{describe_entity, path_of},
     text::{one_line, quoted},
     view,
@@ -20,18 +20,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-/// Erreur destinée à l'IA : elle dit ce qui s'est passé et quoi faire.
-pub type Outcome<T> = Result<T, String>;
-
-pub enum Output {
+pub enum ToolOutput {
     Text(String),
     Json(Value),
 }
 
 pub struct Reply<T> {
-    pub result: Outcome<T>,
+    pub result: ResultForAi<T>,
     /// Version sur laquelle porte la réponse. Vide si la base est illisible.
-    pub viewing: String,
+    pub viewed_version: String,
     /// Ce que d'autres ont changé depuis l'appel précédent.
     pub news: Vec<String>,
 }
@@ -43,11 +40,12 @@ pub struct Session {
     /// Transaction courante, propre à ce processus.
     current: Option<TransactionSnapshot>,
     /// Derniers états annoncés à l'IA : version principale, et projet sur lequel elle travaille.
-    seen_main: Project,
-    seen: Project,
+    /// La différence avec l'état relu donne les nouvelles à lui transmettre.
+    announced_main: Project,
+    announced_project: Project,
     news: Vec<String>,
     /// La transaction courante a été fermée par quelqu'un d'autre pendant cet appel.
-    closed: bool,
+    closed_by_someone_else: bool,
     lang: Lang,
     read_only: bool,
     /// Faux pour un projet en base de données : un chemin local n'y mène nulle part.
@@ -55,15 +53,15 @@ pub struct Session {
     author: String,
     /// Simule un autre poste qui écrit entre la lecture et l'écriture.
     #[cfg(test)]
-    rival: Option<Box<dyn FnMut() + Send>>,
+    concurrent_writer: Option<Box<dyn FnMut() + Send>>,
 }
 
 /// Essais quand un autre poste écrit au même moment.
-const ATTEMPTS: usize = 3;
-const BUSY: &str = "Someone else keeps modifying the project at the same time and this call could \
+const MAX_ATTEMPTS: usize = 3;
+const TOO_MANY_CONCURRENT_WRITES: &str = "Someone else keeps modifying the project at the same time and this call could \
                     not go through. Nothing was written; send it again.";
 
-fn explain(error: StoreError) -> String {
+fn explain_store_error(error: StoreError) -> String {
     match error {
         StoreError::TransactionNotFound => {
             "No such transaction. Use list_transactions to see the open ones.".into()
@@ -82,7 +80,7 @@ fn is_open(transaction: &Transaction) -> bool {
     )
 }
 
-fn status(transaction: &Transaction) -> &'static str {
+fn status_label(transaction: &Transaction) -> &'static str {
     match transaction.status {
         TransactionStatus::Open => "open",
         TransactionStatus::Submitted => "submitted",
@@ -91,7 +89,7 @@ fn status(transaction: &Transaction) -> &'static str {
     }
 }
 
-fn ago(at_ms: i64) -> String {
+fn elapsed_since(at_ms: i64) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
     let minutes = now.saturating_sub(at_ms).max(0) / 60_000;
@@ -107,19 +105,19 @@ impl Session {
     pub fn new(store: Store, main: Snapshot, lang: Lang, read_only: bool) -> Self {
         Self {
             store,
-            seen_main: main.project.clone(),
-            seen: main.project.clone(),
+            announced_main: main.project.clone(),
+            announced_project: main.project.clone(),
             main,
             pulse: None,
             current: None,
             news: Vec::new(),
-            closed: false,
+            closed_by_someone_else: false,
             lang,
             read_only,
             local_paths: true,
             author: "AI".into(),
             #[cfg(test)]
-            rival: None,
+            concurrent_writer: None,
         }
     }
 
@@ -144,34 +142,38 @@ impl Session {
         self.lang
     }
 
-    /// Comme [`Session::run`], pour une réponse sans place pour les nouvelles : elles attendent
+    /// Comme [`Session::answer`], pour une réponse sans place pour les nouvelles : elles attendent
     /// l'appel suivant.
-    pub fn peek<T>(&mut self, work: impl FnOnce(&mut Self) -> Outcome<T>) -> Reply<T> {
-        let mut reply = self.run(work);
+    pub fn answer_without_news<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> ResultForAi<T>,
+    ) -> Reply<T> {
+        let mut reply = self.answer(work);
         self.news = std::mem::take(&mut reply.news);
         reply
     }
 
-    /// Répond à un appel sur l'état à jour.
-    pub fn run<T>(&mut self, work: impl FnOnce(&mut Self) -> Outcome<T>) -> Reply<T> {
-        self.closed = false;
-        if let Err(e) = self.refresh() {
+    /// Répond à un appel sur l'état relu dans la base, et joint à la réponse ce que d'autres ont
+    /// changé entre-temps.
+    pub fn answer<T>(&mut self, work: impl FnOnce(&mut Self) -> ResultForAi<T>) -> Reply<T> {
+        self.closed_by_someone_else = false;
+        if let Err(e) = self.reload_and_note_news() {
             return Reply {
                 result: Err(e),
-                viewing: String::new(),
+                viewed_version: String::new(),
                 news: Vec::new(),
             };
         }
         let result = work(self);
         Reply {
             result,
-            viewing: self.viewing(),
+            viewed_version: self.viewed_version(),
             news: std::mem::take(&mut self.news),
         }
     }
 
     /// Recharge ce qui a changé et note les nouvelles à transmettre à l'IA.
-    fn refresh(&mut self) -> Outcome<()> {
+    fn reload_and_note_news(&mut self) -> ResultForAi {
         let unavailable =
             |e: StoreError| format!("The project database cannot be read: {e}. Try again.");
         let pulse = self.store.pulse().map_err(unavailable)?;
@@ -190,38 +192,38 @@ impl Session {
                     "Your transaction {} was {} by someone else. You are back on the main \
                      version.",
                     quoted(&fresh.transaction.signature.message),
-                    status(&fresh.transaction)
+                    status_label(&fresh.transaction)
                 ));
-                self.closed = true;
-                self.leave();
+                self.closed_by_someone_else = true;
+                self.return_to_main_version();
             }
         }
         self.pulse = Some(pulse);
-        self.announce();
+        self.note_news();
         Ok(())
     }
 
-    fn leave(&mut self) {
+    fn return_to_main_version(&mut self) {
         self.current = None;
-        // Ce qui a changé dans la version principale reste annoncé par `seen_main`.
-        self.seen = self.seen_main.clone();
+        // Ce qui a changé dans la version principale reste annoncé par `announced_main`.
+        self.announced_project = self.announced_main.clone();
     }
 
-    fn enter(&mut self, transaction: TransactionSnapshot) {
-        self.seen = transaction.project.clone();
+    fn make_current(&mut self, transaction: TransactionSnapshot) {
+        self.announced_project = transaction.project.clone();
         self.current = Some(transaction);
     }
 
-    fn announce(&mut self) {
+    fn note_news(&mut self) {
         let moved = |seen: &Project, now: &Project| {
             let changes = if seen == now {
                 Vec::new()
             } else {
-                view::changes(seen, now)
+                view::describe_differences(seen, now)
             };
             (!changes.is_empty()).then_some(changes)
         };
-        if let Some(changes) = moved(&self.seen_main, &self.main.project) {
+        if let Some(changes) = moved(&self.announced_main, &self.main.project) {
             let number = self.main.revision.number;
             let effect = if self.current.is_some() {
                 " Your transaction does not include these changes; get_diff shows how it fits \
@@ -229,7 +231,7 @@ impl Session {
             } else {
                 ""
             };
-            self.news.push(bulleted(
+            self.news.push(bulleted_list(
                 &format!(
                     "The main version advanced to revision {number} since your previous \
                      call.{effect}"
@@ -238,19 +240,19 @@ impl Session {
             ));
         }
         if self.current.is_some()
-            && let Some(changes) = moved(&self.seen, self.project())
+            && let Some(changes) = moved(&self.announced_project, self.project())
         {
-            self.news.push(bulleted(
+            self.news.push(bulleted_list(
                 "Someone else wrote in your transaction since your previous call.",
                 &changes,
             ));
         }
-        self.seen_main = self.main.project.clone();
-        self.seen = self.project().clone();
+        self.announced_main = self.main.project.clone();
+        self.announced_project = self.project().clone();
     }
 
     /// Phrase jointe à chaque réponse.
-    fn viewing(&self) -> String {
+    fn viewed_version(&self) -> String {
         let main = self.main.revision.number;
         let Some(current) = &self.current else {
             let hint = if self.read_only {
@@ -270,7 +272,7 @@ impl Session {
             "transaction {} ({}, {}, {} commits, started from main revision {}{behind})",
             quoted(&t.signature.message),
             t.id.0,
-            status(t),
+            status_label(t),
             t.commits,
             t.base.number
         )
@@ -286,55 +288,58 @@ impl Session {
         }
     }
 
-    pub fn begin(&mut self, title: &str) -> Outcome<Output> {
-        let title = required(title, "title")?;
+    pub fn begin_transaction(&mut self, title: &str) -> ResultForAi<ToolOutput> {
+        let title = non_empty_line(title, "title")?;
         let left = self.current.as_ref();
         let left = left.map(|t| one_line(&t.transaction.signature.message, 200));
-        self.open(&title)?;
-        let mut report = json!({ "opened": self.transaction_json() });
+        self.open_transaction(&title)?;
+        let mut report = json!({ "opened": self.current_transaction_json() });
         if let Some(left) = left {
             report["left_open"] = left.into();
         }
-        Ok(Output::Json(report))
+        Ok(ToolOutput::Json(report))
     }
 
-    fn open(&mut self, title: &str) -> Outcome<()> {
+    fn open_transaction(&mut self, title: &str) -> ResultForAi {
         let signature = self.signature(title);
-        let transaction = self.store.begin(&signature).map_err(explain)?;
-        self.enter(transaction);
+        let transaction = self.store.begin(&signature).map_err(explain_store_error)?;
+        self.make_current(transaction);
         Ok(())
     }
 
-    fn transaction_json(&self) -> Value {
+    fn current_transaction_json(&self) -> Value {
         let current = self.current.as_ref();
-        current.map_or(Value::Null, |t| self.describe(&t.transaction))
+        current.map_or(Value::Null, |t| self.transaction_json(&t.transaction))
     }
 
-    fn describe(&self, t: &Transaction) -> Value {
+    fn transaction_json(&self, t: &Transaction) -> Value {
         json!({
             "id": t.id.0.to_string(),
             "title": one_line(&t.signature.message, 200),
             "author": one_line(&t.signature.author, 60),
             "by_ai": t.signature.by_ai,
-            "status": status(t),
+            "status": status_label(t),
             "commits": t.commits,
             "base_revision": t.base.number,
-            "updated": ago(t.updated_at_ms),
+            "updated": elapsed_since(t.updated_at_ms),
             "current": self.current.as_ref().is_some_and(|c| c.transaction.id == t.id),
         })
     }
 
-    pub fn list(&mut self, closed: bool) -> Outcome<Output> {
-        let all = self.store.transactions(closed).map_err(explain)?;
-        let all: Vec<_> = all.iter().map(|t| self.describe(t)).collect();
-        Ok(Output::Json(json!({
+    pub fn list_transactions(&mut self, closed: bool) -> ResultForAi<ToolOutput> {
+        let all = self
+            .store
+            .transactions(closed)
+            .map_err(explain_store_error)?;
+        let all: Vec<_> = all.iter().map(|t| self.transaction_json(t)).collect();
+        Ok(ToolOutput::Json(json!({
             "main_revision": self.main.revision.number,
             "transactions": all,
         })))
     }
 
     /// Transaction désignée par son identifiant ou son titre ; la courante par défaut.
-    fn find(&mut self, reference: Option<&str>) -> Outcome<TransactionSnapshot> {
+    fn find_transaction(&mut self, reference: Option<&str>) -> ResultForAi<TransactionSnapshot> {
         let Some(text) = reference.map(str::trim) else {
             return self.current.clone().ok_or_else(|| {
                 "There is no current transaction. Give \"transaction\", or use \
@@ -345,14 +350,17 @@ impl Session {
         let id = match Uuid::parse_str(text) {
             Ok(id) => TransactionId(id),
             Err(_) => {
-                let open = self.store.transactions(false).map_err(explain)?;
+                let open = self
+                    .store
+                    .transactions(false)
+                    .map_err(explain_store_error)?;
                 let mut named = open.iter().filter(|t| {
                     let title = &t.signature.message;
                     title == text || one_line(title, 200) == text
                 });
                 match (named.next(), named.next()) {
                     (Some(t), None) => t.id,
-                    (None, _) => return Err(explain(StoreError::TransactionNotFound)),
+                    (None, _) => return Err(explain_store_error(StoreError::TransactionNotFound)),
                     _ => {
                         return Err(format!(
                             "Several open transactions are titled \"{text}\"; use an id from \
@@ -362,25 +370,27 @@ impl Session {
                 }
             }
         };
-        self.store.transaction(id).map_err(explain)
+        self.store.transaction(id).map_err(explain_store_error)
     }
 
-    pub fn switch(&mut self, reference: Option<&str>) -> Outcome<Output> {
+    pub fn switch_transaction(&mut self, reference: Option<&str>) -> ResultForAi<ToolOutput> {
         match reference {
-            None => self.leave(),
+            None => self.return_to_main_version(),
             Some(_) => {
-                let found = self.find(reference)?;
+                let found = self.find_transaction(reference)?;
                 if !is_open(&found.transaction) {
-                    return Err(explain(StoreError::TransactionClosed));
+                    return Err(explain_store_error(StoreError::TransactionClosed));
                 }
-                self.enter(found);
+                self.make_current(found);
             }
         }
-        Ok(Output::Json(json!({ "current": self.transaction_json() })))
+        Ok(ToolOutput::Json(
+            json!({ "current": self.current_transaction_json() }),
+        ))
     }
 
-    pub fn diff(&mut self, reference: Option<&str>) -> Outcome<Output> {
-        let transaction = self.find(reference)?;
+    pub fn diff_transaction(&mut self, reference: Option<&str>) -> ResultForAi<ToolOutput> {
+        let transaction = self.find_transaction(reference)?;
         let main = &self.main.project;
         let names = [main, &transaction.project, &transaction.base];
         let (changes, conflicts) = match merge(main, &transaction.changes, &Resolutions::new()) {
@@ -388,43 +398,40 @@ impl Session {
             Err(conflicts) => (transaction.changes.clone(), conflicts),
         };
         // Une suppression se lit sous son ancien nom, le reste sous le nouveau.
-        let mut report = diff::changes(&[&transaction.project, main, &transaction.base], &changes);
-        report["transaction"] = self.describe(&transaction.transaction);
+        let mut report =
+            diff::changes_json(&[&transaction.project, main, &transaction.base], &changes);
+        report["transaction"] = self.transaction_json(&transaction.transaction);
         report["applies_cleanly"] = conflicts.is_empty().into();
         if !conflicts.is_empty() {
-            report["conflicts"] = diff::conflicts(&names, &conflicts);
+            report["conflicts"] = diff::conflicts_json(&names, &conflicts);
         }
-        Ok(Output::Json(report))
+        Ok(ToolOutput::Json(report))
     }
 
-    pub fn submit(&mut self, reference: Option<&str>) -> Outcome<Output> {
-        let found = self.find(reference)?;
-        Self::only_by_ai(&found.transaction, "submit")?;
+    pub fn submit_transaction(&mut self, reference: Option<&str>) -> ResultForAi<ToolOutput> {
+        let found = self.find_transaction(reference)?;
+        Self::ensure_opened_by_ai(&found.transaction, "submit")?;
         if found.transaction.commits == 0 {
             return Err("This transaction has no commit: there is nothing to submit.".into());
         }
         let submitted = self.store.submit(found.transaction.id);
-        let submitted = submitted.map_err(explain)?;
+        let submitted = submitted.map_err(explain_store_error)?;
         let clean = merge(&self.main.project, &found.changes, &Resolutions::new()).is_ok();
-        self.update(&submitted);
-        Ok(Output::Json(json!({
-            "submitted": self.describe(&submitted),
+        if let Some(current) = &mut self.current
+            && current.transaction.id == submitted.id
+        {
+            current.transaction = submitted.clone();
+        }
+        Ok(ToolOutput::Json(json!({
+            "submitted": self.transaction_json(&submitted),
             "applies_cleanly": clean,
             "next": "Tell the user that this transaction is ready: they review and apply it in \
                      ArchiBald.",
         })))
     }
 
-    fn update(&mut self, transaction: &Transaction) {
-        if let Some(current) = &mut self.current
-            && current.transaction.id == transaction.id
-        {
-            current.transaction = transaction.clone();
-        }
-    }
-
     /// Le travail de l'utilisateur n'appartient qu'à lui : l'IA ne le jette ni ne l'applique.
-    fn only_by_ai(transaction: &Transaction, verb: &str) -> Outcome<()> {
+    fn ensure_opened_by_ai(transaction: &Transaction, verb: &str) -> ResultForAi {
         if transaction.signature.by_ai {
             return Ok(());
         }
@@ -440,29 +447,29 @@ impl Session {
             .as_ref()
             .is_some_and(|c| c.transaction.id == id)
         {
-            self.leave();
+            self.return_to_main_version();
         }
     }
 
-    pub fn discard(&mut self, reference: Option<&str>) -> Outcome<Output> {
-        let found = self.find(reference)?.transaction;
-        Self::only_by_ai(&found, "discard")?;
-        let discarded = self.store.discard(found.id).map_err(explain)?;
+    pub fn discard_transaction(&mut self, reference: Option<&str>) -> ResultForAi<ToolOutput> {
+        let found = self.find_transaction(reference)?.transaction;
+        Self::ensure_opened_by_ai(&found, "discard")?;
+        let discarded = self.store.discard(found.id).map_err(explain_store_error)?;
         self.leave_if_current(found.id);
-        Ok(Output::Json(
-            json!({ "discarded": self.describe(&discarded) }),
+        Ok(ToolOutput::Json(
+            json!({ "discarded": self.transaction_json(&discarded) }),
         ))
     }
 
-    /// `choices` : clé de conflit donnée par [`Session::diff`] et côté à garder.
-    pub fn apply(
+    /// `choices` : clé de conflit donnée par [`Session::diff_transaction`] et côté à garder.
+    pub fn apply_transaction(
         &mut self,
         reference: Option<&str>,
         choices: &[(String, Resolution)],
-    ) -> Outcome<Output> {
+    ) -> ResultForAi<ToolOutput> {
         let mut resolutions = Resolutions::new();
         for (key, resolution) in choices {
-            let entity = diff::parse_key(key).ok_or_else(|| {
+            let entity = diff::parse_conflict_key(key).ok_or_else(|| {
                 format!(
                     "\"{key}\" is not a conflict. Copy the \"conflict\" value given by get_diff."
                 )
@@ -470,12 +477,12 @@ impl Session {
             resolutions.insert(entity, *resolution);
         }
         let mut known = None;
-        for _ in 0..ATTEMPTS {
-            let found = self.find(reference)?;
+        for _ in 0..MAX_ATTEMPTS {
+            let found = self.find_transaction(reference)?;
             let transaction = &found.transaction;
-            Self::only_by_ai(transaction, "apply")?;
+            Self::ensure_opened_by_ai(transaction, "apply")?;
             if !is_open(transaction) {
-                return Err(explain(StoreError::TransactionClosed));
+                return Err(explain_store_error(StoreError::TransactionClosed));
             }
             if transaction.commits == 0 {
                 return Err("This transaction has no commit: there is nothing to apply.".into());
@@ -497,7 +504,7 @@ impl Session {
                 Ok(merged) => merged,
                 Err(conflicts) => {
                     let names = [main, &found.project, &found.base];
-                    let list = diff::conflicts(&names, &conflicts);
+                    let list = diff::conflicts_json(&names, &conflicts);
                     return Err(format!(
                         "The main version and the transaction disagree. Nothing was applied. \
                          Send the call again with, in \"resolutions\", one \
@@ -508,42 +515,42 @@ impl Session {
                 }
             };
             #[cfg(test)]
-            self.interfere();
+            self.simulate_concurrent_write();
             let signature = self.signature("");
             let (id, commits) = (transaction.id, transaction.commits);
             let expected = self.main.revision;
             match self.store.apply(id, commits, expected, &merged, &signature) {
                 Ok(commit) => {
                     let names = [&found.project, &self.main.project, &found.base];
-                    let mut report = diff::changes(&names, &merged);
+                    let mut report = diff::changes_json(&names, &merged);
                     report["applied"] = one_line(&transaction.signature.message, 200).into();
                     report["revision"] = commit.after.number.into();
                     // En cas d'échec, le prochain appel relira : l'écriture, elle, a abouti.
                     if let Ok(main) = self.store.load() {
-                        self.seen_main = main.project.clone();
+                        self.announced_main = main.project.clone();
                         self.main = main;
                     }
                     self.leave_if_current(id);
-                    return Ok(Output::Json(report));
+                    return Ok(ToolOutput::Json(report));
                 }
                 Err(
                     StoreError::Stale { .. }
                     | StoreError::TransactionStale { .. }
                     | StoreError::Conflict(_),
-                ) => self.refresh()?,
-                Err(e) => return Err(explain(e)),
+                ) => self.reload_and_note_news()?,
+                Err(e) => return Err(explain_store_error(e)),
             }
         }
-        Err(BUSY.into())
+        Err(TOO_MANY_CONCURRENT_WRITES.into())
     }
 
     /// Commits de la version principale, ou d'une transaction du plus ancien au plus récent.
-    pub fn history(
+    pub fn describe_history(
         &mut self,
         transaction: Option<&str>,
         before: Option<i64>,
         limit: usize,
-    ) -> Outcome<Output> {
+    ) -> ResultForAi<ToolOutput> {
         // Chaque histoire emploie d'abord les noms de sa version.
         let names = match transaction {
             Some(_) => [self.project(), &self.main.project],
@@ -552,59 +559,59 @@ impl Session {
         let names = names.map(Clone::clone);
         let (of, log) = match transaction {
             Some(_) => {
-                let found = self.find(transaction)?;
+                let found = self.find_transaction(transaction)?;
                 let log = self.store.transaction_log(found.transaction.id);
-                (self.describe(&found.transaction), log)
+                (self.transaction_json(&found.transaction), log)
             }
             None => ("main".into(), self.store.history(before, limit)),
         };
-        let log = log.map_err(explain)?;
+        let log = log.map_err(explain_store_error)?;
         let commits: Vec<_> = log
             .iter()
             .map(|c| commit_json(c, &names.each_ref()))
             .collect();
-        Ok(Output::Json(json!({ "of": of, "commits": commits })))
+        Ok(ToolOutput::Json(json!({ "of": of, "commits": commits })))
     }
 
     // --- Écriture ---
 
-    pub fn commit(&mut self, args: &RawCommitArgs) -> Outcome<Output> {
-        let message = required(&args.message, "message")?;
-        let names = args.operations.iter().map(op_name);
+    pub fn commit_operations(&mut self, args: &CommitArgs) -> ResultForAi<ToolOutput> {
+        let message = non_empty_line(&args.message, "message")?;
+        let names = args.operations.iter().map(operation_name);
         let operations = parse_operations(&args.operations).map_err(|e| e.to_string())?;
         let operations: Vec<_> = names.zip(operations).collect();
         let had_transaction = self.current.is_some();
-        for _ in 0..ATTEMPTS {
+        for _ in 0..MAX_ATTEMPTS {
             // En rouvrir une d'office passerait outre la décision de l'utilisateur.
-            if self.closed {
+            if self.closed_by_someone_else {
                 return Err(
                     "Nothing was written: your transaction is closed. Check the main \
                             version, then send the call again to open a new transaction."
                         .into(),
                 );
             }
-            if let Some(mut report) = self.attempt(&operations, &message, args)? {
+            if let Some(mut report) = self.try_commit(&operations, &message, args)? {
                 if !had_transaction && self.current.is_some() {
-                    report["opened_transaction"] = self.transaction_json();
+                    report["opened_transaction"] = self.current_transaction_json();
                 }
-                return Ok(Output::Json(report));
+                return Ok(ToolOutput::Json(report));
             }
-            self.refresh()?;
+            self.reload_and_note_news()?;
         }
-        Err(BUSY.into())
+        Err(TOO_MANY_CONCURRENT_WRITES.into())
     }
 
     /// Un essai sur l'état frais ; `None` s'il faut recommencer parce qu'un autre a écrit.
-    fn attempt(
+    fn try_commit(
         &mut self,
         operations: &[(String, Operation)],
         message: &str,
-        args: &RawCommitArgs,
-    ) -> Outcome<Option<Value>> {
+        args: &CommitArgs,
+    ) -> ResultForAi<Option<Value>> {
         let before = self.project();
-        let plan = plan::plan_with(before, operations, self.local_paths);
+        let plan = plan_operations(before, operations, self.local_paths);
         let plan = plan.map_err(|e| e.to_string())?;
-        let cascade = cascade(before, &plan.after, &plan);
+        let cascade = unnamed_deletions(before, &plan.after, &plan);
         if !cascade.is_empty() && !args.confirm_cascade && !args.dry_run {
             let lines = cascade.iter().map(|&id| describe_entity(before, id));
             let lines: Vec<_> = lines.collect();
@@ -618,7 +625,7 @@ impl Session {
         }
         // Un aller-retour dans la liste d'opérations ne mérite pas un commit.
         let unchanged = plan.after == *before;
-        let mut report = report(before, &plan.after, &plan, &cascade, self.lang);
+        let mut report = commit_report(before, &plan.after, &plan, &cascade, self.lang);
         report["written"] = (!args.dry_run && !unchanged).into();
         if unchanged {
             report["note"] = "These operations change nothing: the project is already like \
@@ -641,13 +648,13 @@ impl Session {
 
         let opening = self.current.is_none();
         if opening {
-            self.open(message)?;
+            self.open_transaction(message)?;
         }
         #[cfg(test)]
-        self.interfere();
+        self.simulate_concurrent_write();
         let signature = self.signature(message);
         let Some(current) = &mut self.current else {
-            return Err(BUSY.into());
+            return Err(TOO_MANY_CONCURRENT_WRITES.into());
         };
         if opening && current.transaction.base.number != self.main.revision.number {
             // La version principale a avancé juste avant l'ouverture : le plan est à refaire.
@@ -662,7 +669,7 @@ impl Session {
                 // Le contenu net sera relu au prochain appel, le compteur ayant changé.
                 current.transaction = transaction;
                 current.project = plan.after;
-                self.seen = current.project.clone();
+                self.announced_project = current.project.clone();
                 report["commits"] = current.transaction.commits.into();
                 Ok(Some(report))
             }
@@ -671,14 +678,14 @@ impl Session {
                 | StoreError::TransactionClosed
                 | StoreError::Conflict(_),
             ) => Ok(None),
-            Err(e) => Err(explain(e)),
+            Err(e) => Err(explain_store_error(e)),
         }
     }
 
     #[cfg(test)]
-    fn interfere(&mut self) {
-        if let Some(rival) = &mut self.rival {
-            rival();
+    fn simulate_concurrent_write(&mut self) {
+        if let Some(concurrent_writer) = &mut self.concurrent_writer {
+            concurrent_writer();
         }
     }
 }
@@ -686,7 +693,7 @@ impl Session {
 fn commit_json(commit: &LoggedCommit, names: &[&Project]) -> Value {
     const SHOWN: usize = 15;
     let net = commit.changes.net();
-    let mut changes = view::change_lines(&net, names);
+    let mut changes = view::describe_changes(&net, names);
     if changes.len() > SHOWN {
         let hidden = changes.len() - SHOWN;
         changes.truncate(SHOWN);
@@ -696,7 +703,7 @@ fn commit_json(commit: &LoggedCommit, names: &[&Project]) -> Value {
         "message": one_line(&commit.signature.message, 200),
         "author": one_line(&commit.signature.author, 60),
         "by_ai": commit.signature.by_ai,
-        "when": ago(commit.created_at_ms),
+        "when": elapsed_since(commit.created_at_ms),
         "changes": changes,
     });
     if let Some(revision) = commit.revision {
@@ -708,14 +715,14 @@ fn commit_json(commit: &LoggedCommit, names: &[&Project]) -> Value {
     out
 }
 
-fn required(text: &str, name: &str) -> Outcome<String> {
+fn non_empty_line(text: &str, name: &str) -> ResultForAi<String> {
     match one_line(text, 200) {
         text if text.is_empty() => Err(format!("\"{name}\" must not be empty.")),
         text => Ok(text),
     }
 }
 
-fn bulleted(title: &str, lines: &[String]) -> String {
+fn bulleted_list(title: &str, lines: &[String]) -> String {
     const SHOWN: usize = 20;
     let mut text = title.to_owned();
     for line in lines.iter().take(SHOWN) {
@@ -729,7 +736,7 @@ fn bulleted(title: &str, lines: &[String]) -> String {
 }
 
 /// Éléments existants supprimés sans avoir été nommés par l'IA.
-fn cascade(before: &Project, after: &Project, plan: &Plan) -> Vec<EntityId> {
+fn unnamed_deletions(before: &Project, after: &Project, plan: &CommitPlan) -> Vec<EntityId> {
     before
         .entities()
         .iter()
@@ -739,7 +746,7 @@ fn cascade(before: &Project, after: &Project, plan: &Plan) -> Vec<EntityId> {
 }
 
 /// Couples de systèmes reliés par au moins un type, entrées et sorties comprises.
-fn typed_links(project: &Project) -> BTreeSet<(SystemId, SystemId)> {
+fn systems_linked_by_types(project: &Project) -> BTreeSet<(SystemId, SystemId)> {
     let system = |class| project.class(class).map(|c| c.system);
     let links = project.type_uses();
     links
@@ -747,10 +754,10 @@ fn typed_links(project: &Project) -> BTreeSet<(SystemId, SystemId)> {
         .collect()
 }
 
-fn report(
+fn commit_report(
     before: &Project,
     after: &Project,
-    plan: &Plan,
+    plan: &CommitPlan,
     cascade: &[EntityId],
     lang: Lang,
 ) -> Value {
@@ -765,12 +772,12 @@ fn report(
     let mut operation = None;
     let mut entries = Vec::new();
     for c in &plan.created {
-        let main = operation.replace(c.operation) != Some(c.operation);
+        let main = operation.replace(c.operation_index) != Some(c.operation_index);
         if after.get(c.id).is_none() || !(main || c.alias.is_some()) {
             continue;
         }
         let mut entry = view::entity_json(after, c.id);
-        entry["operation"] = c.operation.into();
+        entry["operation"] = c.operation_index.into();
         if let Some(alias) = &c.alias {
             entry["ref"] = alias.as_str().into();
         }
@@ -786,7 +793,9 @@ fn report(
         .map(|id| path_of(after, id).into());
     add("automatic_dependencies", automatic.collect());
 
-    let deleted = cascade.iter().map(|&id| view::named(before, id).into());
+    let deleted = cascade
+        .iter()
+        .map(|&id| view::describe_without_id(before, id).into());
     add("also_deleted", deleted.collect());
 
     let unlinked: BTreeSet<_> = before
@@ -796,12 +805,15 @@ fn report(
         .collect();
     let unlinked = unlinked
         .into_iter()
-        .map(|user| view::named(after, user).into());
+        .map(|user| view::describe_without_id(after, user).into());
     add("types_turned_into_text", unlinked.collect());
 
     // Déplacer ou retyper peut priver une dépendance de sa raison d'être ; elle a pu en avoir
     // d'autres, d'où un simple signalement.
-    let (typed_before, typed_after) = (typed_links(before), typed_links(after));
+    let (typed_before, typed_after) = (
+        systems_linked_by_types(before),
+        systems_linked_by_types(after),
+    );
     let unused = after.dependencies().filter(|d| {
         let same = before
             .dependency(d.id)
@@ -893,23 +905,23 @@ mod tests {
     impl Desk {
         fn call(
             &mut self,
-            work: impl FnOnce(&mut Session) -> Outcome<Output>,
-        ) -> (Outcome<Value>, String) {
-            let reply = self.session.run(work);
+            work: impl FnOnce(&mut Session) -> ResultForAi<ToolOutput>,
+        ) -> (ResultForAi<Value>, String) {
+            let reply = self.session.answer(work);
             let result = reply.result.map(|output| match output {
-                Output::Json(value) => value,
-                Output::Text(text) => text.into(),
+                ToolOutput::Json(value) => value,
+                ToolOutput::Text(text) => text.into(),
             });
             (result, reply.news.join("\n"))
         }
 
-        fn commit(&mut self, operations: Value) -> (Outcome<Value>, String) {
+        fn commit(&mut self, operations: Value) -> (ResultForAi<Value>, String) {
             self.commit_with(json!({ "message": "Work", "operations": operations }))
         }
 
-        fn commit_with(&mut self, args: Value) -> (Outcome<Value>, String) {
-            let args: RawCommitArgs = serde_json::from_value(args).unwrap();
-            self.call(|s| s.commit(&args))
+        fn commit_with(&mut self, args: Value) -> (ResultForAi<Value>, String) {
+            let args: CommitArgs = serde_json::from_value(args).unwrap();
+            self.call(|s| s.commit_operations(&args))
         }
 
         fn edit_main(&mut self, description: &str) {
@@ -976,7 +988,7 @@ mod tests {
         );
         assert_eq!(d.user.transactions(false).unwrap()[0].commits, 2);
         assert!(
-            d.call(|s| Ok(Output::Text(s.viewing())))
+            d.call(|s| Ok(ToolOutput::Text(s.viewed_version())))
                 .0
                 .unwrap()
                 .to_string()
@@ -1016,7 +1028,7 @@ mod tests {
         let id = d.current();
         let (mut user, _) = Store::open(&d.location).unwrap();
         let mut once = true;
-        d.session.rival = Some(Box::new(move || {
+        d.session.concurrent_writer = Some(Box::new(move || {
             if std::mem::take(&mut once) {
                 let t = user.transaction(id).unwrap();
                 let changes = describe(&t.project, "theirs");
@@ -1038,11 +1050,11 @@ mod tests {
         let (mut user, _) = Store::open(&d.location).unwrap();
         let project = d.main();
         // Le plan est fait sur la révision connue ; l'ouverture part de la suivante.
-        d.session.refresh().unwrap();
+        d.session.reload_and_note_news().unwrap();
         user.commit(&describe(&project, "theirs")).unwrap();
         let args = json!({"message": "Work", "operations": rename()});
-        let args: RawCommitArgs = serde_json::from_value(args).unwrap();
-        let reply = d.session.commit(&args);
+        let args: CommitArgs = serde_json::from_value(args).unwrap();
+        let reply = d.session.commit_operations(&args);
         assert!(reply.is_ok());
         let t = d.user.transaction(d.current()).unwrap();
         let system = t.project.systems().find(|s| s.name == "Invoicing").unwrap();
@@ -1066,12 +1078,16 @@ mod tests {
         let mut d = desk();
         d.commit(rename()).0.unwrap();
         d.edit_main("theirs");
-        d.session.peek(|_| Ok(()));
-        let (_, news) = d.call(|s| s.list(false));
+        d.session.answer_without_news(|_| Ok(()));
+        let (_, news) = d.call(|s| s.list_transactions(false));
         assert!(news.contains("main version advanced to revision"), "{news}");
         assert!(news.contains("get_diff") && news.contains("Billing"));
-        assert!(d.call(|s| s.list(false)).1.is_empty());
-        assert!(d.session.viewing().contains("main is now at revision"));
+        assert!(d.call(|s| s.list_transactions(false)).1.is_empty());
+        assert!(
+            d.session
+                .viewed_version()
+                .contains("main is now at revision")
+        );
     }
 
     #[test]
@@ -1079,7 +1095,7 @@ mod tests {
         let mut d = desk();
         d.commit(rename()).0.unwrap();
         d.edit_main("theirs");
-        let diff = d.call(|s| s.diff(None)).0.unwrap();
+        let diff = d.call(|s| s.diff_transaction(None)).0.unwrap();
         assert_eq!(diff["applies_cleanly"], true);
         assert_eq!(
             diff["modified"][0]["fields"],
@@ -1088,27 +1104,27 @@ mod tests {
         d.commit(json!([{"op": "update_system", "target": "Invoicing", "description": "mine"}]))
             .0
             .unwrap();
-        let diff = d.call(|s| s.diff(None)).0.unwrap();
+        let diff = d.call(|s| s.diff_transaction(None)).0.unwrap();
         let conflict = &diff["conflicts"][0];
         assert_eq!(conflict["base"], json!({"description": ""}));
         assert_eq!(conflict["main"], json!({"description": "theirs"}));
         assert_eq!(conflict["transaction"], json!({"description": "mine"}));
 
-        let error = d.call(|s| s.apply(None, &[])).0.unwrap_err();
+        let error = d.call(|s| s.apply_transaction(None, &[])).0.unwrap_err();
         assert!(
             error.contains("theirs") && error.contains("resolutions"),
             "{error}"
         );
         let key = conflict["conflict"].as_str().unwrap().to_owned();
         let choice = [(key, Resolution::TakeIncoming)];
-        let report = d.call(|s| s.apply(None, &choice)).0.unwrap();
+        let report = d.call(|s| s.apply_transaction(None, &choice)).0.unwrap();
         assert_eq!(report["applied"], "Work");
         let main = d.main();
         let system = main.systems().find(|s| s.name == "Invoicing").unwrap();
         assert_eq!(system.description, "mine");
         assert!(d.session.current.is_none());
         assert!(
-            d.call(|s| s.list(false)).1.is_empty(),
+            d.call(|s| s.list_transactions(false)).1.is_empty(),
             "own work is not news"
         );
     }
@@ -1118,16 +1134,19 @@ mod tests {
         let mut d = desk();
         d.commit(redescribe("mine")).0.unwrap();
         d.edit_main("theirs");
-        let diff = d.call(|s| s.diff(None)).0.unwrap();
+        let diff = d.call(|s| s.diff_transaction(None)).0.unwrap();
         let key = diff["conflicts"][0]["conflict"]
             .as_str()
             .unwrap()
             .to_owned();
         let choice = [(key, Resolution::TakeIncoming)];
         d.edit_main("theirs, improved");
-        let error = d.call(|s| s.apply(None, &choice)).0.unwrap_err();
+        let error = d
+            .call(|s| s.apply_transaction(None, &choice))
+            .0
+            .unwrap_err();
         assert!(error.contains("choose again"), "{error}");
-        assert!(d.call(|s| s.apply(None, &choice)).0.is_ok());
+        assert!(d.call(|s| s.apply_transaction(None, &choice)).0.is_ok());
     }
 
     #[test]
@@ -1136,13 +1155,13 @@ mod tests {
         d.commit(rename()).0.unwrap();
         let (mut user, _) = Store::open(&d.location).unwrap();
         let mut once = true;
-        d.session.rival = Some(Box::new(move || {
+        d.session.concurrent_writer = Some(Box::new(move || {
             if std::mem::take(&mut once) {
                 let project = user.load().unwrap().project;
                 user.commit(&describe(&project, "theirs")).unwrap();
             }
         }));
-        assert!(d.call(|s| s.apply(None, &[])).0.is_ok());
+        assert!(d.call(|s| s.apply_transaction(None, &[])).0.is_ok());
         let main = d.main();
         let system = main.systems().find(|s| s.name == "Invoicing").unwrap();
         assert_eq!(system.description, "theirs");
@@ -1156,16 +1175,16 @@ mod tests {
         d.user
             .commit_to(t.transaction.id, 0, &changes, &by_user("Draft"))
             .unwrap();
-        d.call(|s| s.switch(Some("Draft"))).0.unwrap();
+        d.call(|s| s.switch_transaction(Some("Draft"))).0.unwrap();
         for refused in [
-            d.call(|s| s.discard(None)).0,
-            d.call(|s| s.apply(None, &[])).0,
+            d.call(|s| s.discard_transaction(None)).0,
+            d.call(|s| s.apply_transaction(None, &[])).0,
         ] {
             assert!(refused.unwrap_err().contains("opened by the user"));
         }
-        d.call(|s| s.switch(None)).0.unwrap();
+        d.call(|s| s.switch_transaction(None)).0.unwrap();
         assert!(d.session.current.is_none());
-        assert!(d.call(|s| s.switch(Some("Nope"))).0.is_err());
+        assert!(d.call(|s| s.switch_transaction(Some("Nope"))).0.is_err());
     }
 
     #[test]
@@ -1198,14 +1217,17 @@ mod tests {
         d.commit(json!([{"op": "create_system", "name": "Mail"}]))
             .0
             .unwrap();
-        let main = d.call(|s| s.history(None, None, 10)).0.unwrap();
+        let main = d.call(|s| s.describe_history(None, None, 10)).0.unwrap();
         assert!(
             main["commits"][0]["changes"][0]
                 .as_str()
                 .unwrap()
                 .contains("modified system \"Billing\"")
         );
-        let log = d.call(|s| s.history(Some("Work"), None, 10)).0.unwrap();
+        let log = d
+            .call(|s| s.describe_history(Some("Work"), None, 10))
+            .0
+            .unwrap();
         assert!(
             log["commits"][0]["changes"][0]
                 .as_str()

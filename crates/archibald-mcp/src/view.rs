@@ -13,19 +13,19 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Write};
 
 /// L'arborescence sert à se repérer, pas à tout lire.
-fn summary(text: &str) -> String {
+fn summarized(text: &str) -> String {
     one_line(text, SHORT)
 }
 
-fn with_summary(text: &str) -> String {
-    match summary(text) {
+fn summary_suffix(text: &str) -> String {
+    match summarized(text) {
         s if s.is_empty() => s,
         s => format!(" — {s}"),
     }
 }
 
-pub fn shown(name: &str) -> String {
-    match summary(name) {
+pub fn display_name(name: &str) -> String {
+    match summarized(name) {
         s if s.is_empty() => "(unnamed)".into(),
         s => s,
     }
@@ -35,7 +35,7 @@ pub fn shown(name: &str) -> String {
 pub fn overview(project: &Project, scope: SystemId, depth: Option<usize>) -> String {
     let mut out = format!(
         "Project \"{}\". Each line: name [kind id] — description.\n\n",
-        shown(project.name())
+        display_name(project.name())
     );
     let depth = depth.unwrap_or(usize::MAX);
     let mut visible = BTreeSet::new();
@@ -43,7 +43,7 @@ pub fn overview(project: &Project, scope: SystemId, depth: Option<usize>) -> Str
     let mut waiting = vec![(scope, 0)];
     while let Some((id, level)) = waiting.pop() {
         visible.insert(id);
-        write_system(&mut out, project, id, level, depth);
+        write_system_branch(&mut out, project, id, level, depth);
         if level < depth {
             let children: Vec<_> = project.child_systems(id).map(|s| s.id).collect();
             waiting.extend(children.into_iter().rev().map(|s| (s, level + 1)));
@@ -60,7 +60,7 @@ pub fn overview(project: &Project, scope: SystemId, depth: Option<usize>) -> Str
                 out,
                 "- {path} [dependency {}]{}",
                 d.id,
-                with_summary(&d.description)
+                summary_suffix(&d.description)
             );
         } else if inside(d.from) || inside(d.to) {
             hidden += 1;
@@ -76,7 +76,7 @@ pub fn overview(project: &Project, scope: SystemId, depth: Option<usize>) -> Str
 
 /// Ce qui distingue un nœud de son genre, sur sa ligne : cible, déclenchement, route,
 /// destination, entrées.
-fn particulars(project: &Project, system: &System) -> String {
+fn distinctive_details(project: &Project, system: &System) -> String {
     let mut parts = Vec::new();
     match system.kind {
         SystemKind::Reference => {
@@ -95,22 +95,16 @@ fn particulars(project: &Project, system: &System) -> String {
                 ("repeats", &system.recurrence),
             ] {
                 if !text.trim().is_empty() {
-                    parts.push(format!("{label}: {}", summary(text)));
+                    parts.push(format!("{label}: {}", summarized(text)));
                 }
             }
         }
         SystemKind::HttpEndpoint | SystemKind::HttpCall => {
             let method = match system.http_method {
-                HttpMethod::Unspecified => "",
-                HttpMethod::Get => "GET ",
-                HttpMethod::Post => "POST ",
-                HttpMethod::Put => "PUT ",
-                HttpMethod::Patch => "PATCH ",
-                HttpMethod::Delete => "DELETE ",
-                HttpMethod::Head => "HEAD ",
-                HttpMethod::Options => "OPTIONS ",
+                HttpMethod::Unspecified => String::new(),
+                method => format!("{method:?} ").to_uppercase(),
             };
-            let route = summary(&system.route);
+            let route = summarized(&system.route);
             let route = match (route.is_empty(), system.kind) {
                 (true, SystemKind::HttpCall) => "no address",
                 (true, _) => "no route",
@@ -119,7 +113,7 @@ fn particulars(project: &Project, system: &System) -> String {
             parts.push(format!("{method}{route}"));
         }
         kind if kind.has_destination() => {
-            let destination = summary(&system.destination);
+            let destination = summarized(&system.destination);
             parts.push(match destination.is_empty() {
                 true => "no destination".into(),
                 false => format!("destination: {destination}"),
@@ -150,19 +144,18 @@ fn particulars(project: &Project, system: &System) -> String {
     }
 }
 
-fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize, depth: usize) {
+fn write_system_branch(
+    out: &mut String,
+    project: &Project,
+    id: SystemId,
+    level: usize,
+    depth: usize,
+) {
     let Some(system) = project.system(id) else {
         return;
     };
+    write_node_line(out, project, system, level);
     let indent = "  ".repeat(level);
-    let _ = writeln!(
-        out,
-        "{indent}- {} [{} {id}]{}{}",
-        shown(&system.name),
-        system_kind_label(system.kind),
-        particulars(project, system),
-        with_summary(&system.description)
-    );
     let classes: Vec<_> = project.classes_of(id).collect();
     if level >= depth {
         let children = project.child_systems(id).count();
@@ -181,7 +174,7 @@ fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize,
         let kind = match &f.kind {
             MetadataKind::FreeText => "text".into(),
             MetadataKind::Enumeration(options) => {
-                let labels: Vec<_> = options.iter().map(|o| shown(&o.label)).collect();
+                let labels: Vec<_> = options.iter().map(|o| display_name(&o.label)).collect();
                 labels.join(" | ")
             }
         };
@@ -189,9 +182,9 @@ fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize,
         let _ = writeln!(
             out,
             "{indent}  * {} [metadata field {}] ({kind}{required}{scope}){}",
-            shown(&f.name),
+            display_name(&f.name),
             f.id,
-            with_summary(&f.description)
+            summary_suffix(&f.description)
         );
     }
     for c in classes {
@@ -205,16 +198,16 @@ fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize,
         let _ = writeln!(
             out,
             "{indent}  - {} [{} {}] ({content}){}",
-            shown(&c.name),
+            display_name(&c.name),
             class_kind_label(c.kind),
             c.id,
-            with_summary(&c.description)
+            summary_suffix(&c.description)
         );
     }
 }
 
 /// « genre "chemin" », là où l'identifiant ne servirait à rien.
-pub fn named(project: &Project, id: EntityId) -> String {
+pub fn describe_without_id(project: &Project, id: EntityId) -> String {
     format!(
         "{} \"{}\"",
         precise_label(project, id),
@@ -231,7 +224,7 @@ pub fn entity_json(project: &Project, id: EntityId) -> Value {
     value
 }
 
-fn texts(entity: &Entity) -> Option<(&str, &str)> {
+fn name_and_description(entity: &Entity) -> Option<(&str, &str)> {
     Some(match entity {
         Entity::System(e) => (&e.name, &e.description),
         Entity::Class(e) => (&e.name, &e.description),
@@ -250,7 +243,7 @@ fn texts(entity: &Entity) -> Option<(&str, &str)> {
 }
 
 /// Textes où l'on cherche aussi, sans qu'ils fassent un nom : commentaire, route, destination.
-fn more_texts(entity: &Entity) -> String {
+fn other_searchable_text(entity: &Entity) -> String {
     match entity {
         Entity::System(e) => format!("{} {} {}", e.comment, e.route, e.destination),
         Entity::Class(e) => e.comment.clone(),
@@ -269,14 +262,14 @@ pub fn search(project: &Project, query: &str, limit: usize) -> Value {
     let words: Vec<_> = query.split_whitespace().map(fold).collect();
     let mut hits = Vec::new();
     for entity in project.entities() {
-        let Some((name, description)) = texts(&entity) else {
+        let Some((name, description)) = name_and_description(&entity) else {
             continue;
         };
         let name = fold(name);
         let all = format!(
             "{name} {} {}",
             fold(description),
-            fold(&more_texts(&entity))
+            fold(&other_searchable_text(&entity))
         );
         if !words.is_empty() && words.iter().all(|w| all.contains(w)) {
             let rank = if name == fold(query.trim()) {
@@ -286,7 +279,7 @@ pub fn search(project: &Project, query: &str, limit: usize) -> Value {
             } else {
                 2
             };
-            hits.push((rank, entity.id(), summary(description)));
+            hits.push((rank, entity.id(), summarized(description)));
         }
     }
     hits.sort_by_key(|h| h.0);
@@ -315,7 +308,7 @@ pub fn diagnostic_json(project: &Project, diagnostic: &Diagnostic, lang: Lang) -
     })
 }
 
-pub fn diagnostics(project: &Project, scope: SystemId, lang: Lang) -> Value {
+pub fn diagnostics_json(project: &Project, scope: SystemId, lang: Lang) -> Value {
     let inside = |d: &Diagnostic| {
         system_of(project, d.target).is_some_and(|s| project.is_ancestor_or_self(scope, s))
     };
@@ -343,16 +336,16 @@ fn without_position(entity: Entity) -> Entity {
     }
 }
 
-fn specs(project: &Project, id: EntityId) -> Option<Entity> {
+fn get_without_position(project: &Project, id: EntityId) -> Option<Entity> {
     project.get(id).map(without_position)
 }
 
 /// Changements entre deux états, en phrases courtes.
-pub fn changes(before: &Project, after: &Project) -> Vec<String> {
+pub fn describe_differences(before: &Project, after: &Project) -> Vec<String> {
     let mut out = Vec::new();
     for entity in after.entities() {
         let id = entity.id();
-        let verb = match specs(before, id) {
+        let verb = match get_without_position(before, id) {
             None => "added",
             Some(old) if old != without_position(entity) => "modified",
             Some(_) => continue,
@@ -368,7 +361,7 @@ pub fn changes(before: &Project, after: &Project) -> Vec<String> {
 }
 
 /// Ce qui contient un membre, une valeur ou un retour.
-fn holder(entity: &Entity) -> Option<EntityId> {
+fn owner_of_member(entity: &Entity) -> Option<EntityId> {
     Some(match entity {
         Entity::Attribute(e) => EntityId::Class(e.class),
         Entity::Method(e) => EntityId::Class(e.class),
@@ -382,7 +375,7 @@ fn holder(entity: &Entity) -> Option<EntityId> {
 
 /// Une phrase par entité touchée par un commit. Elle peut avoir disparu depuis : le commit suffit
 /// alors à la nommer. Le contenu créé ou supprimé avec sa classe ou son système va sans dire.
-pub fn change_lines(changes: &ChangeSet, names: &[&Project]) -> Vec<String> {
+pub fn describe_changes(changes: &ChangeSet, names: &[&Project]) -> Vec<String> {
     let whole = changes
         .0
         .iter()
@@ -396,7 +389,7 @@ pub fn change_lines(changes: &ChangeSet, names: &[&Project]) -> Vec<String> {
         ) else {
             continue;
         };
-        if whole.contains(&id) && holder(entity).is_some_and(|h| whole.contains(&h)) {
+        if whole.contains(&id) && owner_of_member(entity).is_some_and(|h| whole.contains(&h)) {
             continue;
         }
         let verb = match (&change.before, &change.after) {
@@ -409,10 +402,10 @@ pub fn change_lines(changes: &ChangeSet, names: &[&Project]) -> Vec<String> {
         };
         let known = names.iter().find(|p| p.get(id).is_some());
         let what = match known {
-            Some(project) => named(project, id),
+            Some(project) => describe_without_id(project, id),
             None => {
-                let name = texts(entity).map_or("", |t| t.0);
-                format!("{} \"{}\"", kind_label(id), summary(name))
+                let name = name_and_description(entity).map_or("", |t| t.0);
+                format!("{} \"{}\"", kind_label(id), summarized(name))
             }
         };
         out.push(format!("{verb} {what}"));
@@ -422,21 +415,26 @@ pub fn change_lines(changes: &ChangeSet, names: &[&Project]) -> Vec<String> {
 
 pub fn entry_points(project: &Project, scope: SystemId) -> String {
     let title = "Entry points (tasks and HTTP endpoints)";
-    points(project, scope, title, project.entry_points())
+    points_under_their_systems(project, scope, title, project.entry_points())
 }
 
 pub fn exit_points(project: &Project, scope: SystemId) -> String {
     let title = "Exit points (HTTP calls, files, messages and notifications)";
-    points(project, scope, title, project.exit_points())
+    points_under_their_systems(project, scope, title, project.exit_points())
 }
 
 /// Ceux de `all` que contient `scope`, sous leurs systèmes : l'arbre est élagué de ce qui n'en mène
 /// à aucun. `all` suit l'ordre de la hiérarchie.
-fn points(project: &Project, scope: SystemId, title: &str, all: Vec<SystemId>) -> String {
+fn points_under_their_systems(
+    project: &Project,
+    scope: SystemId,
+    title: &str,
+    all: Vec<SystemId>,
+) -> String {
     let mut out = format!(
         "{title} of {}, under the systems that contain them. Each \
          line: name [kind id] (details) — description.\n\n",
-        named(project, EntityId::System(scope))
+        describe_without_id(project, EntityId::System(scope))
     );
     // Systèmes déjà écrits sur le chemin courant, du plus haut au plus bas.
     let mut written: Vec<SystemId> = Vec::new();
@@ -446,21 +444,20 @@ fn points(project: &Project, scope: SystemId, title: &str, all: Vec<SystemId>) -
             continue;
         }
         count += 1;
-        let mut chain: Vec<_> = project
+        let mut path: Vec<_> = project
             .ancestors_or_self(point)
-            .map(|s| s.id)
-            .take_while(|&s| s != scope)
+            .take_while(|s| s.id != scope)
             .collect();
-        chain.reverse();
+        path.reverse();
         let shared = written
             .iter()
-            .zip(&chain)
-            .take_while(|(a, b)| a == b)
+            .zip(&path)
+            .take_while(|(id, system)| **id == system.id)
             .count();
         written.truncate(shared);
-        for (level, &id) in chain.iter().enumerate().skip(shared) {
-            write_point(&mut out, project, id, level);
-            written.push(id);
+        for (level, system) in path.into_iter().enumerate().skip(shared) {
+            write_node_line(&mut out, project, system, level);
+            written.push(system.id);
         }
     }
     if count == 0 {
@@ -469,23 +466,21 @@ fn points(project: &Project, scope: SystemId, title: &str, all: Vec<SystemId>) -
     out
 }
 
-fn write_point(out: &mut String, project: &Project, id: SystemId, level: usize) {
-    let Some(system) = project.system(id) else {
-        return;
-    };
+fn write_node_line(out: &mut String, project: &Project, system: &System, level: usize) {
     let _ = writeln!(
         out,
-        "{}- {} [{} {id}]{}{}",
+        "{}- {} [{} {}]{}{}",
         "  ".repeat(level),
-        shown(&system.name),
+        display_name(&system.name),
         system_kind_label(system.kind),
-        particulars(project, system),
-        with_summary(&system.description)
+        system.id,
+        distinctive_details(project, system),
+        summary_suffix(&system.description)
     );
 }
 
 /// Les références d'un système ; pour une référence, sa cible et les autres renvois vers elle.
-pub fn references(project: &Project, system: SystemId) -> Value {
+pub fn references_json(project: &Project, system: SystemId) -> Value {
     let target = project.resolve(system);
     let place = |id: SystemId| {
         let mut entry = entity_json(project, EntityId::System(id));
@@ -580,9 +575,9 @@ mod tests {
     fn changes_ignore_positions() {
         let p = shop();
         let moved = renamed(&p, "Invoice", |c| c.position = Position::new(9.0, 9.0));
-        assert!(changes(&p, &moved).is_empty());
+        assert!(describe_differences(&p, &moved).is_empty());
         let edited = renamed(&p, "Invoice", |c| c.name = "Bill".into());
-        let all = changes(&p, &edited);
+        let all = describe_differences(&p, &edited);
         assert!(all.len() == 1 && all[0].starts_with("modified class \"Billing/Bill\""));
     }
 
@@ -668,7 +663,8 @@ mod tests {
     }
 
     fn find(p: &Project, path: &str) -> EntityId {
-        crate::refs::resolve(p, &Default::default(), path, &crate::refs::Kind::ALL).unwrap()
+        crate::refs::resolve_reference(p, &Default::default(), path, &crate::refs::Kind::ALL)
+            .unwrap()
     }
 
     #[test]
@@ -677,7 +673,7 @@ mod tests {
         let EntityId::System(billing) = find(&p, "/Billing") else {
             panic!()
         };
-        let found = references(&p, billing);
+        let found = references_json(&p, billing);
         assert_eq!(found["count"], 1);
         assert_eq!(found["references"][0]["path"], "Catalog/Billing");
         assert_eq!(found["references"][0]["kind"], "reference");
@@ -685,7 +681,7 @@ mod tests {
         let EntityId::System(reference) = find(&p, "Catalog/Billing") else {
             panic!()
         };
-        let same = references(&p, reference);
+        let same = references_json(&p, reference);
         assert_eq!(same["system"]["path"], "Billing");
         assert_eq!(same["asked"]["path"], "Catalog/Billing");
         assert_eq!(same["count"], 1);

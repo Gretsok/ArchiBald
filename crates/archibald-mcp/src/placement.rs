@@ -23,7 +23,7 @@ fn node_size(project: &Project, node: NodeId) -> (f32, f32) {
 }
 
 /// Une ligne si le texte y tient à coup sûr, deux sinon : la carte coupe au-delà.
-fn lines(text: &str, sure: usize) -> f32 {
+fn line_count(text: &str, sure: usize) -> f32 {
     match text.chars().count() <= sure {
         true => 1.0,
         false => 2.0,
@@ -35,7 +35,8 @@ fn leaf_height(project: &Project, system: &System) -> f32 {
     const FRAME: f32 = 26.0;
     const PILL: f32 = 32.0;
     const LINE: f32 = 18.0;
-    let row = |shown: bool| if shown { LINE } else { 0.0 };
+    let room = |height: f32, shown: bool| if shown { height } else { 0.0 };
+    let row = |shown: bool| room(LINE, shown);
     // Une ligne pour les valeurs, une pour le texte.
     let io = |direction, text: &str| {
         row(!project.io_values(system.id, direction).is_empty()) + row(!text.is_empty())
@@ -52,25 +53,19 @@ fn leaf_height(project: &Project, system: &System) -> f32 {
                 true => &system.destination,
                 false => &system.route,
             };
-            PILL + 10.0 + 20.0 * lines(place, 20) + sent + received
+            PILL + 10.0 + 20.0 * line_count(place, 20) + sent + received
         }
         // Une action montre toujours ses deux lignes, vides comprises.
         _ => 15.0 + sent.max(LINE) + received.max(LINE),
     };
-    let description = match system.description.is_empty() {
-        true => 0.0,
-        false => 36.0,
-    };
-    let notes = match system.comment.is_empty() && system.links.is_empty() {
-        true => 0.0,
-        false => LINE,
-    };
-    FRAME + 20.0 * lines(&system.name, 16) + inside + description + notes
+    let description = room(36.0, !system.description.is_empty());
+    let notes = row(!system.comment.is_empty() || !system.links.is_empty());
+    FRAME + 20.0 * line_count(&system.name, 16) + inside + description + notes
 }
 
 /// Système, application, système externe ou renvoi.
 fn system_height(project: &Project, system: &System) -> f32 {
-    let mut height = 92.0 + 23.0 * lines(&system.name, 12);
+    let mut height = 92.0 + 23.0 * line_count(&system.name, 12);
     if !system.description.is_empty() {
         height += 61.0;
     }
@@ -108,7 +103,7 @@ fn class_height(project: &Project, id: ClassId) -> f32 {
 }
 
 /// Position de chaque nœud de `new`, graphe par graphe, sans toucher aux autres.
-pub fn positions(project: &Project, new: &BTreeSet<NodeId>) -> Vec<(NodeId, Position)> {
+pub fn place_nodes(project: &Project, new: &BTreeSet<NodeId>) -> Vec<(NodeId, Position)> {
     let graph_of = |node: NodeId| match node {
         NodeId::System(id) => project.system(id).and_then(|s| s.parent),
         NodeId::Class(id) => project.class(id).map(|c| c.system),
@@ -139,12 +134,12 @@ pub fn positions(project: &Project, new: &BTreeSet<NodeId>) -> Vec<(NodeId, Posi
         let rects: Vec<_> = fixed
             .iter()
             .map(|&(node, at)| {
-                let (w, h) = node_size(project, node);
+                let (width, height) = node_size(project, node);
                 layout::Rect {
                     x: at.x,
                     y: at.y,
-                    w,
-                    h,
+                    width,
+                    height,
                 }
             })
             .collect();
@@ -155,7 +150,7 @@ pub fn positions(project: &Project, new: &BTreeSet<NodeId>) -> Vec<(NodeId, Posi
             .into_iter()
             .filter_map(|(user, used)| Some((*rank.get(&user)?, *rank.get(&used)?)))
             .collect();
-        let placed = layout::place(&rects, &sizes, &edges);
+        let placed = layout::place_beside_existing(&rects, &sizes, &edges);
         let placed = placed.iter().map(|r| Position::new(r.x, r.y));
         out.extend(fresh.into_iter().zip(placed));
     }
