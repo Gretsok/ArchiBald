@@ -1,8 +1,9 @@
-//! Un système : identité, métadonnées héritées et propres, dépendances, métadonnées transmises.
+//! Un système : identité et genre, ce qui est propre à son genre (entrée, sortie, route, cible…),
+//! métadonnées, dépendances, commentaire et liens de contexte.
 
-use super::View;
+use super::{View, kind::system_kind_key};
 use crate::{action::Action, icons::Icon, widgets};
-use archibald_core::{EntityId, NodeId, SystemId};
+use archibald_core::{EntityId, IoDirection, NodeId, SystemId, SystemKind};
 use egui::Ui;
 
 impl View<'_> {
@@ -11,13 +12,17 @@ impl View<'_> {
             return;
         };
         let is_root = id == self.project.root();
-        let kind = match (is_root, open) {
-            (true, _) => "inspector.project",
-            (false, true) => "inspector.open_system",
-            (false, false) => "common.system",
+        let header = match (is_root, open) {
+            (true, _) => self.tr("inspector.project").to_owned(),
+            (false, true) => self.tr("inspector.open_system").to_owned(),
+            (false, false) => self.tr(system_kind_key(system.kind)).to_owned(),
         };
-        self.header(ui, self.tr(kind), Icon::System, |view, ui| {
-            if !open && widgets::menu_item(ui, view.tr("inspector.open"), None, true) {
+        let kind = system.kind;
+        self.header(ui, &header, Icon::System, |view, ui| {
+            if !open
+                && !kind.is_leaf()
+                && widgets::menu_item(ui, view.tr("inspector.open"), None, true)
+            {
                 view.out.push(Action::OpenGraph(id));
             }
             if is_root {
@@ -29,7 +34,23 @@ impl View<'_> {
             }
         });
         let target = EntityId::System(id);
-        self.name_field(ui, target, &system.name);
+        let target_name = system
+            .target
+            .and_then(|t| self.project.system(t))
+            .map(|t| self.name(&t.name));
+        match &target_name {
+            Some(hint) => self.name_field_hinted(ui, target, &system.name, hint),
+            None => self.name_field(ui, target, &system.name),
+        }
+        let shown = self.name(&system.name);
+        if kind == SystemKind::Reference {
+            self.system_kind(ui, system);
+            // Un renvoi ne porte que sa cible : le reste se lit sur le système visé.
+            self.comment_field(ui, target, &system.comment, &shown);
+            self.context_links(ui, target, &system.links);
+            return;
+        }
+        self.entry_details(ui, system);
         self.description_field(
             ui,
             target,
@@ -37,6 +58,14 @@ impl View<'_> {
             "inspector.responsibility",
             "inspector.responsibility_hint",
         );
+        // Après la description : on change de genre bien moins souvent qu'on ne décrit.
+        if !is_root {
+            self.system_kind(ui, system);
+        }
+        if kind.has_io() {
+            self.io_section(ui, system, IoDirection::Input);
+            self.io_section(ui, system, IoDirection::Output);
+        }
         if !is_root {
             self.inherited_metadata(ui, id);
         }
@@ -44,6 +73,12 @@ impl View<'_> {
         if !is_root {
             self.links(ui, system);
         }
-        self.defined_fields(ui, id);
+        self.comment_field(ui, target, &system.comment, &shown);
+        self.context_links(ui, target, &system.links);
+        // Une feuille n'a pas de contenu à qui transmettre des champs ; on montre quand même
+        // ceux qu'elle définirait encore.
+        if !kind.is_leaf() || !self.project.fields_defined_by(id).is_empty() {
+            self.defined_fields(ui, id);
+        }
     }
 }
