@@ -961,6 +961,8 @@ fn a_refresh_waits_for_the_user_to_stop_typing() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(session.is_refreshing(), "still shown as running");
+    until(&mut session, false, Session::knows_newer);
+    assert_eq!(session.newer_count(), Some(1));
     until(&mut session, true, |s| !s.is_refreshing());
     assert_eq!(names(session.project()), ["Ailleurs"]);
 }

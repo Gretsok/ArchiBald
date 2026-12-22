@@ -265,3 +265,38 @@ fn other_kinds_are_created_where_allowed() {
         .expect("a reference");
     assert_eq!((made.target, made.name.as_str()), (Some(stock), "Stock"));
 }
+
+/// Un projet SQLite a un dossier : l'inspecteur propose d'y renvoyer par un chemin local.
+#[test]
+fn a_sqlite_project_offers_local_paths() {
+    let mut app = App::shop(options(Lang::Fr, ThemeChoice::Light));
+    app.go_to("Commandes");
+    let path = Lang::Fr.tr("inspecting.add_path");
+    app.until("links shown", |a| {
+        a.harness
+            .query_by_role_and_label(Role::Button, path)
+            .is_some()
+    });
+}
+
+/// Le double-clic du graphe et le bouton de l'inspecteur mènent au même endroit.
+#[test]
+fn the_inspector_goes_to_the_target_like_the_canvas() {
+    let (mut app, payment, reference) = with_reference(options(Lang::Fr, ThemeChoice::Light));
+    let orders = ai::system(app.project(), "Commandes").id;
+    let selection = archibald_canvas::Selection {
+        nodes: std::collections::BTreeSet::from([NodeId::System(reference)]),
+        dependency: None,
+    };
+    act(&mut app, Action::Select(orders, selection));
+    app.click_containing("Aller à la cible");
+    let editor = app.harness.state().editor().unwrap();
+    assert_eq!(editor.graph, app.project().root());
+    assert!(
+        editor
+            .canvas
+            .selection
+            .nodes
+            .contains(&NodeId::System(payment))
+    );
+}

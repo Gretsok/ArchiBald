@@ -15,12 +15,8 @@ mod multi;
 mod removed;
 mod system;
 
-// À brancher par l'écran d'édition à l'ouverture d'un projet : sans cela, l'inspecteur ne
+// Appelé par l'écran d'édition dès qu'un projet est ouvert : sans cela, l'inspecteur ne
 // propose pas de chemin local.
-#[cfg_attr(
-    not(test),
-    expect(unused_imports, reason = "branché par l'écran d'édition")
-)]
 pub use context_links::set_location;
 
 use crate::{

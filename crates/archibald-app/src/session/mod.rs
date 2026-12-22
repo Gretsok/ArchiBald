@@ -85,6 +85,7 @@ impl Opening {
                     sent: 0,
                     acked: 0,
                     revision: loaded.main,
+                    shown_main: loaded.main.number,
                     failure: None,
                     offline: None,
                     stale: false,
@@ -138,6 +139,9 @@ pub struct Session {
     /// L'utilisateur a demandé de relire la base ; vrai jusqu'à ce que la lecture soit montrée ou
     /// ait échoué.
     refreshing: bool,
+    /// Révision de la version principale que reflète le projet affiché, écritures d'ici
+    /// comprises : l'écart avec `revision` compte ce que d'autres ont publié depuis.
+    shown_main: i64,
     epoch: u64,
     /// La transaction où l'on travaille.
     transaction: Option<Transaction>,
@@ -440,6 +444,13 @@ impl Session {
         self.stale && self.read_only.is_none()
     }
 
+    /// Combien de changements de la version principale attendent d'être affichés, quand la
+    /// session le sait : au moins un dès qu'elle sait que la base a avancé.
+    pub fn newer_count(&self) -> Option<i64> {
+        let behind = self.revision.number - self.shown_main;
+        self.knows_newer().then_some(behind.max(1))
+    }
+
     /// Renonce aux changements non écrits et relit la base.
     pub fn discard_unwritten(&mut self) {
         self.failure = None;
@@ -508,7 +519,10 @@ impl Session {
             Reply::Written { seq, at } => {
                 self.acked = self.acked.max(seq);
                 match (at, &mut self.transaction) {
-                    (Stamp::Main(revision), _) => self.revision = revision,
+                    (Stamp::Main(revision), _) => {
+                        self.shown_main = self.shown_main.max(revision.number);
+                        self.revision = revision;
+                    }
                     (Stamp::Transaction(info), Some(open)) if open.id == info.id => {
                         *open = *info;
                     }
@@ -580,6 +594,7 @@ impl Session {
 
     fn replace(&mut self, loaded: Loaded) -> Option<Reloaded> {
         self.revision = loaded.main;
+        self.shown_main = loaded.main.number;
         let here = self.transaction.as_ref().map(|t| t.id);
         let (transaction, base) = loaded.transaction.unzip();
         let there = transaction.as_ref().map(|t: &Transaction| t.id);

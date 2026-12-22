@@ -304,8 +304,7 @@ impl View<'_> {
                     .on_hover_text(&go)
                     .clicked();
                 if clicked {
-                    self.out
-                        .push(Action::Reveal(archibald_core::EntityId::System(target.id)));
+                    self.out.push(Action::GoToTarget(system.id));
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -314,8 +313,7 @@ impl View<'_> {
                         .on_hover_text(&go)
                         .clicked()
                     {
-                        self.out
-                            .push(Action::Reveal(archibald_core::EntityId::System(target.id)));
+                        self.out.push(Action::GoToTarget(system.id));
                     }
                     let change = self.tr("inspecting.change_target");
                     if !pending.choosing && widgets::button(ui, Look::Quiet, None, change).clicked()

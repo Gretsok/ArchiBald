@@ -527,7 +527,7 @@ running = "Rafraîchissement…"
 keys = "F5"
 help = "Relit le projet depuis la base, pour voir tout de suite ce qu'un collègue vient d'écrire. Ce qui attend d'être enregistré l'est d'abord."
 help_transaction = "Relit la transaction ouverte et la révision de la version principale. Rien n'est appliqué ni fusionné."
-newer = "Rafraîchir : des changements venus d'ailleurs attendent"
+newer = "Rafraîchir : {n} changement(s) venu(s) d'ailleurs en attente"
 up_to_date = "Déjà à jour."
 # Inspecteur : genres de nœuds, commentaires, liens de contexte, entrées et sorties.
 [inspecting]

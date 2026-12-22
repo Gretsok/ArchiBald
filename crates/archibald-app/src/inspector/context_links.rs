@@ -24,8 +24,10 @@ fn folder_id() -> Id {
 
 /// Le seul endroit qui sait quel moteur admet les chemins locaux : un fichier SQLite a un
 /// dossier, une base PostgreSQL partagée n'en a pas (chacun la lit depuis sa machine).
-#[cfg_attr(not(test), expect(dead_code, reason = "branché par l'écran d'édition"))]
 pub fn local_paths_folder(location: &Location) -> Option<PathBuf> {
+    if !location.supports_local_paths() {
+        return None;
+    }
     match location {
         Location::Sqlite(path) => Some(path.parent().map_or_else(PathBuf::new, Path::to_path_buf)),
         Location::Postgres(_) => None,
@@ -33,7 +35,6 @@ pub fn local_paths_folder(location: &Location) -> Option<PathBuf> {
 }
 
 /// À appeler par l'écran qui ouvre un projet : dit à l'inspecteur où mènent les chemins locaux.
-#[cfg_attr(not(test), expect(dead_code, reason = "branché par l'écran d'édition"))]
 pub fn set_location(ctx: &egui::Context, location: &Location) {
     let folder = ProjectFolder(local_paths_folder(location));
     ctx.data_mut(|d| d.insert_temp(folder_id(), folder));

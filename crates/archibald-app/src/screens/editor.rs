@@ -103,6 +103,8 @@ pub struct Editor {
     review: Option<ReviewDialog>,
     entry_points: Option<EntryPointsDialog>,
     references: Option<ReferencesDialog>,
+    /// L'inspecteur sait où se trouve le projet (chemins locaux).
+    location_told: bool,
     /// Titre en cours de saisie d'une nouvelle transaction.
     new_transaction: Option<String>,
     /// La dernière version venue d'ailleurs a vidé l'annulation.
@@ -140,6 +142,7 @@ impl Editor {
             review: None,
             entry_points: None,
             references: None,
+            location_told: false,
             new_transaction: None,
             reveal_after_move: None,
             lost_undo: false,
@@ -350,6 +353,11 @@ impl Editor {
             // changement de version. Sans voile, qui clignoterait le temps d'une lecture.
             ui.disable();
             ui.set_opacity(1.0);
+        }
+        if !self.location_told {
+            // Où mènent les chemins locaux : un fichier SQLite en a, une base partagée non.
+            crate::inspector::set_location(ui.ctx(), &self.session.location);
+            self.location_told = true;
         }
         self.motion = env.settings.motion.is_on();
         self.wheel = env.settings.wheel.mode();

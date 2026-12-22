@@ -527,7 +527,7 @@ running = "Refreshing…"
 keys = "F5"
 help = "Reads the project again from the database, to see right away what a colleague just wrote. Anything waiting to be saved is saved first."
 help_transaction = "Reads the open transaction and the main version's revision again. Nothing is applied or merged."
-newer = "Refresh: changes made elsewhere are waiting"
+newer = "Refresh: {n} change(s) made elsewhere waiting"
 up_to_date = "Already up to date."
 # Inspector: node kinds, comments, context links, inputs and outputs.
 [inspecting]

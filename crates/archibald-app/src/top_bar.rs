@@ -313,7 +313,8 @@ impl TopBar<'_> {
     fn refresh_button(&self, ui: &mut Ui, palette: &Palette, compact: bool, out: &mut Vec<Action>) {
         let lang = self.lang;
         let running = self.session.is_refreshing();
-        let newer = self.session.knows_newer() && !running;
+        let count = self.session.newer_count().filter(|_| !running);
+        let newer = count.is_some();
         let text = lang.tr(if running {
             "refresh.running"
         } else {
@@ -324,14 +325,27 @@ impl TopBar<'_> {
                 widgets::button_with(ui, Look::Outline, Some(Icon::Sync), text, compact)
             })
             .inner;
+        let n = count.unwrap_or_default().to_string();
+        let newer_text = lang.tr_with("refresh.newer", &[("n", &n)]);
         if newer {
             // La pastille ne dit rien seule : le nom lu et l'infobulle le disent aussi.
-            let name = lang.tr("refresh.newer");
+            let name = newer_text.clone();
             ui.ctx()
                 .accesskit_node_builder(response.id, |node| node.set_label(name));
-            let dot = pos2(response.rect.right() - 3.0, response.rect.top() + 3.0);
+            let font = FontId::new(10.5, theme::semibold());
+            let galley = ui.painter().layout_no_wrap(n.clone(), font, palette.panel);
+            let size = vec2((galley.size().x + 8.0).max(16.0), 16.0);
+            let center = pos2(response.rect.right() - 2.0, response.rect.top() + 2.0);
+            let pill = Rect::from_center_size(center, size);
+            ui.painter().rect(
+                pill,
+                8,
+                palette.pencil,
+                Stroke::new(1.5, palette.panel),
+                egui::StrokeKind::Outside,
+            );
             ui.painter()
-                .circle(dot, 4.5, palette.pencil, Stroke::new(1.5, palette.panel));
+                .galley(pill.center() - galley.size() / 2.0, galley, palette.panel);
         }
         let help = if self.session.transaction().is_some() {
             "refresh.help_transaction"
@@ -341,7 +355,7 @@ impl TopBar<'_> {
         let keys = keys(ui.ctx(), lang, "refresh.keys");
         let mut tip = format!("{} ({keys})\n{}", lang.tr("refresh.button"), lang.tr(help));
         if newer {
-            tip = format!("{}\n{tip}", lang.tr("refresh.newer"));
+            tip = format!("{newer_text}\n{tip}");
         }
         if response.on_hover_text(tip).clicked() {
             out.push(Action::Refresh);
