@@ -246,7 +246,7 @@ fn copy_within_budget(
 }
 
 #[cfg(unix)]
-fn apply_unix_mode(path: &Path, mode: Option<u32>) -> Result<(), Error> {
+fn apply_unix_mode(path: &Path, mode: Option<u32>) -> Result<(), VersionError> {
     use std::os::unix::fs::PermissionsExt;
     if let Some(mode) = mode {
         // Seuls les droits ordinaires : jamais setuid, setgid ni sticky depuis une archive.
