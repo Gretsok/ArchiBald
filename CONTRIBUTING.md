@@ -17,7 +17,7 @@ Rust stable, choisi par `rust-toolchain.toml`. Sous Linux (Debian, Ubuntu), efra
 connexion PostgreSQL demandent :
 
 ```sh
-sudo apt-get install libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
+sudo apt-get install libasound2-dev libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
   libxcb-xfixes0-dev libssl-dev pkg-config
 ```
 

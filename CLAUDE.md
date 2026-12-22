@@ -9,6 +9,7 @@ en tirer des specs pour une IA. Suivi : `tasks.md`.
 |---|---|---|
 | `archibald-core` | Modèle, commandes annulables, diagnostics. Aucune E/S. | — |
 | `archibald-i18n` | Traductions embarquées (`locales/<langue>.<domaine>.toml`) | — |
+| `archibald-sound` | Sons de l'interface, synthétisés et joués dans un fil à part | — |
 | `archibald-store` | SQLite / PostgreSQL, révision de synchronisation | core |
 | `archibald-export` | Specs Markdown / JSON pour une IA | core, i18n |
 | `archibald-canvas` | Thème et graphe nodal (egui) | core, i18n |
@@ -73,6 +74,9 @@ y compris celles d'une IA (`archibald-mcp`).
 - Aucune couleur en dur hors de `archibald-canvas/src/theme.rs`.
 - Accessibilité : tout est faisable au clavier, chaque élément interactif a un nom AccessKit, aucune
   information portée par la couleur seule.
+- **Sons et effets** : le graphe signale les gestes (`CanvasState::take_felt`), l'application choisit
+  le son (`archibald_sound::Cue`). Jamais seuls porteurs d'une information. Tests : `Silence`, aucun
+  vrai son.
 - Rien de lent dans le fil d'interface : la base est lue et écrite par un fil dédié.
 - `unsafe` interdit. Pas d'`unwrap`/`expect` hors tests, sauf invariant expliqué.
 

@@ -22,9 +22,11 @@ archibald-i18n = { path = "crates/archibald-i18n" }
 archibald-store = { path = "crates/archibald-store" }
 archibald-export = { path = "crates/archibald-export" }
 archibald-canvas = { path = "crates/archibald-canvas" }
+archibald-sound = { path = "crates/archibald-sound" }
 archibald-versions = { path = "crates/archibald-versions" }
 
 clap = { version = "4.6", features = ["derive"] }
+cpal = "0.17"
 directories = "6"
 flate2 = "1"
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu", "x11"] }

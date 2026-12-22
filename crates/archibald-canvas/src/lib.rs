@@ -11,6 +11,7 @@ mod camera;
 mod clipboard;
 mod content;
 mod create;
+mod feel;
 mod geometry;
 pub mod glyph;
 mod interaction;
@@ -40,6 +41,7 @@ use theme::Palette;
 
 pub use clipboard::{DraggedNodes, move_into};
 pub use create::{NewNode, NewNodeGroup, creatable};
+pub use feel::{Effects, Feel, Felt};
 pub use menu::command_key;
 
 /// Ce que l'utilisateur a demandé pendant cette image.
@@ -147,6 +149,8 @@ pub struct CanvasState {
     /// Nœuds coupés tout juste collés dans ce graphe : une fois déplacés, le presse-papiers n'en
     /// garde qu'une copie.
     moved: Option<(SystemId, Fragment)>,
+    /// Gestes à faire entendre, depuis la dernière fois que l'application les a pris.
+    felt: Vec<Felt>,
 }
 
 /// Sélection demandée avant que le projet ne contienne l'élément : l'application exécute la
@@ -173,6 +177,8 @@ pub struct CanvasInput<'a> {
     /// Animations décoratives (apparitions, ressorts, pointillés qui avancent). Faux : tout se
     /// pose directement à sa place, pour qui préfère moins de mouvement.
     pub motion: bool,
+    /// Intensité des petits effets autour des gestes.
+    pub effects: Effects,
     /// Ce que fait la molette de la souris.
     pub wheel: WheelMode,
 }
@@ -483,6 +489,11 @@ impl CanvasState {
 
     fn camera(&self, graph: SystemId) -> Camera {
         self.cameras.get(&graph).copied().unwrap_or_default()
+    }
+
+    /// Gestes ressentis depuis le dernier appel, dans l'ordre.
+    pub fn take_felt(&mut self) -> Vec<Felt> {
+        std::mem::take(&mut self.felt)
     }
 
     /// Cadre tout le contenu du graphe à la prochaine image.

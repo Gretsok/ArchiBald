@@ -23,6 +23,7 @@ use crate::{
 use archibald_canvas::theme;
 use archibald_core::Project;
 use archibald_i18n::Lang;
+use archibald_sound::{Output, Speaker};
 use archibald_store::Location;
 use egui::{Context, Id, Popup, Ui, ViewportCommand};
 use std::{
@@ -49,6 +50,8 @@ pub struct Services {
     pub launcher: Option<PathBuf>,
     /// Les versions installées par ce lanceur, et celles publiées.
     pub versions: Option<Arc<dyn crate::versions::Versions>>,
+    /// Ce qui fait entendre les gestes.
+    pub sound: Box<dyn Output>,
 }
 
 impl Default for Services {
@@ -67,6 +70,7 @@ impl Default for Services {
             launcher: crate::versions::launcher_dir(),
             versions: crate::versions::LauncherVersions::from_env()
                 .map(|v| Arc::new(v) as Arc<dyn crate::versions::Versions>),
+            sound: Box::new(Speaker::new(Settings::default().tuning())),
         }
     }
 }
@@ -163,6 +167,7 @@ impl ArchiBald {
         ctx.set_theme(self.settings.theme.preference());
         ctx.set_zoom_factor(f32::from(self.settings.ui_scale) / 100.0);
         motion::set_enabled(ctx, self.settings.motion.is_on());
+        self.services.sound.tune(self.settings.tuning());
     }
 
     /// Un réglage perdu n'empêche pas de travailler : l'échec n'est pas signalé.

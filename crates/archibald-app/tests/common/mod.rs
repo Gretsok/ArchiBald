@@ -300,6 +300,8 @@ impl App {
             author: "Camille".into(),
             launcher: None,
             versions: options.versions.clone(),
+            // Jamais de vrai son pendant les tests.
+            sound: Box::new(archibald_sound::Silence),
         };
         let theme = match options.theme {
             ThemeChoice::Dark => egui::Theme::Dark,

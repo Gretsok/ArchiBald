@@ -2,6 +2,7 @@
 //! défaut : jamais d'erreur au démarrage pour un réglage.
 
 use archibald_i18n::Lang;
+use archibald_sound::{Timbre, Tuning};
 use archibald_store::{Location, PostgresConfig};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -97,6 +98,39 @@ impl Wheel {
     }
 }
 
+/// Petits effets autour des gestes, sur le graphe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effects {
+    None,
+    #[default]
+    Light,
+    Generous,
+}
+
+impl Effects {
+    pub const ALL: [Self; 3] = [Self::None, Self::Light, Self::Generous];
+
+    pub fn level(self) -> archibald_canvas::Effects {
+        match self {
+            Self::None => archibald_canvas::Effects::None,
+            Self::Light => archibald_canvas::Effects::Light,
+            Self::Generous => archibald_canvas::Effects::Generous,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::None => "app.effects_none",
+            Self::Light => "app.effects_light",
+            Self::Generous => "app.effects_generous",
+        }
+    }
+}
+
+/// Volumes proposés, en pour cent.
+pub const VOLUMES: [u8; 4] = [25, 50, 75, 100];
+
 /// Emplacement d'un projet récent. Le mot de passe d'une base distante n'y figure jamais : le type
 /// ne peut pas le contenir.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +217,12 @@ pub struct Settings {
     pub ui_scale: u16,
     pub motion: Motion,
     pub wheel: Wheel,
+    pub effects: Effects,
+    /// Sons des gestes.
+    pub sound: bool,
+    /// De 1 à 100 ; conservé quand le son est coupé.
+    pub volume: u8,
+    pub timbre: Timbre,
     /// Taille intérieure de la fenêtre, en points.
     pub window: Option<[f32; 2]>,
     pub inspector_width: f32,
@@ -197,6 +237,10 @@ impl Default for Settings {
             ui_scale: 100,
             motion: Motion::default(),
             wheel: Wheel::default(),
+            effects: Effects::default(),
+            sound: true,
+            volume: 50,
+            timbre: Timbre::default(),
             window: None,
             inspector_width: 344.0,
             recents: Vec::new(),
@@ -235,6 +279,7 @@ impl Settings {
 
     fn sanitized(mut self) -> Self {
         self.ui_scale = self.ui_scale.clamp(UI_SCALES[0], 200);
+        self.volume = self.volume.clamp(1, 100);
         self.window = self.window.filter(|w| {
             w.iter()
                 .all(|v| v.is_finite() && (200.0..=20_000.0).contains(v))
@@ -256,6 +301,13 @@ impl Settings {
         };
         self.recents.insert(0, recent);
         self.recents.truncate(MAX_RECENTS);
+    }
+
+    pub fn tuning(&self) -> Tuning {
+        Tuning {
+            volume: if self.sound { self.volume } else { 0 },
+            timbre: self.timbre,
+        }
     }
 
     pub fn lang(&self) -> Lang {
@@ -304,6 +356,10 @@ mod tests {
             ui_scale: 150,
             motion: Motion::Reduced,
             wheel: Wheel::Zoom,
+            effects: Effects::Generous,
+            sound: false,
+            volume: 75,
+            timbre: Timbre::Glass,
             window: Some([1200.0, 800.0]),
             ..Settings::default()
         };

@@ -565,6 +565,7 @@ pub struct Host {
     pub typed: String,
     /// Animations décoratives : fausses par défaut, pour des captures stables.
     pub motion: bool,
+    pub effects: archibald_canvas::Effects,
     pub wheel: WheelMode,
 }
 
@@ -581,6 +582,7 @@ impl Host {
             neighbours: false,
             typed: String::new(),
             motion: false,
+            effects: archibald_canvas::Effects::default(),
             wheel: WheelMode::Auto,
         }
     }
@@ -602,6 +604,7 @@ impl Host {
             flagged: &self.flagged,
             marks: &self.marks,
             motion: self.motion,
+            effects: self.effects,
             wheel: self.wheel,
         };
         let events = self.canvas.show(ui, &input);

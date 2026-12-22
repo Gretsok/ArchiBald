@@ -116,6 +116,7 @@ pub struct Editor {
     /// Animations du graphe, d'après les réglages.
     motion: bool,
     /// Ce que fait la molette, d'après les réglages.
+    effects: archibald_canvas::Effects,
     wheel: WheelMode,
 }
 
@@ -150,6 +151,7 @@ impl Editor {
             reveal_after_move: None,
             lost_undo: false,
             motion: true,
+            effects: archibald_canvas::Effects::default(),
             wheel: WheelMode::Auto,
         }
     }
@@ -365,6 +367,7 @@ impl Editor {
         }
         self.motion = env.settings.motion.is_on();
         self.wheel = env.settings.wheel.mode();
+        self.effects = env.settings.effects.level();
         let full = ui.max_rect();
         let palette = Palette::of(ui.ctx());
         ui.painter().rect_filled(full, 0.0, palette.panel);
@@ -496,6 +499,7 @@ impl Editor {
             flagged: &findings.flagged,
             marks: &findings.marks,
             motion: self.motion,
+            effects: self.effects,
             wheel: self.wheel,
         };
         let builder = UiBuilder::new().id_salt("canvas").max_rect(rect);
@@ -1232,6 +1236,7 @@ impl Editor {
             flagged: &findings.flagged,
             marks: &findings.marks,
             motion: self.motion,
+            effects: self.effects,
             wheel: self.wheel,
         };
         let events = match new {
