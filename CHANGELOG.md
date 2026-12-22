@@ -6,23 +6,6 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
-### Added
-
-- **Small clicks in the details panel.** Buttons, checkboxes and fields each answer with their own
-  discreet sound, and so does a change once it is recorded. Typing stays silent.
-- **Sounds that match the block.** Selecting, grabbing, placing or deleting an action, an entry
-  point or an exit point no longer sounds like doing it with a system.
-- **Sound on or off?** ArchiBald asks once, when you open your first project. Closing the window keeps
-  the sounds.
-
-### Changed
-
-- **Softer, quieter sounds.** A new tone, "Soft", is now the default, and everything plays at a
-  lower level. If you had chosen another tone, pick it again in "Settings > Sounds".
-- A block now lands with a short tap, like a small tile, instead of a loud thud.
-- Repeating the same action no longer repeats the same sound: pitch, brightness and length vary, and
-  a long series fades a little.
-
 ## [0.3.0] - 2026-12-22
 
 ### Added
@@ -39,11 +22,13 @@ Every change that matters to ArchiBald users, newest first. The format follows
   program (queue, event, webhook) and the **notification** sent to someone (email, SMS, push). The
   notch in their left edge sets them apart from entry points, which point to the right.
 - **A plan that feels good to handle.** A block pops in when you create it, lifts when you grab it
-  and lands with a soft thud: a small bounce, a ripple, a glowing grid, neighbours that quiver.
+  and lands with a short tap: a small bounce, a ripple, a glowing grid, neighbours that quiver.
   Arrows draw themselves and deleted blocks shrink away. "Graph effects" in the menu offers none,
   light or generous; reduced animations turn them all off.
 - **Quiet sounds for each gesture**: creating, moving, linking, deleting, undoing, applying a
-  transaction. "Sounds" in the menu sets the volume and the tone (wood, bubble or glass), and
+  transaction, and small clicks for the buttons, checkboxes and fields. They match the kind of block
+  and vary when you repeat an action. ArchiBald asks whether to keep them when you open your first
+  project. "Sounds" in the menu sets the volume and the tone (soft, wood, bubble or glass), and
   Ctrl+Shift+M turns the sound off or back on. Typing stays silent.
 - **Watch the AI build the project live.** As soon as an AI starts writing, ArchiBald follows it: the
   graph builds up block by block before your eyes, and the view moves from system to system with it.

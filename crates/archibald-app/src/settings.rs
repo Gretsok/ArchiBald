@@ -292,9 +292,6 @@ pub struct Settings {
     pub sound_question_answered: bool,
     /// De 1 à 100 ; conservé quand le son est coupé.
     pub volume: u8,
-    /// Pas « timbre », le nom de la 0.3.0 : elle ne connaît pas « Doux », et un réglage illisible
-    /// lui ferait oublier tous les autres. Plusieurs versions partagent ce fichier.
-    #[serde(rename = "tone")]
     pub timbre: Timbre,
     /// Taille intérieure de la fenêtre, en points.
     pub window: Option<[f32; 2]>,
@@ -422,16 +419,6 @@ mod tests {
             password: "tres-secret".into(),
             tls: true,
         })
-    }
-
-    #[test]
-    fn an_older_version_can_still_read_the_tone() {
-        let text = toml::to_string(&Settings::default()).unwrap();
-        assert!(!text.contains("timbre ="), "{text}");
-        assert!(text.contains("tone ="), "{text}");
-        // Le bois de la 0.3.0 était son choix par défaut, pas celui de l'utilisateur.
-        let old: Settings = toml::from_str("timbre = \"wood\"\nvolume = 75").unwrap();
-        assert_eq!((old.timbre, old.volume), (Timbre::Soft, 75));
     }
 
     #[test]
