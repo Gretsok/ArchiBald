@@ -100,12 +100,14 @@ impl CanvasState {
         let Some(i) = scene.node_at(at, on_top) else {
             return scene.edge_at(at, 6.0 / camera.zoom).map(Zone::Edge);
         };
-        if camera.zoom < DETAIL_ZOOM {
+        // Une référence dit toujours où elle mène.
+        if camera.zoom < DETAIL_ZOOM || is_reference(scene, i) {
             return Some(Zone::Node(i));
         }
         let rect = scene.rects[i];
         if let Some(body) = scene.content.nodes[i].system() {
-            let badge: Rect = pencil.badge(pencil.rect(rect));
+            let band = body.kind == archibald_core::SystemKind::External;
+            let badge: Rect = pencil.badge(pencil.rect(rect), band);
             if body.strict && badge.expand(4.0).contains(pointer) {
                 return Some(Zone::Padlock(i));
             }
@@ -144,6 +146,16 @@ fn text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, V
                 .collect();
             (lang.tr("canvas.external_title").to_owned(), lines)
         }
+        Zone::Node(i) if is_reference(scene, i) => {
+            let aim = node(i).system().and_then(|b| b.reference.as_ref());
+            let aim = aim.filter(|a| a.target.is_some());
+            let Some(aim) = aim else {
+                return Some((lang.tr("node.reference_missing").to_owned(), Vec::new()));
+            };
+            let title = lang.tr_with("node.reference_tip", &[("name", &aim.name)]);
+            let path = (!aim.path.is_empty()).then(|| aim.path.join(" › "));
+            (title, path.into_iter().collect())
+        }
         Zone::Node(i) => {
             let node = node(i);
             let mut lines = Vec::new();
@@ -176,4 +188,9 @@ fn text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, V
             (title, lines)
         }
     })
+}
+
+fn is_reference(scene: &Scene, i: usize) -> bool {
+    let kind = scene.content.nodes[i].kind();
+    kind == crate::content::Kind::System(archibald_core::SystemKind::Reference)
 }

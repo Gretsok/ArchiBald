@@ -9,7 +9,11 @@ use crate::{
     paint::{bounds, longest_middle},
     scene::Scene,
 };
-use archibald_core::{DependencyId, EntityId, NodeId, SystemId};
+use crate::{
+    content::{Io, NodeContent, SystemBody},
+    layout::method_text,
+};
+use archibald_core::{ClassKind, DependencyId, EntityId, NodeId, SystemId, SystemKind};
 use archibald_i18n::Lang;
 use egui::{
     Event, Id, Rect, Sense, UiBuilder, Vec2,
@@ -293,7 +297,7 @@ fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
             || node.members().iter().any(|m| input.flagged.contains(m));
         match &node.body {
             Body::System(body) => {
-                parts.push(format!("{} {}", lang.tr("common.system"), node.name));
+                parts.extend(system_title(node, body, lang));
                 if body.systems > 0 {
                     let (one, many) = ("canvas.subsystem_one", "canvas.subsystem_many");
                     parts.push(count(lang, one, many, body.systems));
@@ -302,6 +306,15 @@ fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
                     let (one, many) = ("canvas.class_one", "canvas.class_many");
                     parts.push(count(lang, one, many, body.classes));
                 }
+                if !body.actions.is_empty() {
+                    let (one, many) = ("node.action_one", "node.action_many");
+                    parts.push(count(lang, one, many, body.actions.len()));
+                }
+                if body.entry_points > 0 {
+                    let (one, many) = ("node.entry_point_one", "node.entry_point_many");
+                    parts.push(count(lang, one, many, body.entry_points));
+                }
+                parts.extend(details(body, lang));
                 let edges = &scene.content.edges;
                 let targets = edges.iter().filter(|e| e.from == rank);
                 let targets = distinct(targets.map(|e| name(e.to)));
@@ -324,7 +337,12 @@ fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
                 }
             }
             Body::Class(body) => {
-                parts.push(format!("{} {}", lang.tr("common.class"), node.name));
+                let kind = match body.kind {
+                    ClassKind::Class => "common.class",
+                    ClassKind::Struct => "node.kind_struct",
+                    ClassKind::Enumeration => "node.long_enum",
+                };
+                parts.push(format!("{} {}", lang.tr(kind), node.name));
                 let closed = |exhaustive| {
                     let key = if exhaustive {
                         "canvas.closed"
@@ -333,16 +351,28 @@ fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
                     };
                     lang.tr(key)
                 };
-                let (one, many) = ("canvas.attribute_one", "canvas.attribute_many");
+                let (one, many) = match body.kind {
+                    ClassKind::Enumeration => ("node.variant_one", "node.variant_many"),
+                    _ => ("canvas.attribute_one", "canvas.attribute_many"),
+                };
                 let attributes = count(lang, one, many, body.attributes.len());
                 parts.push(format!(
                     "{attributes} ({})",
                     closed(body.attributes_exhaustive)
                 ));
-                let (one, many) = ("canvas.method_one", "canvas.method_many");
-                let methods = count(lang, one, many, body.methods.len());
-                parts.push(format!("{methods} ({})", closed(body.methods_exhaustive)));
+                if body.kind == ClassKind::Class {
+                    let (one, many) = ("canvas.method_one", "canvas.method_many");
+                    let methods = count(lang, one, many, body.methods.len());
+                    parts.push(format!("{methods} ({})", closed(body.methods_exhaustive)));
+                }
             }
+        }
+        if node.notes.comment {
+            parts.push(lang.tr("node.has_comment").to_owned());
+        }
+        if node.notes.links > 0 {
+            let (one, many) = ("node.link_one", "node.link_many");
+            parts.push(count(lang, one, many, node.notes.links));
         }
     } else {
         let Some(edge) = item.edge_rank(scene).map(|i| &scene.content.edges[i]) else {
@@ -376,4 +406,80 @@ fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
         parts.push(lang.tr("canvas.flagged").to_owned());
     }
     parts.join(", ")
+}
+
+/// Début du nom d'un système : son genre, puis ce qui le désigne le mieux. « Tâche Nettoyage
+/// nocturne », « Endpoint HTTP POST /commandes, Passer une commande », « Renvoi vers
+/// Comptabilité, Back-office › Finances ».
+fn system_title(node: &NodeContent, body: &SystemBody, lang: Lang) -> Vec<String> {
+    let kind = |key: &'static str| format!("{} {}", lang.tr(key), node.name);
+    match body.kind {
+        SystemKind::Standard => vec![kind("common.system")],
+        SystemKind::Application => vec![kind("node.kind_application")],
+        SystemKind::External => vec![kind("node.long_external")],
+        SystemKind::Action => vec![kind("node.kind_action")],
+        SystemKind::Task => vec![kind("node.kind_task")],
+        SystemKind::HttpEndpoint => {
+            let route = if body.route.is_empty() {
+                "/"
+            } else {
+                &body.route
+            };
+            let place = match method_text(body.method) {
+                Some(method) => format!("{method} {route}"),
+                None => route.to_owned(),
+            };
+            vec![
+                format!("{} {place}", lang.tr("node.kind_endpoint")),
+                node.name.clone(),
+            ]
+        }
+        SystemKind::Reference => {
+            let aim = body.reference.as_ref().filter(|a| a.target.is_some());
+            let Some(aim) = aim else {
+                let missing = lang.tr("node.reference_missing");
+                return vec![format!("{}, {missing}", lang.tr("node.kind_reference"))];
+            };
+            let mut out = vec![lang.tr_with("node.reference_to", &[("name", &aim.name)])];
+            if !aim.path.is_empty() {
+                out.push(aim.path.join(" › "));
+            }
+            out
+        }
+    }
+}
+
+/// Ce que dit la carte d'une action ou d'une tâche.
+fn details(body: &SystemBody, lang: Lang) -> Vec<String> {
+    let mut out = Vec::new();
+    if body.kind == SystemKind::Task {
+        for (key, text) in [
+            ("node.schedule_is", &body.schedule),
+            ("node.recurrence_is", &body.recurrence),
+        ] {
+            if !text.is_empty() {
+                out.push(lang.tr_with(key, &[("value", text)]));
+            }
+        }
+    }
+    if body.kind == SystemKind::Action {
+        let summary = |io: &Io| {
+            let values = io.values.iter().map(|v| match v.type_text() {
+                ty if ty.is_empty() => v.name.clone(),
+                ty => format!("{}: {ty}", v.name),
+            });
+            let mut all: Vec<String> = values.collect();
+            if !io.text.is_empty() {
+                all.push(io.text.clone());
+            }
+            if all.is_empty() {
+                lang.tr("node.nothing").to_owned()
+            } else {
+                all.join(", ")
+            }
+        };
+        out.push(lang.tr_with("node.input_is", &[("value", &summary(&body.input))]));
+        out.push(lang.tr_with("node.output_is", &[("value", &summary(&body.output))]));
+    }
+    out
 }

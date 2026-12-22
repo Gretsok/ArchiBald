@@ -50,6 +50,11 @@ pub struct Palette {
     pub added: Color32,
     pub modified: Color32,
     pub removed: Color32,
+    /// Points d'entrée (tâches, endpoints HTTP) : contour, pastille, étiquette. Toujours doublé
+    /// d'une forme (flèche), d'une pastille et d'une étiquette écrite.
+    pub entry: Color32,
+    /// Glyphe posé sur une pastille `entry`.
+    pub on_entry: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -78,6 +83,8 @@ impl Palette {
         added: rgb(0x0E7A3D),
         modified: rgb(0x7C3AED),
         removed: rgb(0xB42318),
+        entry: rgb(0x0E7490),
+        on_entry: rgb(0xFFFFFF),
     };
 
     pub const DARK: Self = Self {
@@ -101,6 +108,8 @@ impl Palette {
         added: rgb(0x4ADE80),
         modified: rgb(0xC4A5FF),
         removed: rgb(0xFF9A8F),
+        entry: rgb(0x3DC6E0),
+        on_entry: rgb(0x06222A),
     };
 
     /// Ombre douce : légère sur le clair, plus dense la nuit pour détacher les cartes du fond.
@@ -135,6 +144,17 @@ impl Palette {
     /// Flèche de type au repos : lisible sans disputer l'attention aux dépendances.
     pub fn pencil_faint(&self) -> Color32 {
         self.table.lerp_to_gamma(self.pencil, 0.55)
+    }
+
+    /// Fond d'une référence : entre la table et la carte, elle « n'est pas ici ».
+    pub fn reference_fill(&self) -> Color32 {
+        self.table.lerp_to_gamma(self.sheet, 0.5)
+    }
+
+    /// Hachures d'un système externe. Décoratives : le genre se lit aussi à l'icône, à
+    /// l'étiquette et au fond.
+    pub fn hatch(&self) -> Color32 {
+        self.rule.lerp_to_gamma(self.control, 0.45)
     }
 
     /// Encre d'un changement relu.
@@ -342,6 +362,7 @@ mod tests {
                     ("added", p.added),
                     ("modified", p.modified),
                     ("removed", p.removed),
+                    ("entry", p.entry),
                 ] {
                     let r = contrast(c, ground);
                     assert!(r >= 4.5, "dark={} {name} on {ground_name}: {r:.2}", p.dark);
@@ -352,7 +373,12 @@ mod tests {
             assert!(contrast(p.on_accent, p.accent) >= 4.5);
             assert!(contrast(p.on_accent, p.accent_hover) >= 4.5);
             assert!(contrast(p.ink, p.table) >= 4.5);
-            for c in [p.pencil, p.added, p.modified, p.removed] {
+            assert!(
+                contrast(p.on_entry, p.entry) >= 4.5,
+                "dark={} on_entry",
+                p.dark
+            );
+            for c in [p.pencil, p.added, p.modified, p.removed, p.entry] {
                 assert!(contrast(c, p.table) >= 4.5);
             }
         }
