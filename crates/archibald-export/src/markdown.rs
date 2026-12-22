@@ -206,6 +206,10 @@ impl Renderer<'_> {
             SystemKind::External => "export.guide_external",
             SystemKind::Action => "export.guide_action",
             SystemKind::Task | SystemKind::HttpEndpoint => "export.guide_entry_points",
+            SystemKind::HttpCall
+            | SystemKind::File
+            | SystemKind::Message
+            | SystemKind::Notification => "export.guide_exit_points",
             SystemKind::Reference => "export.guide_reference",
         };
         self.uses(guide);

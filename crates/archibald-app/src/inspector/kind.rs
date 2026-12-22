@@ -38,6 +38,10 @@ pub(super) fn system_kind_key(kind: SystemKind) -> &'static str {
         SystemKind::Action => "inspecting.kind_action",
         SystemKind::Task => "inspecting.kind_task",
         SystemKind::HttpEndpoint => "inspecting.kind_http_endpoint",
+        SystemKind::HttpCall => "nodes.http_call",
+        SystemKind::File => "nodes.file",
+        SystemKind::Message => "nodes.message",
+        SystemKind::Notification => "nodes.notification",
         SystemKind::Reference => "inspecting.kind_reference",
     }
 }

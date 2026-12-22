@@ -655,8 +655,11 @@ impl<'a> Engine<'a> {
         }
         for value in result.all_io_values() {
             let id = EntityId::IoValue(value.id);
-            let mine = self.creates(id);
-            self.check_holder(result, id, mine, value.owner, SystemKind::has_io);
+            // Une valeur existante peut aussi passer d'entrée à sortie.
+            let turned = |old: &IoValue| old.direction != value.direction;
+            let mine = self.in_play(id) && self.target.io_value(value.id).is_none_or(turned);
+            let admits = |k: SystemKind| k.accepts_io(value.direction);
+            self.check_holder(result, id, mine, value.owner, admits);
         }
         for field in result.metadata_fields() {
             let id = EntityId::MetadataField(field.id);

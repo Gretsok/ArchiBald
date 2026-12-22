@@ -5,13 +5,17 @@ use crate::fixture::*;
 use SystemKind::*;
 use archibald_core::*;
 
-const ALL: [SystemKind; 7] = [
+const ALL: [SystemKind; 11] = [
     Standard,
     Application,
     External,
     Action,
     Task,
     HttpEndpoint,
+    HttpCall,
+    File,
+    Message,
+    Notification,
     Reference,
 ];
 
@@ -59,7 +63,16 @@ fn kinds_say_what_they_may_hold() {
             .all(|k| !External.accepts_child(*k))
     );
     assert!(!External.accepts_classes());
-    for leaf in [Action, Task, HttpEndpoint, Reference] {
+    for leaf in [
+        Action,
+        Task,
+        HttpEndpoint,
+        HttpCall,
+        File,
+        Message,
+        Notification,
+        Reference,
+    ] {
         assert!(leaf.is_leaf());
         assert!(
             ALL.iter().all(|child| !leaf.accepts_child(*child)),
@@ -68,7 +81,17 @@ fn kinds_say_what_they_may_hold() {
         assert!(!leaf.accepts_classes());
     }
     let with_io: Vec<_> = ALL.into_iter().filter(|k| k.has_io()).collect();
-    assert_eq!(with_io, [Action, Task, HttpEndpoint]);
+    let exits = [HttpCall, File, Message, Notification];
+    assert_eq!(with_io[..3], [Action, Task, HttpEndpoint]);
+    assert_eq!(with_io[3..], exits);
+    let found: Vec<_> = ALL.into_iter().filter(|k| k.is_exit_point()).collect();
+    assert_eq!(found, exits);
+    // Seul un appel HTTP reçoit une réponse.
+    for kind in ALL {
+        assert_eq!(kind.accepts_io(IoDirection::Input), kind.has_io());
+        let answers = kind.has_io() && ![File, Message, Notification].contains(&kind);
+        assert_eq!(kind.accepts_io(IoDirection::Output), answers, "{kind:?}");
+    }
     let entries: Vec<_> = ALL.into_iter().filter(|k| k.is_entry_point()).collect();
     assert_eq!(entries, [Task, HttpEndpoint]);
     assert!(
@@ -698,6 +721,96 @@ fn entry_points_are_listed_in_hierarchical_order() {
     let deep = f.kind(inner, "b", HttpEndpoint);
     // Par nom, sans tenir compte de la casse : « Interne » avant « y ».
     assert_eq!(f.project().entry_points(), [deep, a1, b1, b2, top]);
+}
+
+#[test]
+fn exit_points_are_listed_apart_from_entry_points() {
+    let mut f = Fixture::new();
+    let app = f.kind(f.root, "App", Application);
+    let mail = f.kind(app, "z", Notification);
+    let file = f.kind(app, "a", File);
+    let task = f.kind(app, "m", Task);
+    let call = f.kind(f.root, "B", HttpCall);
+    assert_eq!(f.project().exit_points(), [file, mail, call]);
+    assert_eq!(f.project().entry_points(), [task]);
+}
+
+// --- Points de sortie ---
+
+#[test]
+fn a_file_a_message_or_a_notification_gets_no_answer() {
+    let mut f = Fixture::new();
+    for kind in [File, Message, Notification] {
+        let id = f.kind(f.root, "Sortie", kind);
+        f.io(id, IoDirection::Input, "contenu", TypeRef::Unspecified);
+        let answer = io_value(id, IoDirection::Output, "r", TypeRef::Unspecified);
+        f.fails(
+            Command::Create(answer.into()),
+            CommandError::KindNotAllowedHere,
+        );
+    }
+    let call = f.kind(f.root, "Appel", HttpCall);
+    f.io(call, IoDirection::Output, "réponse", TypeRef::Unspecified);
+}
+
+#[test]
+fn turning_a_call_into_a_file_keeps_only_what_is_sent() {
+    let mut f = Fixture::new();
+    let id = f.kind(f.root, "Appel", HttpCall);
+    let mut system = f.project().system(id).expect("appel").clone();
+    system.http_method = HttpMethod::Post;
+    system.route = "https://exemple.fr".into();
+    system.input = "la facture".into();
+    system.output = "un accusé".into();
+    system.destination = "ignorée".into();
+    f.update(system);
+    let system = f.project().system(id).expect("appel");
+    assert!(system.destination.is_empty(), "un appel a une adresse");
+    let sent = f.io(id, IoDirection::Input, "facture", TypeRef::Unspecified);
+    f.io(id, IoDirection::Output, "accusé", TypeRef::Unspecified);
+    let before = f.project().clone();
+
+    f.set_kind(id, File);
+    let system = f.project().system(id).expect("fichier");
+    assert_eq!(system.input, "la facture");
+    assert!(system.output.is_empty() && system.route.is_empty());
+    assert_eq!(system.http_method, HttpMethod::Unspecified);
+    let left: Vec<_> = f.project().all_io_values().map(|v| v.id).collect();
+    assert_eq!(left, [sent]);
+    f.ws.undo();
+    assert_eq!(f.project(), &before);
+
+    // D'un point d'entrée HTTP à un appel : la méthode et l'adresse restent.
+    let endpoint = f.kind(f.root, "Route", HttpEndpoint);
+    let mut system = f.project().system(endpoint).expect("route").clone();
+    system.route = "/x".into();
+    f.update(system);
+    f.set_kind(endpoint, HttpCall);
+    assert_eq!(f.project().system(endpoint).expect("appel").route, "/x");
+}
+
+#[test]
+fn diagnostics_ask_where_an_exit_point_goes() {
+    let mut f = Fixture::new();
+    let app = f.kind(f.root, "App", Application);
+    for kind in [HttpCall, File, Message, Notification] {
+        let id = f.kind(app, &format!("{kind:?}"), kind);
+        let found = kinds_on(f.project(), id);
+        assert!(found.contains(&DiagnosticKind::MissingDestination));
+        assert!(found.contains(&DiagnosticKind::MissingIo));
+        let mut system = f.project().system(id).expect("sortie").clone();
+        match kind {
+            HttpCall => system.route = "https://exemple.fr".into(),
+            _ => system.destination = "quelque part".into(),
+        }
+        system.input = "la commande".into();
+        f.update(system);
+        let found = kinds_on(f.project(), id);
+        assert!(found.is_empty(), "{found:?}");
+    }
+    let lost = f.kind(f.root, "Perdu", File);
+    let found = kinds_on(f.project(), lost);
+    assert!(found.contains(&DiagnosticKind::ExitPointOutsideApplication));
 }
 
 // --- Diagnostics ---

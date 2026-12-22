@@ -28,7 +28,7 @@ pub enum NewNode {
 
 impl NewNode {
     /// Dans l'ordre des menus : les plus courants d'abord.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 14] = [
         Self::System(SystemKind::Standard),
         Self::Class(ClassKind::Class),
         Self::System(SystemKind::Action),
@@ -36,6 +36,10 @@ impl NewNode {
         Self::System(SystemKind::External),
         Self::System(SystemKind::Task),
         Self::System(SystemKind::HttpEndpoint),
+        Self::System(SystemKind::HttpCall),
+        Self::System(SystemKind::File),
+        Self::System(SystemKind::Message),
+        Self::System(SystemKind::Notification),
         Self::Class(ClassKind::Struct),
         Self::Class(ClassKind::Enumeration),
         Self::System(SystemKind::Reference),
@@ -51,6 +55,10 @@ impl NewNode {
             Self::System(SystemKind::Action) => "node.new_action",
             Self::System(SystemKind::Task) => "node.new_task",
             Self::System(SystemKind::HttpEndpoint) => "node.new_endpoint",
+            Self::System(SystemKind::HttpCall) => "node.new_http_call",
+            Self::System(SystemKind::File) => "node.new_file",
+            Self::System(SystemKind::Message) => "node.new_message",
+            Self::System(SystemKind::Notification) => "node.new_notification",
             Self::Class(ClassKind::Class) => "canvas.new_class",
             Self::Class(ClassKind::Struct) => "node.new_struct",
             Self::Class(ClassKind::Enumeration) => "node.new_enum",

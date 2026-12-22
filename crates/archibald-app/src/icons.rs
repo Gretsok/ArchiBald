@@ -239,7 +239,11 @@ impl Icon {
             SystemKind::External => Self::External,
             SystemKind::Action => Self::Action,
             SystemKind::Task => Self::Task,
-            SystemKind::HttpEndpoint => Self::Endpoint,
+            SystemKind::HttpEndpoint
+            | SystemKind::HttpCall
+            | SystemKind::File
+            | SystemKind::Message
+            | SystemKind::Notification => Self::Endpoint,
             SystemKind::Reference => Self::Reference,
         }
     }

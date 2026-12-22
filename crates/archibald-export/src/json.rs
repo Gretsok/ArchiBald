@@ -49,6 +49,10 @@ enum SystemKindJson {
     Action,
     Task,
     HttpEndpoint,
+    HttpCall,
+    File,
+    Message,
+    Notification,
     Reference,
 }
 
@@ -61,6 +65,10 @@ impl From<SystemKind> for SystemKindJson {
             SystemKind::Action => Self::Action,
             SystemKind::Task => Self::Task,
             SystemKind::HttpEndpoint => Self::HttpEndpoint,
+            SystemKind::HttpCall => Self::HttpCall,
+            SystemKind::File => Self::File,
+            SystemKind::Message => Self::Message,
+            SystemKind::Notification => Self::Notification,
             SystemKind::Reference => Self::Reference,
         }
     }

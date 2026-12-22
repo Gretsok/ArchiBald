@@ -100,6 +100,7 @@ impl Merger {
                 recurrence => Recurrence,
                 http_method => HttpMethod,
                 route => Route,
+                destination => Destination,
             )
             .into(),
             (Entity::MetadataField(t), Entity::MetadataField(i)) => {

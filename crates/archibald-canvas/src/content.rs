@@ -307,7 +307,12 @@ impl Reader<'_> {
             match s.kind {
                 SystemKind::Action => actions.entry(parent).or_default().push(s),
                 SystemKind::Reference => *references.entry(parent).or_default() += 1,
-                SystemKind::Task | SystemKind::HttpEndpoint => {
+                SystemKind::Task
+                | SystemKind::HttpEndpoint
+                | SystemKind::HttpCall
+                | SystemKind::File
+                | SystemKind::Message
+                | SystemKind::Notification => {
                     *entry_points.entry(parent).or_default() += 1;
                 }
                 SystemKind::Standard | SystemKind::Application | SystemKind::External => {

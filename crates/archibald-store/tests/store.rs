@@ -1990,6 +1990,22 @@ fn kinds() -> Kinds {
     endpoint.http_method = HttpMethod::Patch;
     endpoint.route = "/commandes/{id}".into();
     endpoint.output = "La commande".into();
+    let mut call = System::new(Some(app.id), "Débiter", Position::default());
+    call.kind = SystemKind::HttpCall;
+    call.http_method = HttpMethod::Post;
+    call.route = "https://api.exemple.fr/debits".into();
+    call.output = "Accepté ou refusé".into();
+    let exits = [
+        (SystemKind::File, "factures/{mois}.pdf"),
+        (SystemKind::Message, "commandes.payees"),
+        (SystemKind::Notification, "e-mail au client"),
+    ]
+    .map(|(kind, destination)| {
+        let mut exit = System::new(Some(app.id), destination, Position::default());
+        exit.kind = kind;
+        exit.destination = destination.into();
+        exit
+    });
     let mut reference = System::new(Some(s.b), "Vers Payer", Position::new(-3.0, 4.0));
     reference.kind = SystemKind::Reference;
     reference.target = Some(action.id);
@@ -2100,12 +2116,13 @@ fn kinds() -> Kinds {
         s.project.return_value(s.method).unwrap().clone(),
     ));
     let ids = (action.id, reference.id, io_in.id, record.id);
-    let created: Vec<Entity> = vec![
+    let mut created: Vec<Entity> = vec![
         app.into(),
         external.into(),
         action.into(),
         task.into(),
         endpoint.into(),
+        call.into(),
         reference.into(),
         record.into(),
         state.into(),
@@ -2116,6 +2133,7 @@ fn kinds() -> Kinds {
         io_out.into(),
         io_untyped.into(),
     ];
+    created.extend(exits.map(Entity::from));
     changes.extend(created.into_iter().map(Change::created));
     project.apply(&ChangeSet(changes));
     assert!(project.is_valid());
@@ -2365,11 +2383,14 @@ fn projects_can_be_written_at_any_older_format() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("k.archibald");
     let k = kinds();
-    let refused = archibald_store::create_sqlite_at_format(&path, &k.project, FORMAT - 1);
+    let refused = archibald_store::create_sqlite_at_format(&path, &k.project, 4);
     assert!(
         matches!(refused, Err(StoreError::Corrupt(_))),
         "{refused:?}"
     );
+    // Le format 5 connaît les genres, pas les points de sortie.
+    let refused = archibald_store::create_sqlite_at_format(&path, &k.project, 5);
+    assert!(refused.is_err());
     let refused = archibald_store::create_sqlite_at_format(&path, &project, FORMAT + 1);
     assert!(refused.is_err());
 }

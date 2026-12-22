@@ -423,6 +423,10 @@ fn system_title(node: &NodeContent, body: &SystemBody, lang: Lang) -> Vec<String
         SystemKind::External => vec![kind("node.long_external")],
         SystemKind::Action => vec![kind("node.kind_action")],
         SystemKind::Task => vec![kind("node.kind_task")],
+        SystemKind::HttpCall => vec![kind("node.kind_http_call")],
+        SystemKind::File => vec![kind("node.kind_file")],
+        SystemKind::Message => vec![kind("node.kind_message")],
+        SystemKind::Notification => vec![kind("node.kind_notification")],
         SystemKind::HttpEndpoint => {
             let route = if body.route.is_empty() {
                 "/"

@@ -240,7 +240,12 @@ pub fn layout_node(node: &NodeContent, lang: Lang, m: &mut dyn Measure) -> NodeL
     match &node.body {
         Body::System(body) => match body.kind {
             SystemKind::Action => layout_action(node, body, lang, m),
-            SystemKind::Task | SystemKind::HttpEndpoint => layout_entry(node, body, lang, m),
+            SystemKind::Task
+            | SystemKind::HttpEndpoint
+            | SystemKind::HttpCall
+            | SystemKind::File
+            | SystemKind::Message
+            | SystemKind::Notification => layout_entry(node, body, lang, m),
             SystemKind::Reference => layout_reference(body, lang, m),
             SystemKind::Standard | SystemKind::Application | SystemKind::External => {
                 layout_system(node, body, lang, m)
@@ -258,7 +263,11 @@ pub fn system_icon(kind: SystemKind) -> Option<Icon> {
         SystemKind::External => Some(Icon::External),
         SystemKind::Action => Some(Icon::Action),
         SystemKind::Task => Some(Icon::Task),
-        SystemKind::HttpEndpoint => Some(Icon::Endpoint),
+        SystemKind::HttpEndpoint
+        | SystemKind::HttpCall
+        | SystemKind::File
+        | SystemKind::Message
+        | SystemKind::Notification => Some(Icon::Endpoint),
         SystemKind::Reference => Some(Icon::Reference),
     }
 }
@@ -281,6 +290,10 @@ pub fn kind_label(kind: crate::content::Kind) -> Option<&'static str> {
         Kind::System(SystemKind::Action) => "node.kind_action",
         Kind::System(SystemKind::Task) => "node.kind_task",
         Kind::System(SystemKind::HttpEndpoint) => "node.kind_endpoint",
+        Kind::System(SystemKind::HttpCall) => "node.kind_http_call",
+        Kind::System(SystemKind::File) => "node.kind_file",
+        Kind::System(SystemKind::Message) => "node.kind_message",
+        Kind::System(SystemKind::Notification) => "node.kind_notification",
         Kind::System(SystemKind::Reference) => "node.kind_reference",
         Kind::Class(ClassKind::Struct) => "node.kind_struct",
         Kind::Class(ClassKind::Enumeration) => "node.kind_enum",

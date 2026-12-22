@@ -1019,6 +1019,56 @@ mod tests {
         assert_eq!(version, schema::CURRENT_VERSION);
     }
 
+    /// Un projet au format 5 garde le genre de chaque nœud, puis reçoit des points de sortie.
+    #[test]
+    fn v5_project_keeps_its_kinds_and_takes_exit_points() {
+        use archibald_core::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v5.archibald");
+        let mut project = Project::new("format 5");
+        let root = project.root();
+        let node = |kind, name: &str| {
+            let mut system = System::new(Some(root), name, Position::default());
+            system.kind = kind;
+            system
+        };
+        let mut endpoint = node(SystemKind::HttpEndpoint, "Commander");
+        endpoint.http_method = HttpMethod::Post;
+        endpoint.route = "/commandes".into();
+        let plain = node(SystemKind::Standard, "Simple");
+        let mut reference = node(SystemKind::Reference, "");
+        let app = node(SystemKind::Application, "Serveur");
+        reference.parent = Some(app.id);
+        reference.target = Some(plain.id);
+        let systems = [endpoint, plain, app.clone(), reference];
+        project.apply(&ChangeSet(systems.map(Change::created).into()));
+        {
+            let mut conn = Conn::open_sqlite(&path, FileAccess::Create).unwrap();
+            conn.tune_sqlite().unwrap();
+            conn.transaction(TxMode::Write, |c| {
+                for script in &schema::MIGRATIONS[..5] {
+                    c.batch(script)?;
+                }
+                write_legacy(c, &project)
+            })
+            .unwrap();
+        }
+        let location = Location::Sqlite(path);
+        let (_, snapshot) = Store::open_read_only(&location).unwrap();
+        assert_eq!(snapshot.project, project);
+        Store::upgrade(&location).unwrap();
+        let (mut store, snapshot) = Store::open(&location).unwrap();
+        assert_eq!(snapshot.project, project);
+
+        let mut file = System::new(Some(app.id), "Facture", Position::default());
+        file.kind = SystemKind::File;
+        file.destination = "factures/{mois}.pdf".into();
+        let changes = ChangeSet(vec![Change::created(file)]);
+        store.commit(&changes).unwrap();
+        project.apply(&changes);
+        assert_eq!(store.load().unwrap().project, project);
+    }
+
     #[test]
     fn v2_fields_are_passed_down_after_migration() {
         use archibald_core::{Change, MetadataField, MetadataFieldId, MetadataKind, MetadataScope};

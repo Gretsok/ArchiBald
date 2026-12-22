@@ -101,6 +101,10 @@ pub(crate) fn system_kind_tag(kind: SystemKind) -> Option<&'static str> {
         SystemKind::Action => "export.tag_action",
         SystemKind::Task => "export.tag_task",
         SystemKind::HttpEndpoint => "export.tag_http_endpoint",
+        SystemKind::HttpCall => "export.tag_http_call",
+        SystemKind::File => "export.tag_file",
+        SystemKind::Message => "export.tag_message",
+        SystemKind::Notification => "export.tag_notification",
     })
 }
 
@@ -121,6 +125,10 @@ pub(crate) fn system_kind_key(kind: SystemKind) -> Option<&'static str> {
         SystemKind::Action => "export.kind_action",
         SystemKind::Task => "export.kind_task",
         SystemKind::HttpEndpoint => "export.kind_http_endpoint",
+        SystemKind::HttpCall => "export.kind_http_call",
+        SystemKind::File => "export.kind_file",
+        SystemKind::Message => "export.kind_message",
+        SystemKind::Notification => "export.kind_notification",
         SystemKind::Reference => "export.kind_reference",
     })
 }

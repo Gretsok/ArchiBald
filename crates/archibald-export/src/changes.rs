@@ -218,6 +218,7 @@ impl Ctx<'_> {
                 http_method_text(s.http_method).map(str::to_owned)
             }
             (Entity::System(s), Field::Route) => text(&s.route),
+            (Entity::System(s), Field::Destination) => text(&s.destination),
             (Entity::Class(c), Field::Kind) => Some(self.t(class_kind_key(c.kind)).to_owned()),
             (Entity::Class(c), Field::Comment) => text(&c.comment),
             (Entity::Class(c), Field::Links) => self.links_text(&c.links),
@@ -366,6 +367,7 @@ impl Ctx<'_> {
             Field::Recurrence => "export.fl_recurrence",
             Field::HttpMethod => "export.fl_http_method",
             Field::Route => "export.fl_route",
+            Field::Destination => "export.fl_destination",
             Field::Direction => "export.fl_direction",
         })
     }
@@ -388,6 +390,7 @@ pub(crate) fn fields_of(e: &Entity) -> &'static [Field] {
             Field::Recurrence,
             Field::HttpMethod,
             Field::Route,
+            Field::Destination,
             Field::StrictDependencies,
             Field::Position,
         ],
@@ -468,6 +471,10 @@ enum Kind {
     Action,
     Task,
     HttpEndpoint,
+    HttpCall,
+    File,
+    Message,
+    Notification,
     Reference,
     Class,
     Struct,
@@ -492,6 +499,10 @@ fn kind_of(e: &Entity) -> Kind {
             SystemKind::Action => Kind::Action,
             SystemKind::Task => Kind::Task,
             SystemKind::HttpEndpoint => Kind::HttpEndpoint,
+            SystemKind::HttpCall => Kind::HttpCall,
+            SystemKind::File => Kind::File,
+            SystemKind::Message => Kind::Message,
+            SystemKind::Notification => Kind::Notification,
             SystemKind::Reference => Kind::Reference,
         },
         Entity::Class(c) => match c.kind {
@@ -521,6 +532,10 @@ fn kind_label_key(k: Kind) -> &'static str {
         Kind::Action => "export.kind_action",
         Kind::Task => "export.kind_task",
         Kind::HttpEndpoint => "export.kind_http_endpoint",
+        Kind::HttpCall => "export.kind_http_call",
+        Kind::File => "export.kind_file",
+        Kind::Message => "export.kind_message",
+        Kind::Notification => "export.kind_notification",
         Kind::Reference => "export.kind_reference",
         Kind::Struct => "export.kind_struct",
         Kind::Enumeration => "export.kind_enumeration",
@@ -550,6 +565,13 @@ fn item_keys(k: Kind) -> (&'static str, &'static str) {
         Kind::HttpEndpoint => (
             "export.item_http_endpoint_one",
             "export.item_http_endpoint_many",
+        ),
+        Kind::HttpCall => ("export.item_http_call_one", "export.item_http_call_many"),
+        Kind::File => ("export.item_file_one", "export.item_file_many"),
+        Kind::Message => ("export.item_message_one", "export.item_message_many"),
+        Kind::Notification => (
+            "export.item_notification_one",
+            "export.item_notification_many",
         ),
         Kind::Reference => ("export.item_reference_one", "export.item_reference_many"),
         Kind::Struct => ("export.item_struct_one", "export.item_struct_many"),

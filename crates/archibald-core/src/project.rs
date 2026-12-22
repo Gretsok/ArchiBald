@@ -397,10 +397,20 @@ impl Project {
     /// Points d'entrée (tâches, requêtes HTTP) dans l'ordre hiérarchique : parcours en profondeur,
     /// frères par ordre de nom sans tenir compte de la casse. Pour la fenêtre de recherche.
     pub fn entry_points(&self) -> Vec<SystemId> {
+        self.in_hierarchical_order(SystemKind::is_entry_point)
+    }
+
+    /// Points de sortie, dans le même ordre que [`Project::entry_points`].
+    pub fn exit_points(&self) -> Vec<SystemId> {
+        self.in_hierarchical_order(SystemKind::is_exit_point)
+    }
+
+    /// Les systèmes d'un genre retenu : parcours en profondeur, frères par ordre de nom.
+    pub fn in_hierarchical_order(&self, keep: impl Fn(SystemKind) -> bool) -> Vec<SystemId> {
         let mut out = Vec::new();
         let mut stack = vec![self.root];
         while let Some(id) = stack.pop() {
-            if self.system(id).is_some_and(|s| s.kind.is_entry_point()) {
+            if self.system(id).is_some_and(|s| keep(s.kind)) {
                 out.push(id);
             }
             let mut children: Vec<_> = self

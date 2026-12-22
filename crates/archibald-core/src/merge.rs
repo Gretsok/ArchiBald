@@ -46,6 +46,8 @@ pub enum Field {
     Recurrence,
     HttpMethod,
     Route,
+    /// Où va ce qui sort d'un point de sortie.
+    Destination,
     /// Entrée ou sortie.
     Direction,
 }

@@ -11,6 +11,10 @@ pub fn label_key(kind: SystemKind) -> &'static str {
         SystemKind::Action => "nodes.action",
         SystemKind::Task => "nodes.task",
         SystemKind::HttpEndpoint => "nodes.endpoint",
+        SystemKind::HttpCall => "nodes.http_call",
+        SystemKind::File => "nodes.file",
+        SystemKind::Message => "nodes.message",
+        SystemKind::Notification => "nodes.notification",
         SystemKind::Reference => "nodes.reference",
     }
 }

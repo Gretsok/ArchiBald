@@ -35,6 +35,7 @@ fn system(
         recurrence: String::new(),
         http_method: archibald_core::HttpMethod::Unspecified,
         route: String::new(),
+        destination: String::new(),
     }
 }
 

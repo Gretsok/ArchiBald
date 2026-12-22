@@ -73,6 +73,10 @@ text_enum!(system_kind_text, system_kind_from, SystemKind, "system kind", {
     SystemKind::Action => "action",
     SystemKind::Task => "task",
     SystemKind::HttpEndpoint => "http_endpoint",
+    SystemKind::HttpCall => "http_call",
+    SystemKind::File => "file",
+    SystemKind::Message => "message",
+    SystemKind::Notification => "notification",
     SystemKind::Reference => "reference",
 });
 
@@ -162,6 +166,7 @@ fn record(entity: &Entity) -> Result<Record> {
                 ("recurrence", s.recurrence.as_str().into()),
                 ("http_method", http_method_text(s.http_method).into()),
                 ("route", s.route.as_str().into()),
+                ("destination", s.destination.as_str().into()),
             ],
         },
         Entity::MetadataField(f) => Record {
@@ -738,15 +743,20 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
         false => Links::default(),
     };
 
-    let systems = match kinds {
-        true => {
+    let systems = match (kinds, version >= schema::WITH_EXITS) {
+        (true, true) => {
             "SELECT id, parent_id, name, description, strict_dependencies, pos_x, pos_y, kind, \
-             comment, target_id, input, output, schedule, recurrence, http_method, route \
+             comment, target_id, input, output, schedule, recurrence, http_method, route, \
+             destination FROM systems"
+        }
+        (true, false) => {
+            "SELECT id, parent_id, name, description, strict_dependencies, pos_x, pos_y, kind, \
+             comment, target_id, input, output, schedule, recurrence, http_method, route, '' \
              FROM systems"
         }
-        false => {
+        (false, _) => {
             "SELECT id, parent_id, name, description, strict_dependencies, pos_x, pos_y, \
-             'standard', '', CAST(NULL AS TEXT), '', '', '', '', 'unspecified', '' FROM systems"
+             'standard', '', CAST(NULL AS TEXT), '', '', '', '', 'unspecified', '', '' FROM systems"
         }
     };
     for r in conn.query(systems, &[])? {
@@ -769,6 +779,7 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
                 recurrence: r.text(13)?,
                 http_method: http_method_from(&r.text(14)?)?,
                 route: r.text(15)?,
+                destination: r.text(16)?,
             }
             .into(),
         );

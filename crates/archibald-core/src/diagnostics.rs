@@ -35,10 +35,14 @@ pub enum DiagnosticKind {
     MissingSchedule,
     /// Point d'entrée HTTP sans route.
     MissingRoute,
+    /// Point de sortie sans adresse, chemin, canal ou destinataire.
+    MissingDestination,
     /// Énumération sans variante.
     EmptyEnumeration,
     /// Point d'entrée qu'aucune application ne contient.
     EntryPointOutsideApplication,
+    /// Point de sortie qu'aucune application ne contient.
+    ExitPointOutsideApplication,
     /// Chemin local absolu ou qui sort du dossier du projet (`..`) ; `target` porte le lien.
     LinkOutsideProject { link: ContextLinkId },
 }
@@ -243,14 +247,25 @@ fn node_kinds(project: &Project, out: &mut Vec<Diagnostic>) {
             SystemKind::HttpEndpoint if !described(&system.route) => {
                 out.push(warning(target, DiagnosticKind::MissingRoute));
             }
+            SystemKind::HttpCall if !described(&system.route) => {
+                out.push(warning(target, DiagnosticKind::MissingDestination));
+            }
+            kind if kind.has_destination() && !described(&system.destination) => {
+                out.push(warning(target, DiagnosticKind::MissingDestination));
+            }
             _ => {}
         }
         let in_application = || {
             let mut ancestors = project.ancestors_or_self(system.id).skip(1);
             ancestors.any(|s| s.kind == SystemKind::Application)
         };
-        if system.kind.is_entry_point() && !in_application() {
-            out.push(info(target, DiagnosticKind::EntryPointOutsideApplication));
+        let outside = match system.kind {
+            kind if kind.is_entry_point() => DiagnosticKind::EntryPointOutsideApplication,
+            kind if kind.is_exit_point() => DiagnosticKind::ExitPointOutsideApplication,
+            _ => continue,
+        };
+        if !in_application() {
+            out.push(info(target, outside));
         }
     }
     let empty = project

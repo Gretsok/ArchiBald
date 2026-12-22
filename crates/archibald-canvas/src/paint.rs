@@ -972,7 +972,14 @@ impl Pencil<'_> {
                     ..marked
                 };
             }
-            Kind::System(SystemKind::Task | SystemKind::HttpEndpoint) => {
+            Kind::System(
+                SystemKind::Task
+                | SystemKind::HttpEndpoint
+                | SystemKind::HttpCall
+                | SystemKind::File
+                | SystemKind::Message
+                | SystemKind::Notification,
+            ) => {
                 card = Card {
                     arrow: true,
                     rest: p.entry,
