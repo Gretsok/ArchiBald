@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/Gretsok/ArchiBald/releases/latest"><img alt="Dernière version" src="https://img.shields.io/github/v/release/Gretsok/ArchiBald?filter=v*&label=version&color=f26b3a"></a>
-  <a href="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml/badge.svg?branch=develop"></a>
   <a href="LICENSE"><img alt="Licence MIT" src="https://img.shields.io/badge/licence-MIT-blue"></a>
 </p>
 

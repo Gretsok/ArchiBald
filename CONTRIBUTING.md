@@ -50,8 +50,8 @@ cargo xtask check
 
 | Branche | Rôle | Reçoit |
 |---|---|---|
-| `main` | La dernière version publiée. Branche par défaut : c'est elle que voient les visiteurs. Chaque fusion publie une version. | `develop`, `hotfix/*` |
-| `develop` | La prochaine version. | `feature/*`, `fix/*`, `docs/*`, `chore/*`, `release/*` |
+| `main` | La dernière version publiée. Chaque fusion publie une version. | `develop`, `hotfix/*` |
+| `develop` | La prochaine version. Branche par défaut. | `feature/*`, `fix/*`, `docs/*`, `chore/*`, `release/*` |
 | `feature/…`, `fix/…`, `docs/…`, `chore/…` | Un changement, une branche. | — |
 | `release/vX.Y.Z` | Le passage à la version X.Y.Z. | — |
 | `hotfix/vX.Y.Z` | Un correctif urgent de la version publiée. | — |
@@ -68,8 +68,7 @@ histoire.
 2. Écrire le test d'abord, puis le code (voir [CLAUDE.md](CLAUDE.md)).
 3. Ajouter la note de version dans **les deux** journaux, sous `## [Unreleased]` et
    `## [Non publié]`.
-4. Ouvrir la pull request vers `develop`, à choisir à la main : GitHub propose `main`. Une issue citée
-   par « Closes » ne se ferme qu'à la publication. La CI vérifie le code, les deux journaux et leur format.
+4. Ouvrir la pull request vers `develop`. La CI vérifie le code, les deux journaux et leur format.
 
 ### Écrire une note de version
 
