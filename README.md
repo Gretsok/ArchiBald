@@ -48,14 +48,25 @@ criticality…) are filled in by everything below.
 
 Attributes, methods, parameters and return types. Give an attribute the type of a class from
 another system and ArchiBald adds the missing dependency for you. Mark a list as exhaustive when
-nothing else should be added.
+nothing else should be added. **Structures**, **enumerations** and collections (`List<Track>`,
+`Map<Currency, Amount>`) work the same way.
+
+### Say the rest in your own words
+
+Not everything fits in a diagram. Add a **comment** to any node or attribute, and **context
+links** to a web page or a project file. Your AI assistant gets them along with the specs.
 
 ### Show where the program starts
+
+![Inside the subscription service: an HTTP endpoint and a scheduled task call two actions, which rely on references to Accounts and Payments; below them, a structure and an enumeration](docs/images/en/nodes.png)
 
 Mark whatever runs as a single executable as an **application**, third-party services as **external
 systems**, and place scheduled **tasks** and **HTTP endpoints** where they live.
 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> lists all these entry points. **Actions** say what each
-system can do, with their input and output.
+system can do, with their input and output. Each kind has its own shape and icon.
+
+Need a system described elsewhere? Add a **reference**: it points to that system without copying
+it, and a double-click takes you there.
 
 ### Work on it together, live
 
@@ -63,7 +74,7 @@ system can do, with their input and output.
 
 Put the project on a shared PostgreSQL database and the whole team opens it at once, wherever
 they are. What the others change shows up within about two seconds, without moving your view or
-interrupting what you're typing. Each person's AI assistant can connect to it too.
+interrupting what you're typing; <kbd>F5</kbd> asks for it right away. Each person's AI assistant can connect to it too.
 
 - **Edits combine.** Two people changing different fields of the same system both keep their
   work. On the same field, the latest change wins, and the earlier value stays in the history.
@@ -136,7 +147,8 @@ checks what it installs.
 3. Select a system and press <kbd>D</kbd> to link it to a system it depends on, then say why in
    the panel on the right.
 4. Press <kbd>Enter</kbd> to open a system, then add classes with **New class**
-   (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd>). <kbd>Backspace</kbd> takes you back up.
+   (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd>), or another kind of node with
+   <kbd>N</kbd>. <kbd>Backspace</kbd> takes you back up.
 5. Click **Export for AI** (<kbd>Ctrl</kbd>+<kbd>E</kbd>) and copy the specs into your assistant.
 
 Everything is saved as you go. <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes, <kbd>Ctrl</kbd>+<kbd>P</kbd>
@@ -156,7 +168,8 @@ claude mcp add archibald -- /path/to/archibald-mcp /path/to/my-project.archibald
 
 By default the AI only writes in its own transaction: nothing reaches your project until you
 have reviewed and applied it. Add `--read-only` to let it read only, or `--allow-apply` to let it
-apply its own work (the history still lets you undo it). The server's options and limits are
+apply its own work (the history still lets you undo it). The server tells it to always pick the
+most specific kind of node and to write easy-to-read text. The server's options and limits are
 described in [crates/archibald-mcp/README.md](crates/archibald-mcp/README.md) (in French).
 
 ## Command line

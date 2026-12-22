@@ -83,7 +83,8 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] `canvas` : une apparence par genre, clair et sombre, de près et de loin
 - [x] `app` : inspecteur, points d'entrée (Ctrl+Maj+E), rafraîchir (F5), renvois
 - [x] Essai avec les vrais exécutables : une IA crée tous les genres par le serveur MCP, transaction appliquée, exportée, annulée (export identique à l'état de départ) ; vraie fenêtre regardée
-- [ ] Non vérifié ici : format 5 sur un vrai serveur PostgreSQL (la CI le fait), images du README sans les nouveaux nœuds
+- [x] README : textes et images refaits dans les deux langues, avec une image des nouveaux nœuds
+- [ ] Non vérifié ici : format 5 sur un vrai serveur PostgreSQL (la CI le fait)
 
 ## Décisions
 | Sujet | Choix | Raison |
