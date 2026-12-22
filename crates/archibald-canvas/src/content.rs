@@ -2,8 +2,9 @@
 //! types reliés à leur classe. Aucune notion de taille ni de dessin ici.
 
 use archibald_core::{
-    Class, DependencyId, EntityId, MetadataContent, MetadataKind, NodeId, Passing, Position,
-    Project, System, SystemId, TypeRef, TypeSpec,
+    Class, ClassKind, ContextLink, DependencyId, EntityId, HttpMethod, IoDirection,
+    MetadataContent, MetadataKind, NodeId, Passing, Position, Project, System, SystemId,
+    SystemKind, TypeRef, TypeSpec,
 };
 use std::collections::HashMap;
 
@@ -21,6 +22,38 @@ pub struct NodeContent {
     pub description: String,
     pub position: Position,
     pub body: Body,
+    pub notes: Notes,
+}
+
+/// Ce que l'utilisateur a laissé pour l'IA en plus du nom et de la description : signalé sur la
+/// carte par de petits indicateurs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notes {
+    pub comment: bool,
+    pub links: usize,
+    /// Libellé (ou cible) du premier lien : la documentation d'un service externe, souvent.
+    pub first_link: Option<String>,
+}
+
+impl Notes {
+    fn of(comment: &str, links: &[ContextLink]) -> Self {
+        Self {
+            comment: !comment.trim().is_empty(),
+            links: links.len(),
+            first_link: links.first().map(|l| {
+                let label = flat(&l.label);
+                if label.is_empty() {
+                    flat(&l.target)
+                } else {
+                    label
+                }
+            }),
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        self.comment || self.links > 0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,13 +64,51 @@ pub enum Body {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SystemBody {
+    pub kind: SystemKind,
     pub strict: bool,
-    /// Contenu direct.
+    /// Contenu direct, actions à part.
     pub systems: usize,
     pub classes: usize,
+    /// Noms des actions contenues, dans l'ordre.
+    pub actions: Vec<String>,
+    /// Application : points d'entrée parmi tous ses descendants.
+    pub entry_points: usize,
     /// Métadonnées renseignées : (champ, valeur).
     pub metadata: Vec<(String, String)>,
     pub externals: Vec<External>,
+    /// Entrée et sortie d'une action ou d'un point d'entrée.
+    pub input: Io,
+    pub output: Io,
+    pub schedule: String,
+    pub recurrence: String,
+    pub method: HttpMethod,
+    pub route: String,
+    /// Ce que vise une référence ; `None` hors d'une référence.
+    pub reference: Option<Aim>,
+}
+
+/// Entrée ou sortie : valeurs typées, puis texte libre.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Io {
+    pub values: Vec<Typed>,
+    pub text: String,
+}
+
+impl Io {
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.text.is_empty()
+    }
+}
+
+/// Cible d'une référence, telle qu'on la montre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aim {
+    /// `None` : cible absente ou disparue.
+    pub target: Option<SystemId>,
+    pub name: String,
+    pub kind: SystemKind,
+    /// Chemin du parent de la cible depuis la racine exclue.
+    pub path: Vec<String>,
 }
 
 /// Dépendance entre un nœud (ou son contenu) et un système situé hors du graphe.
@@ -52,6 +123,7 @@ pub struct External {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClassBody {
+    pub kind: ClassKind,
     pub attributes: Vec<Typed>,
     pub methods: Vec<MethodContent>,
     pub attributes_exhaustive: bool,
@@ -63,11 +135,18 @@ pub struct ClassBody {
 pub struct Typed {
     pub id: EntityId,
     pub name: String,
-    /// Vide si le type n'est pas spécifié.
-    pub ty: String,
-    /// Le type est une classe du projet.
-    pub in_project: bool,
+    /// Morceaux du type, vide s'il n'est pas spécifié ; vrai pour une classe du projet. Une
+    /// collection donne son enveloppe (`List<`, `>`) en morceaux à part.
+    pub ty: Vec<(String, bool)>,
     pub passing: Passing,
+    pub comment: bool,
+}
+
+impl Typed {
+    /// Le type en toutes lettres.
+    pub fn type_text(&self) -> String {
+        self.ty.iter().map(|(text, _)| text.as_str()).collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +155,18 @@ pub struct MethodContent {
     pub name: String,
     pub parameters: Vec<Typed>,
     pub returns: Option<Typed>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    System(SystemKind),
+    Class(ClassKind),
+}
+
+impl Kind {
+    pub fn is_entry_point(self) -> bool {
+        matches!(self, Self::System(k) if k.is_entry_point())
+    }
 }
 
 /// Dépendance entre deux nœuds du graphe, désignés par leur rang.
@@ -120,10 +211,23 @@ impl NodeContent {
         }
     }
 
-    /// Le nœud et ses membres, pour savoir si l'un d'eux est signalé.
+    /// Genre du nœud, pour choisir sa silhouette.
+    pub fn kind(&self) -> Kind {
+        match &self.body {
+            Body::System(s) => Kind::System(s.kind),
+            Body::Class(c) => Kind::Class(c.kind),
+        }
+    }
+
+    /// Les membres du nœud (attributs, méthodes… ; entrées et sorties d'une action), pour savoir
+    /// si l'un d'eux est signalé.
     pub fn members(&self) -> Vec<EntityId> {
-        let Body::Class(class) = &self.body else {
-            return Vec::new();
+        let class = match &self.body {
+            Body::Class(class) => class,
+            Body::System(system) => {
+                let values = system.input.values.iter().chain(&system.output.values);
+                return values.map(|v| v.id).collect();
+            }
         };
         let methods = class.methods.iter().flat_map(|m| {
             std::iter::once(m.id)
@@ -190,25 +294,46 @@ impl Reader<'_> {
     }
 
     fn systems(&self) -> Vec<NodeContent> {
+        let project = self.project;
         let mut systems: HashMap<SystemId, usize> = HashMap::new();
+        let mut actions: HashMap<SystemId, Vec<&System>> = HashMap::new();
         let mut classes: HashMap<SystemId, usize> = HashMap::new();
-        for parent in self.project.systems().filter_map(|s| s.parent) {
-            *systems.entry(parent).or_default() += 1;
+        for s in project.systems() {
+            let Some(parent) = s.parent else { continue };
+            if s.kind == SystemKind::Action {
+                actions.entry(parent).or_default().push(s);
+            } else {
+                *systems.entry(parent).or_default() += 1;
+            }
         }
-        for class in self.project.classes() {
+        for class in project.classes() {
             *classes.entry(class.system).or_default() += 1;
+        }
+        // Points d'entrée des applications du graphe, à toute profondeur : un seul passage.
+        let mut entry_points: HashMap<SystemId, usize> = HashMap::new();
+        let has_application =
+            (project.child_systems(self.graph)).any(|s| s.kind == SystemKind::Application);
+        if has_application {
+            for s in project.systems().filter(|s| s.kind.is_entry_point()) {
+                let inner = project.ancestors_or_self(s.id).skip(1);
+                for a in inner.take_while(|a| a.id != self.graph) {
+                    if a.kind == SystemKind::Application && a.parent == Some(self.graph) {
+                        *entry_points.entry(a.id).or_default() += 1;
+                    }
+                }
+            }
         }
         // Tous les enfants d'un système partagent la même liste de champs hérités ; chacun y ajoute
         // les siens.
-        let mut inherited = self.project.fields_inherited_by(self.graph);
-        inherited.extend(self.project.fields_defined_by(self.graph));
+        let mut inherited = project.fields_inherited_by(self.graph);
+        inherited.extend(project.fields_defined_by(self.graph));
         let node = |s: &System| {
-            let own = self.project.own_fields(s.id);
+            let own = project.own_fields(s.id);
             let metadata = inherited
                 .iter()
                 .chain(&own)
                 .filter_map(|f| {
-                    let value = match &self.project.metadata_value(s.id, f.id)?.content {
+                    let value = match &project.metadata_value(s.id, f.id)?.content {
                         MetadataContent::Text(text) => flat(text),
                         MetadataContent::Option(id) => match &f.kind {
                             MetadataKind::Enumeration(options) => {
@@ -220,46 +345,129 @@ impl Reader<'_> {
                     (!value.is_empty()).then(|| (self.named(&f.name), value))
                 })
                 .collect();
+            let mut own_actions = actions.get(&s.id).cloned().unwrap_or_default();
+            own_actions.sort_by_key(|a| a.id);
+            let io = |direction| self.io(s, direction);
             NodeContent {
                 id: NodeId::System(s.id),
                 name: self.named(&s.name),
                 description: s.description.trim().to_owned(),
                 position: s.position,
+                notes: Notes::of(&s.comment, &s.links),
                 body: Body::System(SystemBody {
+                    kind: s.kind,
                     strict: s.strict_dependencies,
                     systems: systems.get(&s.id).copied().unwrap_or(0),
                     classes: classes.get(&s.id).copied().unwrap_or(0),
+                    actions: own_actions.iter().map(|a| self.named(&a.name)).collect(),
+                    entry_points: entry_points.get(&s.id).copied().unwrap_or(0),
                     metadata,
                     externals: Vec::new(),
+                    input: io(IoDirection::Input),
+                    output: io(IoDirection::Output),
+                    schedule: flat(&s.schedule),
+                    recurrence: flat(&s.recurrence),
+                    method: s.http_method,
+                    route: flat(&s.route),
+                    reference: (s.kind == SystemKind::Reference).then(|| self.aim(s)),
                 }),
             }
         };
-        self.project.child_systems(self.graph).map(node).collect()
+        project.child_systems(self.graph).map(node).collect()
     }
 
-    /// Récursif : la profondeur d'un type est bornée ([`archibald_core::MAX_TYPE_DEPTH`]).
-    fn type_text(&self, ty: &TypeRef) -> String {
+    fn io(&self, system: &System, direction: IoDirection) -> Io {
+        if !system.kind.has_io() {
+            return Io::default();
+        }
+        let values = self.project.io_values(system.id, direction).into_iter();
+        let text = match direction {
+            IoDirection::Input => &system.input,
+            IoDirection::Output => &system.output,
+        };
+        Io {
+            values: values
+                .map(|v| {
+                    let mut typed = self.typed(EntityId::IoValue(v.id), &v.name, &v.spec);
+                    typed.comment = !v.comment.trim().is_empty();
+                    typed
+                })
+                .collect(),
+            text: flat(text),
+        }
+    }
+
+    fn aim(&self, reference: &System) -> Aim {
+        let target = reference.target.and_then(|t| self.project.system(t));
+        let Some(target) = target else {
+            return Aim {
+                target: None,
+                name: String::new(),
+                kind: SystemKind::Standard,
+                path: Vec::new(),
+            };
+        };
+        let mut path: Vec<String> = (self.project.ancestors_or_self(target.id))
+            .skip(1)
+            .filter(|s| s.parent.is_some())
+            .map(|s| self.named(&s.name))
+            .collect();
+        path.reverse();
+        Aim {
+            target: Some(target.id),
+            name: self.named(&target.name),
+            kind: target.kind,
+            path,
+        }
+    }
+
+    /// Morceaux d'un type ; récursif, la profondeur d'un type est bornée
+    /// ([`archibald_core::MAX_TYPE_DEPTH`]).
+    fn type_pieces(&self, ty: &TypeRef, out: &mut Vec<(String, bool)>) {
+        let mut push = |text: String, class: bool| match out.last_mut() {
+            // Les morceaux qui ne sont pas des classes se suivent en un seul.
+            Some((last, false)) if !class => last.push_str(&text),
+            _ => out.push((text, class)),
+        };
         match ty {
-            TypeRef::Unspecified => String::new(),
-            TypeRef::External(name) => flat(name),
-            TypeRef::Class(id) => self
-                .project
-                .class(*id)
-                .map_or_else(String::new, |c| self.named(&c.name)),
-            TypeRef::List(item) => format!("List<{}>", self.type_text(item)),
+            TypeRef::Unspecified => {}
+            TypeRef::External(name) => push(flat(name), false),
+            TypeRef::Class(id) => {
+                if let Some(c) = self.project.class(*id) {
+                    push(self.named(&c.name), true);
+                }
+            }
+            TypeRef::List(item) => {
+                push("List<".into(), false);
+                self.type_pieces(item, out);
+                Self::close(out, ">");
+            }
             TypeRef::Map(key, value) => {
-                format!("Map<{}, {}>", self.type_text(key), self.type_text(value))
+                push("Map<".into(), false);
+                self.type_pieces(key, out);
+                Self::close(out, ", ");
+                self.type_pieces(value, out);
+                Self::close(out, ">");
             }
         }
     }
 
+    fn close(out: &mut Vec<(String, bool)>, text: &str) {
+        match out.last_mut() {
+            Some((last, false)) => last.push_str(text),
+            _ => out.push((text.to_owned(), false)),
+        }
+    }
+
     fn typed(&self, id: EntityId, name: &str, spec: &TypeSpec) -> Typed {
+        let mut ty = Vec::new();
+        self.type_pieces(&spec.ty, &mut ty);
         Typed {
             id,
             name: self.named(name),
-            ty: self.type_text(&spec.ty),
-            in_project: matches!(spec.ty, TypeRef::Class(_)),
+            ty,
             passing: spec.passing,
+            comment: false,
         }
     }
 
@@ -267,8 +475,13 @@ impl Reader<'_> {
         let attributes = self.project.attributes_of(class.id).into_iter();
         let methods = self.project.methods_of(class.id).into_iter();
         let body = ClassBody {
+            kind: class.kind,
             attributes: attributes
-                .map(|a| self.typed(EntityId::Attribute(a.id), &a.name, &a.spec))
+                .map(|a| {
+                    let mut typed = self.typed(EntityId::Attribute(a.id), &a.name, &a.spec);
+                    typed.comment = !a.comment.trim().is_empty();
+                    typed
+                })
                 .collect(),
             methods: methods
                 .map(|m| MethodContent {
@@ -295,6 +508,7 @@ impl Reader<'_> {
             description: class.description.trim().to_owned(),
             position: class.position,
             body: Body::Class(body),
+            notes: Notes::of(&class.comment, &class.links),
         }
     }
 
@@ -318,16 +532,34 @@ impl Reader<'_> {
     fn edges(&self, nodes: &mut [NodeContent], rank: &HashMap<NodeId, usize>) -> Vec<EdgeContent> {
         let mut edges = Vec::new();
         let mut groups: HashMap<(usize, usize), usize> = HashMap::new();
+        // Références posées dans ce graphe, par cible : elles y représentent leur cible, et ce
+        // qu'elle contient.
+        let mut stand_ins: HashMap<SystemId, SystemId> = HashMap::new();
+        for s in self.project.child_systems(self.graph) {
+            if let (SystemKind::Reference, Some(target)) = (s.kind, s.target) {
+                stand_ins.entry(target).or_insert(s.id);
+            }
+        }
+        // Nœud du graphe qui représente `s`, et s'il le représente exactement.
+        let place = |s: SystemId| {
+            if let Some(visible) = self.project.visible_in(self.graph, s) {
+                return Some((visible, visible == s));
+            }
+            if stand_ins.is_empty() || self.project.is_ancestor_or_self(s, self.graph) {
+                return None;
+            }
+            let mut chain = self.project.ancestors_or_self(s);
+            chain.find_map(|a| stand_ins.get(&a.id).map(|r| (*r, a.id == s)))
+        };
         for d in self.project.dependencies() {
-            let visible = |s| self.project.visible_in(self.graph, s);
-            let (from, to) = (visible(d.from), visible(d.to));
+            let (from, to) = (place(d.from), place(d.to));
             let at = |s: SystemId| rank.get(&NodeId::System(s)).copied();
             match (from, to) {
-                (Some(from), Some(to)) if from != to => {
+                (Some((from, exact_from)), Some((to, exact_to))) if from != to => {
                     let (Some(i), Some(j)) = (at(from), at(to)) else {
                         continue;
                     };
-                    if from == d.from && to == d.to {
+                    if exact_from && exact_to {
                         edges.push(EdgeContent {
                             from: i,
                             to: j,
@@ -355,7 +587,7 @@ impl Reader<'_> {
                         list.push(deeper);
                     }
                 }
-                (Some(inside), None) | (None, Some(inside)) => {
+                (Some((inside, _)), None) | (None, Some((inside, _))) => {
                     let outgoing = from.is_some();
                     let (inner, outer) = if outgoing {
                         (d.from, d.to)
@@ -389,14 +621,25 @@ impl Reader<'_> {
             };
             rank.get(&node).copied()
         };
-        self.project
+        let classes = self
+            .project
             .type_references()
             .filter_map(|(member, owner, aimed)| {
                 let from = *rank.get(&NodeId::Class(owner))?;
                 let to = target(aimed)?;
                 (from != to).then_some(TypeLink { from, member, to })
-            })
-            .collect()
+            });
+        // Entrées et sorties d'une action : une flèche par classe visée, comme un attribut.
+        let io = self.project.all_io_values().flat_map(|v| {
+            let classes = v.spec.classes().into_iter();
+            classes.map(move |c| (EntityId::IoValue(v.id), v.owner, c))
+        });
+        let io = io.filter_map(|(member, owner, aimed)| {
+            let from = *rank.get(&NodeId::System(owner))?;
+            let to = target(aimed)?;
+            (from != to).then_some(TypeLink { from, member, to })
+        });
+        classes.chain(io).collect()
     }
 }
 
@@ -423,6 +666,23 @@ mod tests {
 
         fn system(&mut self, parent: SystemId, name: &str) -> SystemId {
             let s = System::new(Some(parent), name, Position::default());
+            let id = s.id;
+            self.entities.push(s.into());
+            id
+        }
+
+        fn kind(&mut self, parent: SystemId, name: &str, kind: SystemKind) -> SystemId {
+            let mut s = System::new(Some(parent), name, Position::default());
+            s.kind = kind;
+            let id = s.id;
+            self.entities.push(s.into());
+            id
+        }
+
+        fn reference(&mut self, parent: SystemId, target: SystemId) -> SystemId {
+            let mut s = System::new(Some(parent), "", Position::default());
+            s.kind = SystemKind::Reference;
+            s.target = Some(target);
             let id = s.id;
             self.entities.push(s.into());
             id
@@ -614,5 +874,103 @@ mod tests {
         let c = w.content(root);
         assert_eq!(c.nodes[0].name, "Sans nom");
         assert_eq!(c.nodes[0].system().map(|s| s.systems), Some(1));
+    }
+
+    #[test]
+    fn a_dependency_leaving_the_graph_reaches_a_reference_to_its_end() {
+        let (mut w, root) = World::new();
+        let (a, b) = (w.system(root, "A"), w.system(root, "B"));
+        let (b1, b11) = (w.system(b, "B1"), w.system(b, "B2"));
+        let deep = w.system(b11, "Profond");
+        let to_b1 = w.reference(a, b1);
+        let to_b11 = w.reference(a, b11);
+        let a1 = w.system(a, "A1");
+        let exact = w.depends(a1, b1);
+        w.depends(a1, deep);
+        let c = w.content(a);
+        let name = |id: SystemId| {
+            let found = c.nodes.iter().position(|n| n.id == NodeId::System(id));
+            found.expect("visible")
+        };
+        assert_eq!(c.edges.len(), 2, "{:?}", c.edges);
+        let direct = c
+            .edges
+            .iter()
+            .find(|e| e.to == name(to_b1))
+            .expect("vers B1");
+        assert_eq!(direct.from, name(a1));
+        assert!(matches!(direct.kind, EdgeKind::Direct { id, .. } if id == exact));
+        let deeper = c
+            .edges
+            .iter()
+            .find(|e| e.to == name(to_b11))
+            .expect("vers B2");
+        assert!(matches!(&deeper.kind, EdgeKind::Grouped(list) if list[0].to == "Profond"));
+        // Plus rien n'est « hors du graphe ».
+        let a1_body = c.nodes[name(a1)].system().expect("système");
+        assert!(a1_body.externals.is_empty());
+        // La référence montre sa cible et le chemin de son parent.
+        let aim = c.nodes[name(to_b11)]
+            .system()
+            .and_then(|s| s.reference.clone());
+        let aim = aim.expect("une référence");
+        assert_eq!(
+            (aim.name.as_str(), aim.path.clone()),
+            ("B2", vec!["B".to_owned()])
+        );
+    }
+
+    #[test]
+    fn systems_list_their_actions_and_applications_count_entry_points() {
+        let (mut w, root) = World::new();
+        let app = w.kind(root, "Boutique", SystemKind::Application);
+        let api = w.system(app, "API");
+        w.kind(api, "Lister", SystemKind::HttpEndpoint);
+        w.kind(app, "Nettoyer", SystemKind::Task);
+        w.kind(app, "Calculer", SystemKind::Action);
+        w.kind(app, "Ajouter", SystemKind::Action);
+        let c = w.content(root);
+        let body = c.nodes[0].system().expect("système");
+        assert_eq!(body.kind, SystemKind::Application);
+        assert_eq!(body.actions, ["Calculer", "Ajouter"]);
+        assert_eq!(body.systems, 2);
+        assert_eq!(body.entry_points, 2);
+    }
+
+    #[test]
+    fn collections_keep_their_classes_apart_from_their_wrapping() {
+        let (mut w, root) = World::new();
+        let here = Class::new(root, "Ici", Position::default());
+        let line = Class::new(root, "Ligne", Position::default());
+        let ty = TypeRef::Map(
+            Box::new(TypeRef::External("String".into())),
+            Box::new(TypeRef::List(Box::new(TypeRef::Class(line.id)))),
+        );
+        let attribute = Attribute {
+            id: AttributeId::new(),
+            class: here.id,
+            name: "lignes".into(),
+            description: String::new(),
+            spec: TypeSpec {
+                ty,
+                passing: Passing::Unspecified,
+            },
+            order: 0,
+            comment: "à trier".into(),
+        };
+        w.entities
+            .extend([attribute.into(), here.into(), line.into()]);
+        let c = w.content(root);
+        let Body::Class(class) = &c.nodes[0].body else {
+            panic!("une classe")
+        };
+        let typed = &class.attributes[0];
+        let pieces: Vec<(&str, bool)> = typed.ty.iter().map(|(t, c)| (t.as_str(), *c)).collect();
+        assert_eq!(
+            pieces,
+            [("Map<String, List<", false), ("Ligne", true), (">>", false)]
+        );
+        assert!(typed.comment);
+        assert_eq!(c.types.len(), 1);
     }
 }

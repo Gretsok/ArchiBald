@@ -12,6 +12,7 @@ mod clipboard;
 mod content;
 mod create;
 mod geometry;
+pub mod glyph;
 mod interaction;
 mod keyboard;
 mod layout;
@@ -38,6 +39,7 @@ use text::{Advances, AtlasWatch, FontMeasure, NodeText};
 use theme::Palette;
 
 pub use clipboard::{DraggedNodes, move_into};
+pub use create::{NewNode, creatable};
 pub use menu::command_key;
 
 /// Ce que l'utilisateur a demandé pendant cette image.
@@ -411,6 +413,7 @@ impl CanvasState {
         pencil.painter.rect_filled(view, 0, input.palette.table);
         pencil.grid();
         let mut light = self.highlight(ui, scene, &pencil);
+        light.motion = input.motion;
         light.faded = self.cut_nodes(input.project);
         light.faded.extend(self.gesture.dropping());
         light.target = (self.gesture.drop_target()).and_then(|id| scene.rank(NodeId::System(id)));

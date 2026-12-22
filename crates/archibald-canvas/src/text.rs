@@ -2,7 +2,7 @@
 //! polices ne changent.
 
 use crate::{
-    layout::{Face, Line, Measure, NodeLayout, Tone, wrap},
+    layout::{Face, LABEL_SPACING, Line, Measure, NodeLayout, Tone, wrap},
     theme::{self, Palette},
 };
 use egui::{
@@ -27,6 +27,7 @@ pub fn family(face: Face) -> FontFamily {
     match face {
         Face::Sans => FontFamily::Proportional,
         Face::Medium => theme::medium(),
+        Face::Strong | Face::Label => theme::semibold(),
         Face::Title => theme::display(),
         Face::Mono => FontFamily::Monospace,
     }
@@ -59,6 +60,7 @@ impl NodeText {
         &mut self,
         m: &mut FontMeasure<'_>,
         name: &str,
+        face: Face,
         step: i32,
         room: Vec2,
         color: Color32,
@@ -69,10 +71,10 @@ impl NodeText {
         self.step = Some((step, true));
         self.galleys.clear();
         let size = (step_zoom(step) * 24.0).clamp(9.0, 15.0).round();
-        let Some((lines, size)) = fit_name(name, size, room, m) else {
+        let Some((lines, size)) = fit_name(name, face, size, room, m) else {
             return;
         };
-        let font = FontId::new(size, theme::display());
+        let font = FontId::new(size, family(face));
         let mut job = LayoutJob::simple(lines.join("\n"), font, color, f32::INFINITY);
         job.halign = Align::Center;
         self.galleys.push(m.ctx.fonts_mut(|f| f.layout_job(job)));
@@ -82,6 +84,7 @@ impl NodeText {
 /// Le nom entier, quitte à l'écrire un peu plus petit ; abrégé seulement si rien d'autre ne tient.
 fn fit_name(
     name: &str,
+    face: Face,
     wanted: f32,
     room: Vec2,
     m: &mut dyn Measure,
@@ -93,7 +96,7 @@ fn fit_name(
         // Le jambage peut mordre d'un pixel sur la marge.
         let rows = (((room.y + 2.0) / (size * 1.3)).floor() as usize).min(3);
         if rows > 0 && room.x >= size * 2.2 {
-            let (lines, cut) = wrap(name, Face::Title, size, room.x - 0.5, rows, m);
+            let (lines, cut) = wrap(name, face, size, room.x - 0.5, rows, m);
             let whole = !cut && !is_torn(name, &lines);
             if whole {
                 return Some((lines, size));
@@ -106,7 +109,7 @@ fn fit_name(
     // Un mot abrégé se lit mieux qu'un mot déchiré sur deux lignes.
     let rows = (((room.y + 2.0) / (size * 1.3)).floor() as usize).clamp(1, 3);
     let found = (1..=rows).rev().find_map(|rows| {
-        let (lines, _) = wrap(name, Face::Title, size, room.x - 0.5, rows, m);
+        let (lines, _) = wrap(name, face, size, room.x - 0.5, rows, m);
         let clean = rows == 1 || !is_torn(name, &lines);
         clean.then_some(lines)
     });
@@ -139,9 +142,14 @@ fn layout_line(ctx: &Context, line: &Line, zoom: f32, p: &Palette) -> Arc<Galley
             Tone::Ink => p.ink,
             Tone::Soft => p.ink_soft,
             Tone::Pencil => p.pencil,
+            Tone::Entry => p.entry,
         };
         let font = FontId::new(line.size * zoom, family(span.face));
-        job.append(&span.text, 0.0, TextFormat::simple(font, color));
+        let mut format = TextFormat::simple(font, color);
+        if span.face == Face::Label {
+            format.extra_letter_spacing = LABEL_SPACING * line.size * zoom;
+        }
+        job.append(&span.text, 0.0, format);
     }
     ctx.fonts_mut(|f| f.layout_job(job))
 }
@@ -176,10 +184,16 @@ pub struct FontMeasure<'a> {
 impl Measure for FontMeasure<'_> {
     fn advance(&mut self, face: Face, c: char) -> f32 {
         const SIZE: f32 = 48.0;
-        *self.advances.0.entry((face, c)).or_insert_with(|| {
+        let spacing = if face == Face::Label {
+            LABEL_SPACING
+        } else {
+            0.0
+        };
+        let advance = *self.advances.0.entry((face, c)).or_insert_with(|| {
             let font = FontId::new(SIZE, family(face));
             self.ctx.fonts_mut(|f| f.glyph_width(&font, c)) / SIZE
-        })
+        });
+        advance + spacing
     }
 }
 
@@ -200,7 +214,15 @@ mod tests {
     #[test]
     fn far_names_shrink_before_they_are_cut() {
         use crate::layout::tests::Fixed;
-        let fit = |name, width, height| fit_name(name, 10.0, egui::vec2(width, height), &mut Fixed);
+        let fit = |name, width, height| {
+            fit_name(
+                name,
+                Face::Title,
+                10.0,
+                egui::vec2(width, height),
+                &mut Fixed,
+            )
+        };
         let lines = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(fit("Stock", 60.0, 14.0), Some((lines(&["Stock"]), 10.0)));
         assert_eq!(
