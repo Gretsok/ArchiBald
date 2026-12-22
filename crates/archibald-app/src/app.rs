@@ -329,6 +329,8 @@ impl ArchiBald {
             Action::SetMotion(motion) => self.settings.motion = motion,
             Action::SetWheel(wheel) => self.settings.wheel = wheel,
             Action::SetEffects(effects) => self.settings.effects = effects,
+            Action::SetLive(live) => self.settings.live = live,
+            Action::SetSpeed(speed) => self.settings.live_speed = speed,
             Action::SetVolume(volume) => {
                 self.settings.sound = volume.is_some();
                 self.settings.volume = volume.unwrap_or(self.settings.volume);

@@ -1,11 +1,12 @@
 //! Quel son pour quel geste. L'interface ne joue rien elle-même : l'éditeur note ce qui vient de
 //! se passer dans une [`Ear`], qui n'en retient qu'un son par image, le plus parlant.
 //!
-//! Seuls les gestes de l'utilisateur s'entendent. Ce qui vient d'ailleurs (IA, autre poste) ne
-//! passe pas par ici, et taper du texte reste silencieux.
+//! S'entendent les gestes de l'utilisateur et, un peu plus bas, ce que la lecture en direct rejoue
+//! sous ses yeux. Le reste de ce qui vient d'ailleurs (IA, autre poste) et la frappe de texte
+//! restent silencieux.
 
 use archibald_canvas::{Feel, Felt};
-use archibald_core::{Change, ChangeSet, Entity, SystemKind};
+use archibald_core::{Change, ChangeSet, Entity, Position, Step, StepKind, SystemId, SystemKind};
 use archibald_sound::{Cue, Sound};
 
 /// Atteindre une cible s'entend un peu mieux que franchir un cran.
@@ -57,6 +58,47 @@ pub fn of_changes(changes: &ChangeSet) -> Option<Cue> {
         created.any(|e| matches!(e, Entity::Dependency(_)))
     };
     node.or_else(|| linked().then_some(Cue::Link))
+}
+
+/// Ce qui se rejoue accompagne le regard, sans couvrir les gestes de l'utilisateur.
+const REPLAYED: f32 = 0.6;
+/// Un rangement passe à peine.
+const TIDIED: f32 = 0.35;
+
+/// Le son d'une étape rejouée : celui du geste équivalent, moins fort.
+pub fn of_step(step: &Step) -> Option<Sound> {
+    let (cue, gain) = match step.kind {
+        StepKind::Moved => (Cue::Drop, TIDIED),
+        _ => (of_changes(&step.changes)?, REPLAYED),
+    };
+    Some(Sound {
+        gain,
+        ..Sound::new(cue)
+    })
+}
+
+/// Tout ce qui se rejouait est en place.
+pub fn of_result() -> Sound {
+    Sound {
+        gain: REPLAYED,
+        ..Sound::new(Cue::Done)
+    }
+}
+
+/// Où se passe ce changement dans ce graphe, d'après le premier nœud créé ou supprimé.
+pub fn place_of(changes: &ChangeSet, graph: SystemId) -> Option<Position> {
+    let node = |change: &Change| {
+        let entity = match (&change.before, &change.after) {
+            (None, Some(entity)) | (Some(entity), None) => entity,
+            _ => return None,
+        };
+        match entity {
+            Entity::System(e) if e.parent == Some(graph) => Some(e.position),
+            Entity::Class(e) if e.system == graph => Some(e.position),
+            _ => None,
+        }
+    };
+    changes.0.iter().find_map(node)
 }
 
 fn created(change: &Change) -> Option<&Entity> {
@@ -299,6 +341,27 @@ mod tests {
         };
         assert_eq!(f.cue(Command::Create(attribute.into())), None);
         assert_eq!(of_changes(&ChangeSet::default()), None);
+    }
+
+    #[test]
+    fn a_replayed_step_sounds_like_the_gesture_only_softer() {
+        let f = fixture();
+        let after = f.workspace.project();
+        let mut before = Workspace::new(after.clone());
+        let mut moved = before.clone();
+        before
+            .execute(Command::Delete(vec![EntityId::Dependency(f.link)]))
+            .unwrap();
+        let steps = archibald_core::story(before.project(), after);
+        let sound = of_step(&steps[0]).unwrap();
+        assert_eq!(sound.cue, Cue::Link);
+        assert!(sound.gain < Sound::new(Cue::Link).gain);
+        let nudge = vec![(NodeId::System(f.b), Position::new(40.0, 0.0))];
+        moved.execute(Command::MoveNodes(nudge)).unwrap();
+        let steps = archibald_core::story(after, moved.project());
+        let tidied = of_step(&steps[0]).unwrap();
+        assert_eq!(tidied.cue, Cue::Drop);
+        assert!(tidied.gain < sound.gain);
     }
 
     fn heard(ear: &mut Ear, now: f64, cues: &[Cue]) -> Option<Cue> {

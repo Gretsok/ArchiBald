@@ -128,6 +128,61 @@ impl Effects {
     }
 }
 
+/// Ce que devient le graphe quand une IA, ou un autre poste, change le projet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveChanges {
+    /// Les changements se rejouent un par un.
+    #[default]
+    Replay,
+    /// Le résultat s'affiche tout de suite.
+    Direct,
+}
+
+impl LiveChanges {
+    pub const ALL: [Self; 2] = [Self::Replay, Self::Direct];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Replay => "app.live_replay",
+            Self::Direct => "app.live_direct",
+        }
+    }
+}
+
+/// Vitesse à laquelle les changements se rejouent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Speed {
+    Half,
+    #[default]
+    Normal,
+    Double,
+    Quadruple,
+}
+
+impl Speed {
+    pub const ALL: [Self; 4] = [Self::Half, Self::Normal, Self::Double, Self::Quadruple];
+
+    pub fn factor(self) -> f64 {
+        match self {
+            Self::Half => 0.5,
+            Self::Normal => 1.0,
+            Self::Double => 2.0,
+            Self::Quadruple => 4.0,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Half => "live.speed_half",
+            Self::Normal => "live.speed_normal",
+            Self::Double => "live.speed_double",
+            Self::Quadruple => "live.speed_quadruple",
+        }
+    }
+}
+
 /// Volumes proposés, en pour cent.
 pub const VOLUMES: [u8; 4] = [25, 50, 75, 100];
 
@@ -226,6 +281,8 @@ pub struct Settings {
     pub motion: Motion,
     pub wheel: Wheel,
     pub effects: Effects,
+    pub live: LiveChanges,
+    pub live_speed: Speed,
     /// Sons des gestes.
     pub sound: bool,
     /// De 1 à 100 ; conservé quand le son est coupé.
@@ -246,6 +303,8 @@ impl Default for Settings {
             motion: Motion::default(),
             wheel: Wheel::default(),
             effects: Effects::default(),
+            live: LiveChanges::default(),
+            live_speed: Speed::default(),
             sound: true,
             volume: 50,
             timbre: Timbre::default(),
@@ -365,6 +424,8 @@ mod tests {
             motion: Motion::Reduced,
             wheel: Wheel::Zoom,
             effects: Effects::Generous,
+            live: LiveChanges::Direct,
+            live_speed: Speed::Double,
             sound: false,
             volume: 75,
             timbre: Timbre::Glass,

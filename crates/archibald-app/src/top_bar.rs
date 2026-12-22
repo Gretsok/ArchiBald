@@ -6,7 +6,8 @@ use crate::{
     icons::Icon,
     session::Session,
     settings::{
-        Effects, Motion, Settings, ThemeChoice, UI_SCALES, VOLUMES, Wheel, system_lang, timbre_key,
+        Effects, LiveChanges, Motion, Settings, ThemeChoice, UI_SCALES, VOLUMES, Wheel,
+        system_lang, timbre_key,
     },
     shortcuts::keys,
     widgets::{self, Look},
@@ -15,7 +16,7 @@ use archibald_canvas::{
     DraggedNodes, NewNode, creatable, move_into,
     theme::{self, Palette, motion::QUICK},
 };
-use archibald_core::{ClassKind, EntityId, SystemId, SystemKind};
+use archibald_core::{ClassKind, EntityId, Project, SystemId, SystemKind};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
 use archibald_sound::Timbre;
@@ -34,12 +35,16 @@ const MORE: f32 = 30.0;
 
 pub struct TopBar<'a> {
     pub session: &'a Session,
+    /// Le projet que montre le graphe.
+    pub project: &'a Project,
     pub graph: SystemId,
     pub lang: Lang,
     pub settings: &'a Settings,
     pub inspector_open: bool,
     /// Démarrée par un lanceur : les versions se gèrent d'ici.
     pub versions: bool,
+    /// Des changements reçus d'ailleurs peuvent être relus.
+    pub has_changes: bool,
 }
 
 impl TopBar<'_> {
@@ -89,7 +94,7 @@ impl TopBar<'_> {
     /// regarde est une carte blanche posée dessus. Des nœuds tirés du graphe et lâchés sur un
     /// ancêtre y remontent.
     fn breadcrumb(&self, ui: &mut Ui, palette: &Palette, room: Rect, out: &mut Vec<Action>) {
-        let project = self.session.project();
+        let project = self.project;
         let mut path: Vec<_> = project
             .ancestors_or_self(self.graph)
             .map(|s| (s.id, display_name(self.lang, &s.name)))
@@ -294,7 +299,7 @@ impl TopBar<'_> {
     /// Les autres genres de nœuds permis dans le graphe ouvert : la liste, l'ordre et les mots du
     /// menu du graphe (`creatable`), sans les deux qui ont leur bouton.
     fn new_node_menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {
-        let others: Vec<NewNode> = creatable(self.session.shown(), self.graph)
+        let others: Vec<NewNode> = creatable(self.project, self.graph)
             .into_iter()
             .filter(|new| {
                 !matches!(
@@ -387,6 +392,9 @@ impl TopBar<'_> {
         }
         if widgets::menu_item(ui, tr("version.history"), None, true) {
             out.push(Action::ShowHistory);
+        }
+        if self.has_changes && widgets::menu_item(ui, tr("live.recent"), None, true) {
+            out.push(Action::ToggleChanges);
         }
         ui.separator();
         preferences_menu(ui, self.lang, self.settings, self.versions, out);
@@ -481,7 +489,7 @@ fn separator(ui: &mut Ui, palette: &Palette) {
     ui.painter().vline(rect.center().x, rect.y_range(), stroke);
 }
 
-/// Thème, langue, taille de l'interface, animations, effets, sons et molette.
+/// Thème, langue, taille de l'interface, animations, effets, changements en direct, sons et molette.
 pub fn preferences_menu(
     ui: &mut Ui,
     lang: Lang,
@@ -536,6 +544,20 @@ pub fn preferences_menu(
                 let selected = settings.effects == effects;
                 if widgets::menu_choice(ui, lang.tr(effects.label_key()), selected) {
                     out.push(Action::SetEffects(effects));
+                }
+            }
+        });
+    });
+    ui.menu_button(lang.tr("app.live"), |ui| {
+        let on = settings.motion.is_on();
+        if !on {
+            widgets::menu_heading(ui, lang.tr("app.live_reduced"));
+        }
+        ui.add_enabled_ui(on, |ui| {
+            for live in LiveChanges::ALL {
+                let selected = settings.live == live;
+                if widgets::menu_choice(ui, lang.tr(live.label_key()), selected) {
+                    out.push(Action::SetLive(live));
                 }
             }
         });

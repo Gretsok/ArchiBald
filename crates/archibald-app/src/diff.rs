@@ -45,6 +45,30 @@ impl ProjectDiff {
         self.added.is_empty() && self.modified.is_empty() && self.removed.is_empty()
     }
 
+    /// Ajoute ce qui a changé ensuite : le tout dit ce qui sépare le premier projet du dernier.
+    pub fn then(&mut self, next: &Self) {
+        let set = |ids: &[EntityId]| ids.iter().copied().collect::<BTreeSet<_>>();
+        let (mut added, mut modified) = (set(&self.added), set(&self.modified));
+        let mut removed = set(&self.removed);
+        for id in &next.added {
+            // Supprimé puis rétabli : au pire modifié.
+            if removed.remove(id) {
+                modified.insert(*id);
+            } else {
+                added.insert(*id);
+            }
+        }
+        modified.extend(next.modified.iter().filter(|id| !added.contains(id)));
+        for id in &next.removed {
+            modified.remove(id);
+            if !added.remove(id) {
+                removed.insert(*id);
+            }
+        }
+        let list = |ids: BTreeSet<EntityId>| ids.into_iter().collect();
+        (self.added, self.modified, self.removed) = (list(added), list(modified), list(removed));
+    }
+
     /// « 2 ajoutés, 1 modifié ».
     pub fn summary(&self, lang: Lang) -> String {
         let parts = [
@@ -134,6 +158,29 @@ mod tests {
         let id = system.id;
         add(project, system);
         id
+    }
+
+    #[test]
+    fn two_differences_make_one() {
+        let p = Project::new("P");
+        let ids: Vec<_> = (0..4).map(|_| EntityId::System(SystemId::new())).collect();
+        let [kept, brief, back, _] = ids[..] else {
+            panic!("four")
+        };
+        let root = EntityId::System(p.root());
+        let mut all = ProjectDiff {
+            added: vec![kept, brief],
+            modified: vec![root],
+            removed: vec![back],
+        };
+        all.then(&ProjectDiff {
+            added: vec![back],
+            modified: vec![kept, root],
+            removed: vec![brief],
+        });
+        assert_eq!(all.added, [kept]);
+        assert_eq!(all.removed, []);
+        assert_eq!(BTreeSet::from_iter(all.modified), [root, back].into());
     }
 
     #[test]

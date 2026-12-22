@@ -3,7 +3,7 @@
 
 use crate::{
     draft::FieldKey,
-    settings::{Effects, Motion, ThemeChoice, Wheel},
+    settings::{Effects, LiveChanges, Motion, Speed, ThemeChoice, Wheel},
 };
 use archibald_canvas::{NewNode, Selection};
 use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
@@ -83,6 +83,20 @@ pub enum Action {
     Revert(Box<LoggedCommit>),
     /// Montre un élément là où il existe : dans cette transaction ou dans la version principale.
     RevealIn(Option<TransactionId>, EntityId),
+
+    // --- Changements en direct ---
+    /// Entre dans cette transaction et rejoue ce qui s'y est fait depuis son départ.
+    Watch(TransactionId),
+    /// Met la lecture en pause, ou la reprend.
+    PauseLive,
+    /// Va tout de suite au résultat.
+    SkipLive,
+    /// La vue suit à nouveau ce qui arrive.
+    FollowLive,
+    /// Montre ou cache la liste des changements.
+    ToggleChanges,
+    SetLive(LiveChanges),
+    SetSpeed(Speed),
 
     // --- Application ---
     ShowShortcuts,

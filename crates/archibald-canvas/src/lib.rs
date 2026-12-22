@@ -168,7 +168,29 @@ pub struct CanvasState {
     reviewing: bool,
     /// La prochaine différence du projet se pose sans effet.
     skip: bool,
+    /// Nœuds que la vue doit suivre dès qu'ils sont là.
+    followed: Option<(SystemId, Vec<NodeId>)>,
+    glide: Option<Glide>,
+    /// Partie de la vue que rien ne recouvre ; `None` : toute la vue.
+    clear: Option<Rect>,
+    /// L'utilisateur a déplacé la vue lui-même.
+    steered: bool,
 }
+
+/// La vue glisse d'une caméra à l'autre.
+struct Glide {
+    graph: SystemId,
+    from: Camera,
+    to: Camera,
+    start: f64,
+}
+
+/// Durée d'un glissement de la vue, en secondes : assez court pour finir avant l'arrivée suivante.
+const GLIDE: f64 = 0.4;
+/// En dessous, on ne lirait plus ce qui arrive : mieux vaut se déplacer que reculer encore.
+const FOLLOW_ZOOM: f32 = 0.6;
+/// En dessous, la partie dégagée du graphe est trop petite pour y amener quoi que ce soit.
+const CLEAR: f32 = 120.0;
 
 /// Sélection demandée avant que le projet ne contienne l'élément : l'application exécute la
 /// création après nous l'avoir demandée.
@@ -264,6 +286,8 @@ impl CanvasState {
         scene.set_marks(input.marks);
         self.settle_camera(view, &scene);
         self.settle_selection(&scene);
+        self.settle_glide(ui, view, input, &scene);
+        let led = self.camera(input.graph);
 
         let id = ui.unique_id().with("surface");
         let surface = ui.interact(view, id, Sense::click_and_drag());
@@ -281,6 +305,10 @@ impl CanvasState {
         self.handle_keyboard(&mut turn);
         self.handle_pointer(&mut turn);
         self.follow_focus(&mut turn);
+        if self.camera(input.graph) != led {
+            self.steered = true;
+            self.glide = None;
+        }
         self.settle_feelings(&turn);
         self.register_items(&mut turn);
 
@@ -347,6 +375,52 @@ impl CanvasState {
         }
     }
 
+    /// Mène la vue vers ce qu'elle suit, sans secousse : rien ne bouge si tout se voit déjà.
+    fn settle_glide(&mut self, ui: &egui::Ui, view: Rect, input: &CanvasInput<'_>, scene: &Scene) {
+        let graph = scene.graph;
+        let now = ui.input(|i| i.time);
+        self.glide.take_if(|glide| glide.graph != graph);
+        if let Some((_, nodes)) = self.followed.take_if(|(at, _)| *at == graph)
+            && let Some(target) =
+                (nodes.iter().filter_map(|id| scene.rect_of(*id))).reduce(|a, b| a.union(b))
+        {
+            let from = self.camera(graph);
+            let aim = self.glide.as_ref().map_or(from, |glide| glide.to);
+            let clear = (self.clear.map(|clear| clear.intersect(view)))
+                .filter(|clear| clear.width() >= CLEAR && clear.height() >= CLEAR)
+                .unwrap_or(view);
+            let seen = aim.recentered(view, clear);
+            let next = seen.following(clear, target, framing(clear, scene), FOLLOW_ZOOM);
+            // Un aller-retour entre les deux centres ne rend pas toujours le même nombre.
+            let to = if next == seen {
+                aim
+            } else {
+                next.recentered(clear, view)
+            };
+            if self.glide.as_ref().map_or(from, |glide| glide.to) != to {
+                self.glide = Some(Glide {
+                    graph,
+                    from,
+                    to,
+                    start: now,
+                });
+            }
+        }
+        let Some(glide) = &self.glide else { return };
+        let t = if input.motion {
+            ((now - glide.start) / GLIDE).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        };
+        let camera = glide.from.toward(glide.to, theme::motion::ease_out(t));
+        self.cameras.insert(graph, camera);
+        if t < 1.0 {
+            ui.ctx().request_repaint();
+        } else {
+            self.glide = None;
+        }
+    }
+
     /// Ne garde que ce qui existe encore dans ce graphe, sauf ce qui vient d'être demandé.
     fn settle_selection(&mut self, scene: &Scene) {
         if let Some(mut pending) = self.pending.take()
@@ -403,6 +477,7 @@ impl CanvasState {
 
     /// Sélectionne cet élément dès qu'il apparaît dans le graphe.
     fn select_when_ready(&mut self, graph: SystemId, selection: Selection, center: bool) {
+        self.stop_following();
         self.selection = selection.clone();
         self.pending = Some(Pending {
             graph,
@@ -586,7 +661,31 @@ impl CanvasState {
 
     /// Cadre tout le contenu du graphe à la prochaine image.
     pub fn fit(&mut self, graph: SystemId) {
+        self.stop_following();
         self.to_fit.insert(graph);
+    }
+
+    /// Garde ces nœuds sous les yeux quand ils arrivent dans ce graphe : la vue y glisse s'ils
+    /// n'y sont pas, sans rien sélectionner.
+    pub fn follow(&mut self, graph: SystemId, nodes: impl IntoIterator<Item = NodeId>) {
+        self.followed = Some((graph, nodes.into_iter().collect()));
+    }
+
+    /// Partie de l'écran que les panneaux posés sur le graphe laissent libre : la vue qui suit
+    /// y amène ce qui arrive.
+    pub fn set_clear_area(&mut self, clear: Option<Rect>) {
+        self.clear = clear;
+    }
+
+    fn stop_following(&mut self) {
+        self.followed = None;
+        self.glide = None;
+    }
+
+    /// Vrai si l'utilisateur a déplacé la vue depuis le dernier appel : la suivre contre lui
+    /// serait pénible.
+    pub fn take_steered(&mut self) -> bool {
+        std::mem::take(&mut self.steered)
     }
 
     /// Centre ce nœud à la prochaine image et le sélectionne.
@@ -607,6 +706,7 @@ impl CanvasState {
 
     /// Change le zoom autour du centre de la vue.
     pub fn set_zoom(&mut self, graph: SystemId, zoom: f32) {
+        self.stop_following();
         self.cameras.entry(graph).or_default().zoom = camera::clamp_zoom(zoom);
         self.to_fit.remove(&graph);
     }

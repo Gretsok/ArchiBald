@@ -18,6 +18,8 @@ mod history;
 pub mod icons;
 mod inspector;
 pub mod kinds;
+pub mod live;
+mod live_bar;
 mod motion;
 mod notices;
 mod picker;

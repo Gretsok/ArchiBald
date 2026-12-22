@@ -5,7 +5,7 @@
 //! tout le projet à chaque modification.
 
 use super::worker::Waker;
-use crate::diff::ProjectDiff;
+use crate::{diff::ProjectDiff, live::Story};
 use archibald_canvas::ChangeMark;
 use archibald_core::{
     Change, ChangeSet, Diagnostic, Entity, EntityId, Project, SystemId, diagnose,
@@ -17,6 +17,9 @@ use std::{
     sync::mpsc::{Receiver, Sender, channel},
     thread,
 };
+
+/// Marques d'une transaction, et le projet complété de ce qu'elle a supprimé.
+pub(super) type Marked = (HashMap<EntityId, ChangeMark>, Option<Box<Project>>);
 
 /// Ce que l'on sait du projet à une époque de la session.
 #[derive(Default)]
@@ -51,9 +54,8 @@ impl Findings {
     }
 
     /// Oublie ce qui ne vaut que pour la version quittée.
-    pub(super) fn forget_transaction(&mut self) {
-        self.marks.clear();
-        self.with_removed = None;
+    pub(super) fn forget_transaction(&mut self) -> Marked {
+        (std::mem::take(&mut self.marks), self.with_removed.take())
     }
 
     /// Ce calcul date d'avant les dernières modifications : le graphe garde ce qu'il montre, déjà
@@ -85,14 +87,24 @@ pub struct Exported {
     pub text: String,
 }
 
+/// D'où part le récit d'un projet qui arrive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tell {
+    Nothing,
+    /// De la version précédente.
+    SincePrevious,
+    /// Du point de départ de la transaction.
+    SinceBase,
+}
+
 pub(super) enum Job {
     Load {
         epoch: u64,
         project: Box<Project>,
         /// Le projet dont la transaction ouverte est partie.
         base: Option<Box<Project>>,
-        /// Dire ce qui distingue ce projet du précédent.
-        compare: bool,
+        /// Dire ce qui distingue ce projet d'un autre.
+        tell: Tell,
     },
     Change {
         epoch: u64,
@@ -106,7 +118,7 @@ pub(super) enum Job {
 }
 
 pub(super) enum Report {
-    Changed(Box<ProjectDiff>),
+    Changed(Box<Story>),
     Findings(Box<Findings>),
     Exported(Box<Exported>),
 }
@@ -135,11 +147,18 @@ fn run(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
                     epoch: at,
                     project: new,
                     base: from,
-                    compare,
+                    tell,
                 } => {
-                    if let (true, Some(old)) = (compare, &project) {
-                        let diff = Box::new(ProjectDiff::between(old, &new));
-                        let _ = reports.send(Report::Changed(diff));
+                    let before = match tell {
+                        Tell::Nothing => None,
+                        Tell::SincePrevious => project.take(),
+                        Tell::SinceBase => from.as_deref().cloned(),
+                    };
+                    if let Some(before) = before {
+                        let story = Story::new(at, before, &new, tell == Tell::SinceBase);
+                        let _ = reports.send(Report::Changed(Box::new(story)));
+                        // Les contrôles qui suivent peuvent durer : le graphe attend ce récit.
+                        wake();
                     }
                     project = Some(*new);
                     base = from;
@@ -266,13 +285,13 @@ mod tests {
             (id, changes)
         };
         let (jobs, reports) = spawn(Arc::new(|| {}));
-        let load = |project: &Project, compare| Job::Load {
+        let load = |project: &Project, tell| Job::Load {
             epoch: 0,
             project: Box::new(project.clone()),
             base: Some(Box::new(base.clone())),
-            compare,
+            tell,
         };
-        jobs.send(load(&base, false)).unwrap();
+        jobs.send(load(&base, Tell::Nothing)).unwrap();
         let ((a, first), (b, second)) = (add("A"), add(""));
         for (epoch, changes) in [(1, first), (2, second)] {
             jobs.send(Job::Change { epoch, changes }).unwrap();
@@ -287,11 +306,11 @@ mod tests {
         assert_eq!(findings.marks[&a], ChangeMark::Added);
         assert!(findings.flagged.contains(&b), "it has no name");
 
-        jobs.send(load(&base, true)).unwrap();
-        let Report::Changed(diff) = reports.recv().unwrap() else {
+        jobs.send(load(&base, Tell::SincePrevious)).unwrap();
+        let Report::Changed(story) = reports.recv().unwrap() else {
             panic!("the reload is announced first");
         };
-        assert_eq!(diff.removed.len(), 2);
+        assert_eq!(story.diff.removed.len(), 2);
     }
 
     #[test]
@@ -302,7 +321,7 @@ mod tests {
             epoch: 0,
             project: Box::new(project.clone()),
             base: None,
-            compare: false,
+            tell: Tell::Nothing,
         })
         .unwrap();
         let system = System::new(Some(project.root()), "Paiement", Position::default());

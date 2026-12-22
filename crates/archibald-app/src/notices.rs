@@ -43,6 +43,11 @@ impl Notices {
         self.push(text.into(), None, SHORT);
     }
 
+    /// Retire ce message, qui n'est plus vrai.
+    pub fn forget(&mut self, text: &str) {
+        self.shown.retain(|n| n.text != text);
+    }
+
     /// Prend la place du message `old`, que celui-ci dément.
     pub fn instead_of(&mut self, old: &str, text: impl Into<String>) {
         self.shown.retain(|n| n.text != old);
