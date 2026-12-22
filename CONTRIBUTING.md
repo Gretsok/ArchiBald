@@ -212,13 +212,15 @@ quelqu'un qui remplacerait les fichiers d'une version sur GitHub. `SHA256SUMS` e
 signature n'est **exigée qu'une fois la clé publique présente** dans
 `crates/archibald-versions/release-key.pem`. Mise en place, une seule fois, sur votre machine :
 
-1. Créer la paire (OpenSSL 3) : `openssl genpkey -algorithm ed25519 -out release-key`, puis
-   `openssl pkey -in release-key -pubout`.
-2. GitHub, *Settings › Environments* : environnement `publication`, limité à la branche `main`, avec
-   une approbation manuelle si possible. Y ajouter le secret `RELEASE_SIGNING_KEY` : tout le contenu
-   du fichier `release-key`.
-3. Garder `release-key` hors ligne (gestionnaire de mots de passe), jamais dans le dépôt.
-4. Ajouter le bloc `BEGIN PUBLIC KEY` à la fin de `release-key.pem`, par une pull request.
+1. `gh auth login` si ce n'est pas déjà fait, avec un compte administrateur du dépôt.
+2. `cargo xtask signing-key ../archibald-release-key` : crée la paire, limite l'environnement GitHub
+   `publication` à la branche `main`, y met la clé privée (secret `RELEASE_SIGNING_KEY`) et ajoute la
+   clé publique à `release-key.pem`.
+3. Ranger le fichier `../archibald-release-key` dans un gestionnaire de mots de passe, puis l'effacer.
+4. Commiter `release-key.pem`, par une pull request.
+
+Pour plus de sûreté, exiger une approbation manuelle : *Settings › Environments › publication ›
+Required reviewers*.
 
 Une version publiée **sans** signature avant l'étape 4 serait refusée ensuite : mettre la clé en
 place avant la prochaine publication, ou ajouter la somme de son `SHA256SUMS` à la liste `UNSIGNED`

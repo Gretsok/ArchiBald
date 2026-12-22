@@ -6184,6 +6184,9 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "archibald-store",
+ "base64",
+ "ed25519-dalek",
+ "getrandom",
 ]
 
 [[package]]
