@@ -13,7 +13,7 @@ expression: "md(&x.project, root)"
 - `?` : type à choisir. `(copie)`, `(référence)` : mode de passage imposé ; sans mention, à choisir. Méthode sans `->` : aucun retour n'est précisé.
 - « À clarifier », « manquante » : l'auteur n'a pas tranché. Demande-lui ou énonce ton hypothèse ; la valeur d'un système parent ne s'applique pas d'office.
 - Application : un tout qui tourne en un seul exécutable, tout son contenu compris.
-- Système externe : hors du projet, à ne pas construire ; ne l'utilise que par les actions indiquées.
+- Système externe : hors du projet, à ne pas construire ; ne l'utilise que par les actions et les points de sortie indiqués.
 - Appel HTTP, fichier, message, notification : points de sortie, là où le programme agit vers l'extérieur ; listés sous « Points de sortie ». « Envoyé » : ce que l'appel transmet ; « Réponse » : ce qu'il reçoit. « Contenu » : ce que portent les autres, qui n'attendent pas de réponse. Un type sans chemin y est une classe du système qui les contient.
 
 ## Vue d'ensemble

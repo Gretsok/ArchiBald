@@ -13,7 +13,7 @@ expression: "to_markdown(&s.project, s.project.root(), Lang::En)"
 - `?`: type is your choice. `(copy)`, `(reference)`: required passing mode; when absent, your choice. Method without `->`: no return value is specified.
 - "To clarify", "missing": the author has not decided. Ask, or state your assumption; a parent system's value does not apply automatically.
 - Application: a whole that runs as one executable, everything it contains included.
-- External system: outside the project, not to be built; use it only through the actions listed.
+- External system: outside the project, not to be built; use it only through the actions and exit points listed.
 - Action: an operation offered by the system that contains it, with its input and output. In an input or output, a type without a path is a class of that system.
 - Task, HTTP endpoint: entry points, where the program starts running; listed under "Entry points". In their input or output, a type without a path is a class of the system that contains them.
 - `reference to A / B`: system A / B also shown in this graph; it is described in its own section, only once.

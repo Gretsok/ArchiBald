@@ -13,7 +13,7 @@ expression: "md(&s.project, s.project.root())"
 - `?` : type à choisir. `(copie)`, `(référence)` : mode de passage imposé ; sans mention, à choisir. Méthode sans `->` : aucun retour n'est précisé.
 - « À clarifier », « manquante » : l'auteur n'a pas tranché. Demande-lui ou énonce ton hypothèse ; la valeur d'un système parent ne s'applique pas d'office.
 - Application : un tout qui tourne en un seul exécutable, tout son contenu compris.
-- Système externe : hors du projet, à ne pas construire ; ne l'utilise que par les actions indiquées.
+- Système externe : hors du projet, à ne pas construire ; ne l'utilise que par les actions et les points de sortie indiqués.
 - Action : une opération offerte par le système qui la contient, avec son entrée et sa sortie. Dans une entrée ou une sortie, un type sans chemin est une classe de ce système.
 - Tâche, endpoint HTTP : points d'entrée, là où le programme démarre ; listés sous « Points d'entrée ». Dans leur entrée ou leur sortie, un type sans chemin est une classe du système qui les contient.
 - `renvoi vers A / B` : le système A / B, montré aussi dans ce graphe ; il est décrit dans sa propre section, une seule fois.

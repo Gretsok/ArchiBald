@@ -231,7 +231,7 @@ cli_new_failed = "impossible de créer le projet : {reason}"
 cli_created = "Projet « {name} » créé : {path}"
 # Genres de nœuds, entrées et sorties, notes et liens (retours de décembre)
 guide_application = "Application : un tout qui tourne en un seul exécutable, tout son contenu compris."
-guide_external = "Système externe : hors du projet, à ne pas construire ; ne l'utilise que par les actions indiquées."
+guide_external = "Système externe : hors du projet, à ne pas construire ; ne l'utilise que par les actions et les points de sortie indiqués."
 guide_action = "Action : une opération offerte par le système qui la contient, avec son entrée et sa sortie. Dans une entrée ou une sortie, un type sans chemin est une classe de ce système."
 guide_entry_points = "Tâche, endpoint HTTP : points d'entrée, là où le programme démarre ; listés sous « Points d'entrée ». Dans leur entrée ou leur sortie, un type sans chemin est une classe du système qui les contient."
 guide_exit_points = "Appel HTTP, fichier, message, notification : points de sortie, là où le programme agit vers l'extérieur ; listés sous « Points de sortie ». « Envoyé » : ce que l'appel transmet ; « Réponse » : ce qu'il reçoit. « Contenu » : ce que portent les autres, qui n'attendent pas de réponse. Un type sans chemin y est une classe du système qui les contient."

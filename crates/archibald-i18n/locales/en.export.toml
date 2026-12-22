@@ -231,7 +231,7 @@ cli_new_failed = "cannot create the project: {reason}"
 cli_created = "Project \"{name}\" created: {path}"
 # Genres de nœuds, entrées et sorties, notes et liens (retours de décembre)
 guide_application = "Application: a whole that runs as one executable, everything it contains included."
-guide_external = "External system: outside the project, not to be built; use it only through the actions listed."
+guide_external = "External system: outside the project, not to be built; use it only through the actions and exit points listed."
 guide_action = "Action: an operation offered by the system that contains it, with its input and output. In an input or output, a type without a path is a class of that system."
 guide_entry_points = "Task, HTTP endpoint: entry points, where the program starts running; listed under \"Entry points\". In their input or output, a type without a path is a class of the system that contains them."
 guide_exit_points = "HTTP call, file, message, notification: exit points, where the program acts on the outside; listed under \"Exit points\". \"Sent\": what the call transmits; \"Response\": what it receives. \"Content\": what the others carry, which expect no response. There, a type without a path is a class of the system that contains them."
