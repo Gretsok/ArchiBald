@@ -2,10 +2,10 @@
 
 use crate::{
     CanvasEvent, CanvasInput, CanvasState, Selection,
-    geometry::{free_spot, snap_pos, tame},
+    geometry::{clamp_position, free_spot, snap_pos},
 };
 use archibald_core::{
-    Attribute, AttributeId, Class, ClassId, ClassKind, Command, Dependency, DependencyId, EntityId,
+    Attribute, AttributeId, Class, ClassId, ClassKind, Command, Dependency, DependencyId, Entity,
     Method, MethodId, NodeId, Position, Project, System, SystemId, SystemKind, TypeSpec,
 };
 use egui::{Pos2, Rect, Vec2, vec2};
@@ -15,8 +15,8 @@ use std::collections::HashSet;
 const NEW_SYSTEM: Vec2 = vec2(200.0, 80.0);
 const NEW_CLASS: Vec2 = vec2(176.0, 80.0);
 /// Encombrement supposé d'un nœud d'un graphe qui n'est pas affiché.
-pub(crate) const GUESS_SYSTEM: Vec2 = vec2(240.0, 140.0);
-pub(crate) const GUESS_CLASS: Vec2 = vec2(240.0, 200.0);
+pub(crate) const SUPPOSED_SYSTEM: Vec2 = vec2(240.0, 140.0);
+const SUPPOSED_CLASS: Vec2 = vec2(240.0, 200.0);
 
 /// Genre de nœud que le graphe propose de créer. Un renvoi demande en plus une cible : le graphe
 /// le signale (`CanvasEvent::NewReference`) et l'application la fait choisir.
@@ -159,7 +159,7 @@ impl CanvasState {
 
     /// Crée un nœud de ce genre près du centre de la vue ; rien s'il est refusé ici.
     pub fn create_node(&mut self, input: &CanvasInput<'_>, new: NewNode) -> Vec<CanvasEvent> {
-        let at = self.free_place(input, new.size());
+        let at = self.free_corner(input, new.size());
         self.create_node_at(input, new, at)
     }
 
@@ -176,49 +176,22 @@ impl CanvasState {
         if new == NewNode::System(SystemKind::Reference) {
             return vec![CanvasEvent::NewReference(Position::new(at.x, at.y))];
         }
-        let name = free_name(input.lang.tr(new.name_key()), &names(input));
-        match new {
-            NewNode::System(kind) => self.create_system_at(input, kind, name, at),
-            NewNode::Class(kind) => self.create_class_at(input, kind, name, at),
-        }
-    }
-
-    fn create_system_at(
-        &mut self,
-        input: &CanvasInput<'_>,
-        kind: SystemKind,
-        name: String,
-        at: Pos2,
-    ) -> Vec<CanvasEvent> {
-        let mut system = System::new(Some(input.graph), name, Position::new(at.x, at.y));
-        system.kind = kind;
-        self.select_when_ready(
-            input.graph,
-            Selection::node(NodeId::System(system.id)),
-            false,
-        );
-        let id = EntityId::System(system.id);
-        vec![
-            CanvasEvent::Execute(Command::Create(system.into())),
-            CanvasEvent::Rename(id),
-        ]
-    }
-
-    fn create_class_at(
-        &mut self,
-        input: &CanvasInput<'_>,
-        kind: ClassKind,
-        name: String,
-        at: Pos2,
-    ) -> Vec<CanvasEvent> {
-        let mut class = Class::new(input.graph, name, Position::new(at.x, at.y));
-        class.kind = kind;
-        self.select_when_ready(input.graph, Selection::node(NodeId::Class(class.id)), false);
-        let id = EntityId::Class(class.id);
-        vec![
-            CanvasEvent::Execute(Command::Create(class.into())),
-            CanvasEvent::Rename(id),
-        ]
+        let name = free_name(input.lang.tr(new.name_key()), &names_in_graph(input));
+        let corner = Position::new(at.x, at.y);
+        let (id, entity): (NodeId, Entity) = match new {
+            NewNode::System(kind) => {
+                let mut system = System::new(Some(input.graph), name, corner);
+                system.kind = kind;
+                (NodeId::System(system.id), system.into())
+            }
+            NewNode::Class(kind) => {
+                let mut class = Class::new(input.graph, name, corner);
+                class.kind = kind;
+                (NodeId::Class(class.id), class.into())
+            }
+        };
+        self.select_when_ready(input.graph, Selection::node(id), false);
+        create_then_rename(entity)
     }
 
     /// Crée la dépendance et la sélectionne. Rien si elle n'est pas permise. Une référence
@@ -243,23 +216,42 @@ impl CanvasState {
         vec![CanvasEvent::Execute(Command::Create(dependency.into()))]
     }
 
-    fn free_place(&self, input: &CanvasInput<'_>, size: Vec2) -> Pos2 {
+    fn free_corner(&self, input: &CanvasInput<'_>, size: Vec2) -> Pos2 {
         let center = self.view_center(input.graph);
         match &self.scene {
             Some(scene) if scene.graph == input.graph => free_spot(&scene.rects, size, center),
             // Graphe pas encore dessiné : tailles approximatives.
             _ => {
-                let rect = |p: Position, size| Rect::from_min_size(tame(p.x, p.y), size);
-                let systems = input.project.child_systems(input.graph);
-                let classes = input.project.classes_of(input.graph);
-                let rects: Vec<Rect> = systems
-                    .map(|s| rect(s.position, GUESS_SYSTEM))
-                    .chain(classes.map(|c| rect(c.position, GUESS_CLASS)))
-                    .collect();
-                free_spot(&rects, size, center)
+                let rects = supposed_rects(input.project, input.graph).map(|(_, rect)| rect);
+                free_spot(&rects.collect::<Vec<_>>(), size, center)
             }
         }
     }
+}
+
+/// Encombrement supposé des nœuds d'un système : le sien n'est connu qu'une fois affiché.
+pub(crate) fn supposed_rects(
+    project: &Project,
+    system: SystemId,
+) -> impl Iterator<Item = (NodeId, Rect)> {
+    let systems = project
+        .child_systems(system)
+        .map(|s| supposed_rect(NodeId::System(s.id), s.position));
+    let classes = project
+        .classes_of(system)
+        .map(|c| supposed_rect(NodeId::Class(c.id), c.position));
+    systems.chain(classes)
+}
+
+pub(crate) fn supposed_rect(id: NodeId, corner: Position) -> (NodeId, Rect) {
+    let size = match id {
+        NodeId::System(_) => SUPPOSED_SYSTEM,
+        NodeId::Class(_) => SUPPOSED_CLASS,
+    };
+    (
+        id,
+        Rect::from_min_size(clamp_position(corner.x, corner.y), size),
+    )
 }
 
 /// Coin haut-gauche d'un nouveau nœud centré sur `pointer`.
@@ -267,7 +259,7 @@ pub(crate) fn corner_under(pointer: Pos2, new: NewNode) -> Pos2 {
     snap_pos(pointer - new.size() / 2.0)
 }
 
-fn names<'a>(input: &CanvasInput<'a>) -> HashSet<&'a str> {
+fn names_in_graph<'a>(input: &CanvasInput<'a>) -> HashSet<&'a str> {
     let project = input.project;
     let systems = project.child_systems(input.graph).map(|s| s.name.as_str());
     let classes = project.classes_of(input.graph).map(|c| c.name.as_str());
@@ -304,8 +296,16 @@ pub(crate) fn link_problem(project: &Project, from: SystemId, to: NodeId) -> Opt
     if project.is_ancestor_or_self(from, to) || project.is_ancestor_or_self(to, from) {
         return Some("canvas.link_to_family");
     }
-    let exists = project.dependencies().any(|d| d.from == from && d.to == to);
-    exists.then_some("canvas.link_exists")
+    has_dependency(project, from, to).then_some("canvas.link_exists")
+}
+
+/// Crée une entité puis demande son nom : celui qu'elle porte n'est que provisoire.
+fn create_then_rename(entity: Entity) -> Vec<CanvasEvent> {
+    let id = entity.id();
+    vec![
+        CanvasEvent::Execute(Command::Create(entity)),
+        CanvasEvent::Rename(id),
+    ]
 }
 
 pub(crate) fn add_attribute(input: &CanvasInput<'_>, class: ClassId) -> Vec<CanvasEvent> {
@@ -320,11 +320,7 @@ pub(crate) fn add_attribute(input: &CanvasInput<'_>, class: ClassId) -> Vec<Canv
         order: existing.last().map_or(0, |a| a.order.saturating_add(1)),
         comment: String::new(),
     };
-    let id = EntityId::Attribute(attribute.id);
-    vec![
-        CanvasEvent::Execute(Command::Create(attribute.into())),
-        CanvasEvent::Rename(id),
-    ]
+    create_then_rename(attribute.into())
 }
 
 pub(crate) fn add_method(input: &CanvasInput<'_>, class: ClassId) -> Vec<CanvasEvent> {
@@ -338,19 +334,18 @@ pub(crate) fn add_method(input: &CanvasInput<'_>, class: ClassId) -> Vec<CanvasE
         order: existing.last().map_or(0, |m| m.order.saturating_add(1)),
         comment: String::new(),
     };
-    let id = EntityId::Method(method.id);
-    vec![
-        CanvasEvent::Execute(Command::Create(method.into())),
-        CanvasEvent::Rename(id),
-    ]
+    create_then_rename(method.into())
+}
+
+fn has_dependency(project: &Project, from: SystemId, to: SystemId) -> bool {
+    project.dependencies().any(|d| d.from == from && d.to == to)
 }
 
 /// La dépendance dans l'autre sens, sauf si elle existe déjà.
 pub(crate) fn reversed(project: &Project, id: DependencyId) -> Option<Command> {
     let dependency = project.dependency(id)?;
     let (from, to) = (dependency.to, dependency.from);
-    let exists = project.dependencies().any(|d| d.from == from && d.to == to);
-    (!exists).then(|| {
+    (!has_dependency(project, from, to)).then(|| {
         let reversed = Dependency {
             from,
             to,

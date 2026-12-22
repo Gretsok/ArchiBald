@@ -6,9 +6,9 @@
 
 use crate::{
     CanvasEvent, CanvasInput, CanvasState, Selection,
-    create::{GUESS_CLASS, GUESS_SYSTEM},
-    geometry::{free_spot, snap_pos, tame},
-    interaction::Turn,
+    create::{SUPPOSED_SYSTEM, supposed_rect, supposed_rects},
+    geometry::{free_spot, snap_pos},
+    interaction::InputFrame,
 };
 use archibald_core::{Command, Entity, Fragment, NodeId, Position, Project, SystemId, relocate};
 use egui::{Context, Pos2, Rect, Vec2, pos2};
@@ -27,14 +27,10 @@ const ARRIVAL_GAP: f32 = 80.0;
 /// forcément affiché.
 pub fn move_into(project: &Project, nodes: &[NodeId], to: SystemId) -> Command {
     let moved: HashSet<_> = nodes.iter().copied().collect();
-    let rect = |p: Position, size| Rect::from_min_size(tame(p.x, p.y), size);
-    let systems = (project.child_systems(to))
-        .filter(|s| !moved.contains(&NodeId::System(s.id)))
-        .map(|s| rect(s.position, GUESS_SYSTEM));
-    let classes = (project.classes_of(to))
-        .filter(|c| !moved.contains(&NodeId::Class(c.id)))
-        .map(|c| rect(c.position, GUESS_CLASS));
-    let content = systems.chain(classes).reduce(|a, b| a.union(b));
+    let content = supposed_rects(project, to)
+        .filter(|(id, _)| !moved.contains(id))
+        .map(|(_, rect)| rect)
+        .reduce(|a, b| a.union(b));
     let at = content.map_or(Pos2::ZERO, |r| {
         snap_pos(pos2(r.right() + ARRIVAL_GAP, r.top()))
     });
@@ -42,7 +38,7 @@ pub fn move_into(project: &Project, nodes: &[NodeId], to: SystemId) -> Command {
 }
 
 /// Ce que le presse-papiers demande au graphe.
-pub(crate) enum Request {
+pub(crate) enum ClipboardRequest {
     Copy,
     Cut,
     Paste(String),
@@ -51,14 +47,14 @@ pub(crate) enum Request {
 impl CanvasState {
     /// Copier, couper et coller arrivent comme des événements à part, pas comme des touches.
     /// Retirés de l'entrée : le graphe a le focus, ils sont pour lui.
-    pub(crate) fn take_clipboard_requests(ui: &egui::Ui) -> Vec<Request> {
+    pub(crate) fn take_clipboard_requests(ui: &egui::Ui) -> Vec<ClipboardRequest> {
         let mut requests = Vec::new();
         ui.input_mut(|i| {
             i.events.retain(|event| {
                 let request = match event {
-                    egui::Event::Copy => Request::Copy,
-                    egui::Event::Cut => Request::Cut,
-                    egui::Event::Paste(text) => Request::Paste(text.clone()),
+                    egui::Event::Copy => ClipboardRequest::Copy,
+                    egui::Event::Cut => ClipboardRequest::Cut,
+                    egui::Event::Paste(text) => ClipboardRequest::Paste(text.clone()),
                     _ => return true,
                 };
                 requests.push(request);
@@ -68,19 +64,23 @@ impl CanvasState {
         requests
     }
 
-    pub(crate) fn handle_clipboard(&mut self, t: &mut Turn<'_, '_>, request: Request) {
+    pub(crate) fn apply_clipboard_request(
+        &mut self,
+        frame: &mut InputFrame<'_, '_>,
+        request: ClipboardRequest,
+    ) {
         match request {
-            Request::Copy => self.copy_nodes(t.ui.ctx(), t.input.project, false),
-            Request::Cut => self.copy_nodes(t.ui.ctx(), t.input.project, true),
-            Request::Paste(text) => {
+            ClipboardRequest::Copy => self.copy_nodes(frame.ui.ctx(), frame.input.project, false),
+            ClipboardRequest::Cut => self.copy_nodes(frame.ui.ctx(), frame.input.project, true),
+            ClipboardRequest::Paste(text) => {
                 let Some(fragment) = Fragment::from_text(&text) else {
                     // Un autre texte a pris la place : ce que l'on gardait n'est plus à coller.
                     self.clipboard = None;
                     return;
                 };
-                let at = self.paste_corner(t, &fragment);
-                let events = self.paste(t.input, fragment, at);
-                t.events.extend(events);
+                let at = self.paste_corner(frame, &fragment);
+                let events = self.paste(frame.input, fragment, at);
+                frame.events.extend(events);
             }
         }
     }
@@ -97,7 +97,7 @@ impl CanvasState {
         }
         ctx.copy_text(fragment.to_text());
         self.clipboard = Some(fragment);
-        self.moved = None;
+        self.pasted_cut = None;
     }
 
     /// Colle `fragment` dans le graphe, son coin haut-gauche en `at`, et choisit ce qui arrive.
@@ -112,14 +112,11 @@ impl CanvasState {
         else {
             return Vec::new();
         };
-        let selection = Selection {
-            nodes: pasted.nodes.iter().copied().collect(),
-            dependency: None,
-        };
+        let selection = Selection::nodes(pasted.nodes.iter().copied());
         self.select_when_ready(input.graph, selection, false);
         if pasted.moved {
             self.clipboard = None;
-            self.moved = Some((input.graph, fragment));
+            self.pasted_cut = Some((input.graph, fragment));
         } else {
             self.clipboard = Some(fragment);
         }
@@ -143,12 +140,16 @@ impl CanvasState {
     }
 
     /// Sous le pointeur s'il est sur le graphe, sinon dans un emplacement libre près du centre.
-    fn paste_corner(&self, t: &Turn<'_, '_>, fragment: &Fragment) -> Pos2 {
-        let graph = t.input.graph;
-        let pointer = t.ui.input(|i| i.pointer.hover_pos());
-        match pointer.filter(|p| t.view.contains(*p) && self.hovers(t.ui)) {
-            Some(p) => self.camera(graph).to_world(t.view, p),
-            None => free_spot(&t.scene.rects, extent(fragment), self.view_center(graph)),
+    fn paste_corner(&self, frame: &InputFrame<'_, '_>, fragment: &Fragment) -> Pos2 {
+        let graph = frame.input.graph;
+        let pointer = frame.ui.input(|i| i.pointer.hover_pos());
+        match pointer.filter(|p| frame.view.contains(*p) && self.is_pointer_over(frame.ui)) {
+            Some(p) => self.camera(graph).to_world(frame.view, p),
+            None => free_spot(
+                &frame.scene.rects,
+                supposed_extent(fragment),
+                self.view_center(graph),
+            ),
         }
     }
 
@@ -183,8 +184,8 @@ impl CanvasState {
 
     /// Après un collage de nœuds coupés : s'ils ont bien été déplacés, le presse-papiers n'en
     /// garde qu'une copie, à jour. Sinon (refusé), ils restent coupés.
-    pub(crate) fn settle_clipboard(&mut self, ctx: &Context, project: &Project) {
-        let Some((graph, fragment)) = self.moved.take() else {
+    pub(crate) fn update_clipboard_after_move(&mut self, ctx: &Context, project: &Project) {
+        let Some((graph, fragment)) = self.pasted_cut.take() else {
             return;
         };
         let place = |node: &NodeId| match node {
@@ -205,17 +206,16 @@ impl CanvasState {
 }
 
 /// Taille supposée de l'ensemble des nœuds copiés.
-fn extent(fragment: &Fragment) -> Vec2 {
+fn supposed_extent(fragment: &Fragment) -> Vec2 {
     let places: HashMap<NodeId, Rect> = (fragment.entities.iter())
         .filter_map(|e| match e {
-            Entity::System(s) => Some((NodeId::System(s.id), s.position, GUESS_SYSTEM)),
-            Entity::Class(c) => Some((NodeId::Class(c.id), c.position, GUESS_CLASS)),
+            Entity::System(s) => Some(supposed_rect(NodeId::System(s.id), s.position)),
+            Entity::Class(c) => Some(supposed_rect(NodeId::Class(c.id), c.position)),
             _ => None,
         })
-        .map(|(id, p, size)| (id, Rect::from_min_size(tame(p.x, p.y), size)))
         .collect();
     let rects = fragment.nodes.iter().filter_map(|n| places.get(n).copied());
     rects
         .reduce(|a, b| a.union(b))
-        .map_or(GUESS_SYSTEM, |r| r.size())
+        .map_or(SUPPOSED_SYSTEM, |r| r.size())
 }

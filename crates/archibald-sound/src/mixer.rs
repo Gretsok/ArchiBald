@@ -3,12 +3,12 @@
 use std::sync::{Arc, mpsc::Receiver};
 
 /// Au-delà, le plus ancien laisse sa place : on ne distingue plus rien.
-const MOST: usize = 24;
+const MAX_VOICES: usize = 24;
 
 pub(crate) struct Voice {
     pub samples: Arc<[f32]>,
     /// Échantillons déjà joués.
-    pub at: usize,
+    pub position: usize,
     pub left: f32,
     pub right: f32,
 }
@@ -21,7 +21,7 @@ impl Voice {
         let level = gain * std::f32::consts::SQRT_2;
         Self {
             samples,
-            at: 0,
+            position: 0,
             left: angle.cos() * level,
             right: angle.sin() * level,
         }
@@ -37,29 +37,29 @@ impl Mixer {
     pub fn new(arrivals: Receiver<Voice>) -> Self {
         Self {
             arrivals,
-            voices: Vec::with_capacity(MOST),
+            voices: Vec::with_capacity(MAX_VOICES),
         }
     }
 
     /// Prend les sons arrivés depuis le dernier tampon.
-    pub fn collect(&mut self) {
+    pub fn take_arrivals(&mut self) {
         while let Ok(voice) = self.arrivals.try_recv() {
-            if self.voices.len() == MOST {
+            if self.voices.len() == MAX_VOICES {
                 self.voices.remove(0);
             }
             self.voices.push(voice);
         }
-        self.voices.retain(|v| v.at < v.samples.len());
+        self.voices.retain(|v| v.position < v.samples.len());
     }
 
     /// Échantillon suivant, à gauche et à droite.
-    pub fn next(&mut self) -> [f32; 2] {
+    pub fn next_sample(&mut self) -> [f32; 2] {
         let mut sum = [0.0f32; 2];
         for voice in &mut self.voices {
-            if let Some(sample) = voice.samples.get(voice.at) {
+            if let Some(sample) = voice.samples.get(voice.position) {
                 sum[0] += sample * voice.left;
                 sum[1] += sample * voice.right;
-                voice.at += 1;
+                voice.position += 1;
             }
         }
         // Plusieurs sons ensemble s'écrasent en douceur au lieu de grésiller.
@@ -82,12 +82,12 @@ mod tests {
         let mut mixer = Mixer::new(receive);
         send.send(Voice::new(one(0.1, 2), 1.0, 0.0)).unwrap();
         send.send(Voice::new(one(0.1, 1), 1.0, 0.0)).unwrap();
-        mixer.collect();
-        let both = mixer.next();
-        let alone = mixer.next();
+        mixer.take_arrivals();
+        let both = mixer.next_sample();
+        let alone = mixer.next_sample();
         assert!(both[0] > alone[0] && alone[0] > 0.09);
-        assert_eq!(mixer.next(), [0.0, 0.0]);
-        mixer.collect();
+        assert_eq!(mixer.next_sample(), [0.0, 0.0]);
+        mixer.take_arrivals();
         assert!(mixer.voices.is_empty());
     }
 
@@ -106,8 +106,8 @@ mod tests {
         for _ in 0..500 {
             send.send(Voice::new(one(0.9, 10), 1.0, 0.0)).unwrap();
         }
-        mixer.collect();
-        assert_eq!(mixer.voices.len(), MOST);
-        assert!(mixer.next().iter().all(|s| s.abs() <= 1.0));
+        mixer.take_arrivals();
+        assert_eq!(mixer.voices.len(), MAX_VOICES);
+        assert!(mixer.next_sample().iter().all(|s| s.abs() <= 1.0));
     }
 }

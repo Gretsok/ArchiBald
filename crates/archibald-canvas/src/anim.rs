@@ -17,11 +17,11 @@ pub const CASCADE: f64 = 0.3;
 /// Écart entre deux cartes de la cascade, réduit s'il y en a beaucoup.
 const STAGGER: f64 = 0.06;
 /// Retour d'une carte désélectionnée : doux, sans rebond.
-const SETTLE: f32 = 0.24;
+const PUT_DOWN: f32 = 0.24;
 
 /// Aspect animé d'une carte à cet instant.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Look {
+pub struct CardLook {
     /// 0 posée, 1 soulevée par la sélection ; dépasse un peu 1 pendant le ressort.
     pub lift: f32,
     /// 0 au repos, 1 survolée.
@@ -34,7 +34,7 @@ pub struct Look {
     pub pose: Pose,
 }
 
-impl Look {
+impl CardLook {
     pub const fn still(selected: bool, hovered: bool) -> Self {
         Self {
             lift: if selected { 1.0 } else { 0.0 },
@@ -46,53 +46,87 @@ impl Look {
     }
 }
 
-/// Passage d'un état à l'autre, depuis la valeur atteinte au moment du changement.
-#[derive(Clone, Copy, Debug)]
-struct Tween {
-    on: bool,
-    from: f32,
-    since: f64,
-}
-
 /// Courbe et durée d'un sens de passage.
-#[derive(Clone, Copy)]
+#[derive(Debug)]
 struct Curve {
     ease: fn(f32) -> f32,
     time: f32,
 }
 
-const LIFT_ON: Curve = Curve {
-    ease: spring,
-    time: SPRING,
+/// Aller et retour d'un état : une carte bondit quand on la choisit, et se repose sans rebond.
+#[derive(Debug)]
+struct RoundTrip {
+    on: Curve,
+    off: Curve,
+}
+
+static SELECTION: RoundTrip = RoundTrip {
+    on: Curve {
+        ease: spring,
+        time: SPRING,
+    },
+    off: Curve {
+        ease: ease_out,
+        time: PUT_DOWN,
+    },
 };
-const LIFT_OFF: Curve = Curve {
-    ease: ease_out,
-    time: SETTLE,
-};
-const HOVER: Curve = Curve {
-    ease: ease_out,
-    time: QUICK,
+static HOVER: RoundTrip = RoundTrip {
+    on: Curve {
+        ease: ease_out,
+        time: QUICK,
+    },
+    off: Curve {
+        ease: ease_out,
+        time: QUICK,
+    },
 };
 
-impl Tween {
-    fn progress(&self, now: f64, curve: Curve) -> f32 {
-        ((now - self.since) as f32 / curve.time).clamp(0.0, 1.0)
+/// Passage d'un état à l'autre, depuis la valeur atteinte au moment du changement.
+#[derive(Clone, Copy, Debug)]
+struct Transition {
+    on: bool,
+    from: f32,
+    since: f64,
+    curves: &'static RoundTrip,
+}
+
+impl Transition {
+    fn curve(&self) -> &'static Curve {
+        if self.on {
+            &self.curves.on
+        } else {
+            &self.curves.off
+        }
     }
 
-    fn value(&self, now: f64, on: Curve, off: Curve) -> f32 {
-        let (target, curve) = if self.on { (1.0, on) } else { (0.0, off) };
-        let t = (curve.ease)(self.progress(now, curve));
-        self.from + (target - self.from) * t
+    fn progress(&self, now: f64) -> f32 {
+        ((now - self.since) as f32 / self.curve().time).clamp(0.0, 1.0)
     }
 
-    fn done(&self, now: f64, on: Curve, off: Curve) -> bool {
-        let curve = if self.on { on } else { off };
-        self.progress(now, curve) >= 1.0
+    fn value(&self, now: f64) -> f32 {
+        let target = if self.on { 1.0 } else { 0.0 };
+        self.from + (target - self.from) * (self.curve().ease)(self.progress(now))
+    }
+
+    fn is_done(&self, now: f64) -> bool {
+        self.progress(now) >= 1.0
+    }
+
+    /// Change de sens depuis la valeur atteinte : aucun saut, même en plein mouvement.
+    fn turn(&mut self, on: bool, now: f64) {
+        self.from = self.value(now);
+        self.on = on;
+        self.since = now;
     }
 }
 
+/// Avancée, de 0 à 1, de ce qui dure le temps d'un ressort.
+fn spring_progress(now: f64, start: f64) -> f32 {
+    ((now - start) as f32 / SPRING).clamp(0.0, 1.0)
+}
+
 /// Ce que l'image en cours sait du graphe.
-pub struct Frame<'a> {
+pub struct TransitionFrame<'a> {
     pub now: f64,
     pub motion: bool,
     pub graph: SystemId,
@@ -105,22 +139,26 @@ pub struct Frame<'a> {
 }
 
 #[derive(Default)]
-pub struct Animations {
+pub struct CardTransitions {
     graph: Option<SystemId>,
     generation: u64,
     known: HashSet<NodeId>,
     /// Instant où chaque carte commence à apparaître.
     appear: HashMap<NodeId, f64>,
-    lift: HashMap<NodeId, Tween>,
-    hover: HashMap<NodeId, Tween>,
+    lift: HashMap<NodeId, Transition>,
+    hover: HashMap<NodeId, Transition>,
     now: f64,
     motion: bool,
 }
 
-impl Animations {
+impl CardTransitions {
     /// Prend en compte l'image en cours. `nodes` (identifiant et coin haut-gauche) n'est parcouru
     /// que si le graphe ou la scène ont changé.
-    pub fn update(&mut self, frame: &Frame<'_>, nodes: impl Iterator<Item = (NodeId, Pos2)>) {
+    pub fn update(
+        &mut self,
+        frame: &TransitionFrame<'_>,
+        nodes: impl Iterator<Item = (NodeId, Pos2)>,
+    ) {
         let now = frame.now;
         self.now = now;
         self.motion = frame.motion;
@@ -128,49 +166,34 @@ impl Animations {
         let rebuilt = opened || self.generation != frame.generation;
         self.graph = Some(frame.graph);
         self.generation = frame.generation;
-        if !frame.motion {
+        if opened || !frame.motion {
             self.appear.clear();
             self.lift.clear();
             self.hover.clear();
-            if rebuilt {
-                self.known = nodes.map(|(id, _)| id).collect();
-            }
-            return;
         }
         if rebuilt {
             let nodes: Vec<(NodeId, Pos2)> = nodes.collect();
-            if opened {
-                self.lift.clear();
-                self.hover.clear();
-                self.appear.clear();
-                self.cascade(nodes.iter().copied(), now);
-            } else if !frame.gesture {
-                let known = &self.known;
-                let fresh: Vec<_> = (nodes.iter().copied())
-                    .filter(|(id, _)| !known.contains(id))
-                    .collect();
-                self.cascade(fresh.into_iter(), now);
+            if frame.motion && (opened || !frame.gesture) {
+                let is_new = |(id, _): &(NodeId, Pos2)| opened || !self.known.contains(id);
+                let new = nodes.iter().copied().filter(is_new).collect();
+                self.cascade(new, now);
             }
             self.known = nodes.iter().map(|(id, _)| *id).collect();
             let known = &self.known;
             self.appear.retain(|id, _| known.contains(id));
         }
-        follow(&mut self.lift, frame.selected.iter().copied(), now, |t| {
-            t.value(now, LIFT_ON, LIFT_OFF)
-        });
-        follow(&mut self.hover, frame.hovered, now, |t| {
-            t.value(now, HOVER, HOVER)
-        });
-        self.lift
-            .retain(|_, t| t.on || !t.done(now, LIFT_ON, LIFT_OFF));
-        self.hover.retain(|_, t| t.on || !t.done(now, HOVER, HOVER));
+        if !frame.motion {
+            return;
+        }
+        let selected = frame.selected.iter().copied();
+        turn_changed(&mut self.lift, selected, now, &SELECTION);
+        turn_changed(&mut self.hover, frame.hovered, now, &HOVER);
         self.appear
             .retain(|_, start| now - *start < f64::from(SPRING));
     }
 
     /// Fait apparaître ces cartes l'une après l'autre, de haut en bas et de gauche à droite.
-    fn cascade(&mut self, nodes: impl Iterator<Item = (NodeId, Pos2)>, now: f64) {
-        let mut nodes: Vec<(NodeId, Pos2)> = nodes.collect();
+    fn cascade(&mut self, mut nodes: Vec<(NodeId, Pos2)>, now: f64) {
         nodes.sort_by(|a, b| (a.1.x + a.1.y).total_cmp(&(b.1.x + b.1.y)));
         let gaps = nodes.len().saturating_sub(1).max(1) as f64;
         let step = STAGGER.min(CASCADE / gaps);
@@ -179,36 +202,29 @@ impl Animations {
         }
     }
 
-    pub fn look(&self, id: NodeId, selected: bool, hovered: bool) -> Look {
-        let still = Look::still(selected, hovered);
+    pub fn look(&self, id: NodeId, selected: bool, hovered: bool) -> CardLook {
+        let still = CardLook::still(selected, hovered);
         if !self.motion {
             return still;
         }
         let now = self.now;
-        let lift = self.lift.get(&id).map(|t| t.value(now, LIFT_ON, LIFT_OFF));
-        let hover = self.hover.get(&id).map(|t| t.value(now, HOVER, HOVER));
-        // Rien avant son tour.
-        let appear =
-            (self.appear.get(&id)).map(|start| ((now - start) as f32 / SPRING).clamp(0.0, 1.0));
-        // Une fois par entrée de survol, sur la durée d'un ressort.
-        let pulse = (self.hover.get(&id))
-            .filter(|t| t.on)
-            .map_or(1.0, |t| ((now - t.since) as f32 / SPRING).clamp(0.0, 1.0));
-        Look {
-            lift: lift.unwrap_or(still.lift),
-            hover: hover.unwrap_or(still.hover),
-            appear: appear.unwrap_or(1.0),
-            pulse,
+        let hover = self.hover.get(&id);
+        CardLook {
+            lift: self.lift.get(&id).map_or(still.lift, |t| t.value(now)),
+            hover: hover.map_or(still.hover, |t| t.value(now)),
+            // Rien avant son tour.
+            appear: (self.appear.get(&id)).map_or(1.0, |start| spring_progress(now, *start)),
+            // Une fois par entrée de survol.
+            pulse: (hover.filter(|t| t.on)).map_or(1.0, |t| spring_progress(now, t.since)),
             pose: Pose::REST,
         }
     }
 
     /// Une animation est en cours : il faut une autre image.
-    pub fn busy(&self) -> bool {
+    pub fn is_running(&self) -> bool {
         let now = self.now;
         !self.appear.is_empty()
-            || self.lift.values().any(|t| !t.done(now, LIFT_ON, LIFT_OFF))
-            || self.hover.values().any(|t| !t.done(now, HOVER, HOVER))
+            || (self.lift.values().chain(self.hover.values())).any(|t| !t.is_done(now))
             || (self.hover.values()).any(|t| t.on && now - t.since < f64::from(SPRING))
     }
 
@@ -221,37 +237,32 @@ impl Animations {
     }
 }
 
-/// Allume les passages des éléments actifs, éteint les autres, chacun depuis sa valeur actuelle.
-fn follow(
-    tweens: &mut HashMap<NodeId, Tween>,
+/// Lance l'aller des éléments devenus actifs et le retour des autres ; oublie ceux qui sont
+/// revenus au repos.
+fn turn_changed(
+    transitions: &mut HashMap<NodeId, Transition>,
     active: impl IntoIterator<Item = NodeId>,
     now: f64,
-    value: impl Fn(&Tween) -> f32,
+    curves: &'static RoundTrip,
 ) {
     let active: HashSet<NodeId> = active.into_iter().collect();
-    for (id, tween) in tweens.iter_mut() {
-        if tween.on && !active.contains(id) {
-            *tween = Tween {
-                on: false,
-                from: value(tween),
-                since: now,
-            };
+    for (id, transition) in transitions.iter_mut() {
+        if transition.on && !active.contains(id) {
+            transition.turn(false, now);
         }
     }
     for id in active {
-        let tween = tweens.entry(id).or_insert(Tween {
+        let transition = transitions.entry(id).or_insert(Transition {
             on: false,
             from: 0.0,
             since: now,
+            curves,
         });
-        if !tween.on {
-            *tween = Tween {
-                on: true,
-                from: value(tween),
-                since: now,
-            };
+        if !transition.on {
+            transition.turn(true, now);
         }
     }
+    transitions.retain(|_, t| t.on || !t.is_done(now));
 }
 
 #[cfg(test)]
@@ -260,7 +271,7 @@ mod tests {
     use egui::pos2;
 
     struct World {
-        anim: Animations,
+        anim: CardTransitions,
         graph: SystemId,
         nodes: Vec<(NodeId, Pos2)>,
         generation: u64,
@@ -276,7 +287,7 @@ mod tests {
                 .map(|i| (NodeId::System(SystemId::new()), pos2(i as f32 * 300.0, 0.0)))
                 .collect();
             Self {
-                anim: Animations::default(),
+                anim: CardTransitions::default(),
                 graph: SystemId::new(),
                 nodes,
                 generation: 1,
@@ -288,7 +299,7 @@ mod tests {
         }
 
         fn frame(&mut self, now: f64) {
-            let frame = Frame {
+            let frame = TransitionFrame {
                 now,
                 motion: self.motion,
                 graph: self.graph,
@@ -300,7 +311,7 @@ mod tests {
             self.anim.update(&frame, self.nodes.iter().copied());
         }
 
-        fn look(&self, i: usize) -> Look {
+        fn look(&self, i: usize) -> CardLook {
             let id = self.nodes[i].0;
             let hovered = self.hovered == Some(id);
             self.anim.look(id, self.selected.contains(&id), hovered)
@@ -320,14 +331,14 @@ mod tests {
     fn an_opened_graph_cascades_in_quickly_then_settles() {
         let mut w = World::new(6);
         w.frame(0.0);
-        assert!(w.anim.busy());
+        assert!(w.anim.is_running());
         assert_eq!(w.look(0).appear, 0.0);
         assert!(w.look(5).appear == 0.0);
         // La dernière carte part au plus tard après la cascade.
         w.frame(CASCADE + 0.01);
         assert!(w.look(5).appear > 0.0);
         w.frame(CASCADE + f64::from(SPRING) + 0.01);
-        assert!(!w.anim.busy());
+        assert!(!w.anim.is_running());
         assert!((0..6).all(|i| w.look(i).appear == 1.0));
     }
 
@@ -348,9 +359,9 @@ mod tests {
         w.hovered = Some(w.nodes[2].0);
         w.add();
         w.frame(0.01);
-        assert!(!w.anim.busy());
-        assert_eq!(w.look(1), Look::still(true, false));
-        assert_eq!(w.look(2), Look::still(false, true));
+        assert!(!w.anim.is_running());
+        assert_eq!(w.look(1), CardLook::still(true, false));
+        assert_eq!(w.look(2), CardLook::still(false, true));
         assert_eq!(w.look(3).appear, 1.0);
     }
 
@@ -361,11 +372,11 @@ mod tests {
         w.frame(SETTLED);
         let new = w.add();
         w.frame(SETTLED + 0.05);
-        assert!(w.anim.busy());
+        assert!(w.anim.is_running());
         assert!(w.look(new).appear < 1.0);
         assert_eq!(w.look(0).appear, 1.0);
         w.frame(SETTLED + 1.0);
-        assert!(!w.anim.busy());
+        assert!(!w.anim.is_running());
     }
 
     #[test]
@@ -377,13 +388,13 @@ mod tests {
         w.generation += 1;
         w.nodes[0].1 = pos2(40.0, 40.0);
         w.frame(SETTLED + 0.02);
-        assert!(!w.anim.busy());
+        assert!(!w.anim.is_running());
         // Un nœud arrive pendant un glisser : il est simplement là.
         w.gesture = true;
         let new = w.add();
         w.frame(SETTLED + 0.04);
         assert_eq!(w.look(new).appear, 1.0);
-        assert!(!w.anim.busy());
+        assert!(!w.anim.is_running());
     }
 
     #[test]
@@ -401,7 +412,7 @@ mod tests {
             })
             .fold(0.0, f32::max);
         assert!(peak > 1.0 && peak < 1.2, "{peak}");
-        assert!(!w.anim.busy());
+        assert!(!w.anim.is_running());
         assert_eq!(w.look(0).lift, 1.0);
         assert_eq!(w.look(1).lift, 0.0);
 
@@ -416,7 +427,7 @@ mod tests {
             last = lift;
         }
         assert_eq!(last, 0.0);
-        assert!(!w.anim.busy());
+        assert!(!w.anim.is_running());
     }
 
     #[test]
@@ -431,13 +442,13 @@ mod tests {
         assert!(half > 0.0 && half < 1.0, "{half}");
         w.frame(SETTLED + 0.5);
         assert_eq!(w.look(0).hover, 1.0);
-        assert!(!w.anim.busy());
+        assert!(!w.anim.is_running());
         w.hovered = None;
         w.frame(SETTLED + 0.55);
-        assert!(w.anim.busy());
+        assert!(w.anim.is_running());
         w.frame(SETTLED + 1.0);
         assert_eq!(w.look(0).hover, 0.0);
-        assert!(!w.anim.busy());
+        assert!(!w.anim.is_running());
     }
 
     #[test]
@@ -451,10 +462,10 @@ mod tests {
         w.frame(SETTLED + 0.2);
         let pulse = w.look(0).pulse;
         assert!(pulse > 0.0 && pulse < 1.0, "{pulse}");
-        assert!(w.anim.busy());
+        assert!(w.anim.is_running());
         w.frame(SETTLED + 0.5);
         assert_eq!(w.look(0).pulse, 1.0);
-        assert!(!w.anim.busy());
+        assert!(!w.anim.is_running());
         // Sans animations, rien.
         let mut still = World::new(1);
         still.motion = false;

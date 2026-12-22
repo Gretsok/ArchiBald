@@ -54,7 +54,7 @@ pub fn notch_depth(rect: Rect, depth: f32, y: f32) -> f32 {
 }
 
 /// Position dessinable, quoi que contienne le projet : ni infinie, ni indéfinie, ni démesurée.
-pub fn tame(x: f32, y: f32) -> Pos2 {
+pub fn clamp_position(x: f32, y: f32) -> Pos2 {
     let axis = |v: f32| {
         if v.is_nan() {
             0.0
@@ -145,6 +145,12 @@ pub fn distance_to_polyline(p: Pos2, points: &[Pos2]) -> f32 {
         .windows(2)
         .map(|w| distance_to_segment(p, w[0], w[1]))
         .fold(f32::INFINITY, f32::min)
+}
+
+/// Point d'une courbe de Bézier quadratique, de `a` (`t` = 0) à `b` (`t` = 1).
+pub fn quadratic(a: Pos2, control: Pos2, b: Pos2, t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    (a.to_vec2() * (u * u) + control.to_vec2() * (2.0 * u * t) + b.to_vec2() * (t * t)).to_pos2()
 }
 
 /// Index spatial par cases : retrouve vite les rectangles proches d'un segment.
@@ -353,8 +359,8 @@ mod tests {
 
     #[test]
     fn wild_positions_are_tamed() {
-        assert_eq!(tame(f32::NAN, f32::INFINITY), pos2(0.0, LIMIT));
-        assert_eq!(tame(-1e30, 12.0), pos2(-LIMIT, 12.0));
+        assert_eq!(clamp_position(f32::NAN, f32::INFINITY), pos2(0.0, LIMIT));
+        assert_eq!(clamp_position(-1e30, 12.0), pos2(-LIMIT, 12.0));
     }
 
     #[test]

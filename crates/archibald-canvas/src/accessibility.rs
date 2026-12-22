@@ -3,15 +3,13 @@
 
 use crate::{
     CanvasInput, CanvasState,
-    content::{Body, EdgeKind},
-    interaction::Turn,
-    layout::count,
-    paint::{bounds, longest_middle},
+    content::{ClassBody, EdgeContent, EdgeKind, InputOrOutput, NodeBody, NodeContent, SystemBody},
+    interaction::InputFrame,
+    layout::{
+        count, count_if_any, endpoint_address, exit_exchanges, method_text, missing_destination_key,
+    },
+    paint::{bounds_of_points, middle_of_longest_segment},
     scene::Scene,
-};
-use crate::{
-    content::{Io, NodeContent, SystemBody},
-    layout::{exit_ios, method_text, missing_place},
 };
 use archibald_core::{ClassKind, DependencyId, EntityId, NodeId, SystemId, SystemKind};
 use archibald_i18n::Lang;
@@ -22,14 +20,14 @@ use egui::{
 
 /// Élément qu'on peut atteindre dans le graphe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Item {
+pub(crate) enum GraphItem {
     Node(NodeId),
     Edge(DependencyId),
     /// Dépendances regroupées entre deux systèmes visibles.
     Group(SystemId, SystemId),
 }
 
-impl Item {
+impl GraphItem {
     pub fn of_edge(scene: &Scene, i: usize) -> Option<Self> {
         let edge = &scene.content.edges[i];
         match &edge.kind {
@@ -75,7 +73,7 @@ impl Item {
             edge => {
                 let points = &scene.edge_route(edge.edge_rank(scene)?).points;
                 Some(Rect::from_center_size(
-                    longest_middle(points),
+                    middle_of_longest_segment(points),
                     Vec2::splat(24.0),
                 ))
             }
@@ -89,8 +87,8 @@ impl Item {
 
 impl CanvasState {
     /// Demandes d'un lecteur d'écran ou d'une commande vocale.
-    pub(crate) fn handle_accessibility_requests(&mut self, t: &mut Turn<'_, '_>) {
-        let requests: Vec<ActionRequest> = t.ui.input(|i| {
+    pub(crate) fn apply_accessibility_requests(&mut self, frame: &mut InputFrame<'_, '_>) {
+        let requests: Vec<ActionRequest> = frame.ui.input(|i| {
             let request = |e: &Event| match e {
                 Event::AccessKitActionRequest(r) => Some(r.clone()),
                 _ => None,
@@ -100,9 +98,10 @@ impl CanvasState {
         if requests.is_empty() {
             return;
         }
-        let items = items(t.scene);
+        let items = items_in_reading_order(frame.scene);
         for request in requests {
-            let aimed = |item: &&Item| item.id(t.surface.id).accesskit_id() == request.target_node;
+            let aimed =
+                |item: &&GraphItem| item.id(frame.surface.id).accesskit_id() == request.target_node;
             let Some(&item) = items.iter().find(aimed) else {
                 continue;
             };
@@ -110,33 +109,33 @@ impl CanvasState {
                 Action::Click => self.select_item(item),
                 Action::Focus => self.current = Some(item),
                 Action::ScrollIntoView => {
-                    self.bring_into_view(t.scene, item, false);
+                    self.bring_into_view(frame.scene, item, false);
                     continue;
                 }
                 _ => continue,
             }
-            self.by_key = true;
+            self.uses_keyboard = true;
             self.wants_focus = true;
-            self.bring_into_view(t.scene, item, false);
+            self.bring_into_view(frame.scene, item, false);
         }
     }
 
     /// Décrit le graphe et ses éléments visibles.
-    pub(crate) fn register_items(&mut self, t: &mut Turn<'_, '_>) {
-        let graph = t.surface.id;
-        let name = t
+    pub(crate) fn register_items(&mut self, frame: &mut InputFrame<'_, '_>) {
+        let graph = frame.surface.id;
+        let name = frame
             .input
             .project
-            .system(t.input.graph)
+            .system(frame.input.graph)
             .map_or("", |s| &s.name);
-        let key = if t.scene.rects.is_empty() {
+        let key = if frame.scene.rects.is_empty() {
             "canvas.graph_empty"
         } else {
             "canvas.graph"
         };
-        let label = t.input.lang.tr_with(key, &[("name", name)]);
+        let label = frame.input.lang.tr_with(key, &[("name", name)]);
         let current = self.current.map(|item| item.id(graph).accesskit_id());
-        let described = t.ui.ctx().accesskit_node_builder(graph, |node| {
+        let described = frame.ui.ctx().accesskit_node_builder(graph, |node| {
             node.set_role(Role::ListBox);
             node.set_label(label);
             node.set_multiselectable();
@@ -148,42 +147,38 @@ impl CanvasState {
         if described.is_none() {
             return;
         }
-        let camera = self.camera(t.input.graph);
-        let visible = camera.visible(t.view);
+        let camera = self.camera(frame.input.graph);
+        let visible = camera.visible(frame.view);
         let inside = UiBuilder::new()
             .id_salt("items")
-            .max_rect(t.view)
+            .max_rect(frame.view)
             .accessibility_parent(graph);
-        let (scene, input) = (&*t.scene, t.input);
+        let (scene, input) = (&*frame.scene, frame.input);
         let cut = self.cut_nodes(input.project);
-        t.ui.scope_builder(inside, |ui| {
-            let all = items(scene);
+        frame.ui.scope_builder(inside, |ui| {
+            let all = items_in_reading_order(scene);
             let total = all.len();
             for (position, item) in all.into_iter().enumerate() {
                 let extent = match item {
-                    Item::Node(id) => scene.rect_of(id),
+                    GraphItem::Node(id) => scene.rect_of(id),
                     edge => edge
                         .edge_rank(scene)
-                        .map(|i| bounds(&scene.edge_route(i).points)),
+                        .map(|i| bounds_of_points(&scene.edge_route(i).points)),
                 };
                 let shown = extent.is_some_and(|r| r.intersects(visible));
                 let (true, Some(rect)) = (shown || self.current == Some(item), item.rect(scene))
                 else {
                     continue;
                 };
-                let rect = camera.rect_to_screen(t.view, rect);
+                let rect = camera.rect_to_screen(frame.view, rect);
                 let response = ui.interact(rect, item.id(graph), Sense::hover());
                 let selected = match item {
-                    Item::Node(id) => self.selection.nodes.contains(&id),
-                    Item::Edge(id) => self.selection.dependency == Some(id),
-                    Item::Group(..) => {
-                        self.current == Some(item)
-                            && self.selection.nodes.is_empty()
-                            && self.selection.dependency.is_none()
-                    }
+                    GraphItem::Node(id) => self.selection.nodes.contains(&id),
+                    GraphItem::Edge(id) => self.selection.dependency == Some(id),
+                    GraphItem::Group(..) => self.current == Some(item) && self.selection.is_empty(),
                 };
                 let mut label = describe(item, scene, input);
-                if matches!(item, Item::Node(id) if cut.contains(&id)) {
+                if matches!(item, GraphItem::Node(id) if cut.contains(&id)) {
                     label = format!("{label}, {}", input.lang.tr("canvas.cut_state"));
                 }
                 ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -207,7 +202,7 @@ impl CanvasState {
     }
 }
 
-fn items(scene: &Scene) -> Vec<Item> {
+fn items_in_reading_order(scene: &Scene) -> Vec<GraphItem> {
     const ROW: f32 = 120.0;
     // Dans l'ordre de lecture, pas de création : par rangées, de gauche à droite.
     let key = |i: usize| ((scene.rects[i].top() / ROW).floor(), scene.rects[i].left());
@@ -218,8 +213,8 @@ fn items(scene: &Scene) -> Vec<Item> {
     });
     let nodes = order
         .into_iter()
-        .map(|i| Item::Node(scene.content.nodes[i].id));
-    let edges = (0..scene.content.edges.len()).filter_map(|i| Item::of_edge(scene, i));
+        .map(|i| GraphItem::Node(scene.content.nodes[i].id));
+    let edges = (0..scene.content.edges.len()).filter_map(|i| GraphItem::of_edge(scene, i));
     nodes.chain(edges).collect()
 }
 
@@ -234,7 +229,7 @@ pub(crate) fn announce(ui: &egui::Ui, salt: &str, rect: Rect, text: &str) {
 }
 
 /// « nom : valeur », selon la typographie de la langue.
-pub(crate) fn pair(lang: Lang, name: &str, value: &str) -> String {
+pub(crate) fn name_and_value(lang: Lang, name: &str, value: &str) -> String {
     lang.tr_with("canvas.pair", &[("name", name), ("value", value)])
 }
 
@@ -252,16 +247,16 @@ fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 /// Changements dans un nœud : membres d'une classe, contenu profond d'un système.
 pub(crate) fn inner_changes(id: NodeId, scene: &Scene, lang: Lang) -> Vec<String> {
     let mut out = Vec::new();
-    let inside = scene.marks.inside(id);
+    let inside = scene.marks.inner_change_count(id);
     if inside > 0 {
         let (one, many) = ("canvas.inner_change_one", "canvas.inner_change_many");
         out.push(count(lang, one, many, inside));
     }
     let body = scene.rank(id).map(|i| &scene.content.nodes[i].body);
-    if let Some(Body::Class(class)) = body.filter(|_| !scene.marks.is_whole(id)) {
+    if let Some(NodeBody::Class(class)) = body.filter(|_| !scene.marks.is_whole(id)) {
         let mut add = |member: EntityId, name: &str| {
             if let Some(mark) = scene.marks.of_member(member) {
-                out.push(pair(lang, name, lang.tr(mark.key())));
+                out.push(name_and_value(lang, name, lang.tr(mark.key())));
             }
         };
         for attribute in &class.attributes {
@@ -281,139 +276,147 @@ pub(crate) fn inner_changes(id: NodeId, scene: &Scene, lang: Lang) -> Vec<String
     out
 }
 
-/// Nom complet d'un élément.
-fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
+/// Tout ce qu'un lecteur d'écran dit d'un élément.
+fn describe(item: GraphItem, scene: &Scene, input: &CanvasInput<'_>) -> String {
     let lang = input.lang;
-    let name = |i: usize| scene.content.nodes[i].name.as_str();
-    let list = |names: Vec<&str>| names.join(", ");
     let mut parts = Vec::new();
-    let flagged;
-    if let Item::Node(id) = item {
+    let mark;
+    let is_flagged;
+    if let GraphItem::Node(id) = item {
         let Some(rank) = scene.rank(id) else {
             return String::new();
         };
         let node = &scene.content.nodes[rank];
-        flagged = input.flagged.contains(&id.into())
-            || node.members().iter().any(|m| input.flagged.contains(m));
         match &node.body {
-            Body::System(body) => {
-                parts.extend(system_title(node, body, lang));
-                if body.systems > 0 {
-                    let (one, many) = ("canvas.subsystem_one", "canvas.subsystem_many");
-                    parts.push(count(lang, one, many, body.systems));
-                }
-                if body.classes > 0 {
-                    let (one, many) = ("canvas.class_one", "canvas.class_many");
-                    parts.push(count(lang, one, many, body.classes));
-                }
-                if !body.actions.is_empty() {
-                    let (one, many) = ("node.action_one", "node.action_many");
-                    parts.push(count(lang, one, many, body.actions.len()));
-                }
-                if body.entry_points > 0 {
-                    let (one, many) = ("node.entry_point_one", "node.entry_point_many");
-                    parts.push(count(lang, one, many, body.entry_points));
-                }
-                if body.exit_points > 0 {
-                    let (one, many) = ("node.exit_point_one", "node.exit_point_many");
-                    parts.push(count(lang, one, many, body.exit_points));
-                }
-                if body.references > 0 {
-                    let (one, many) = ("node.reference_one", "node.reference_many");
-                    parts.push(count(lang, one, many, body.references));
-                }
-                parts.extend(details(body, lang));
-                let edges = &scene.content.edges;
-                let targets = edges.iter().filter(|e| e.from == rank);
-                let targets = distinct(targets.map(|e| name(e.to)));
-                if !targets.is_empty() {
-                    let names = list(targets);
-                    parts.push(lang.tr_with("canvas.depends_on", &[("names", &names)]));
-                }
-                let sources = edges.iter().filter(|e| e.to == rank);
-                let sources = distinct(sources.map(|e| name(e.from)));
-                if !sources.is_empty() {
-                    let names = list(sources);
-                    parts.push(lang.tr_with("canvas.used_by", &[("names", &names)]));
-                }
-                if !body.externals.is_empty() {
-                    let (one, many) = ("canvas.external_dep_one", "canvas.external_dep_many");
-                    parts.push(count(lang, one, many, body.externals.len()));
-                }
-                if body.strict {
-                    parts.push(lang.tr("canvas.strict").to_owned());
-                }
-            }
-            Body::Class(body) => {
-                let kind = match body.kind {
-                    ClassKind::Class => "common.class",
-                    ClassKind::Struct => "node.kind_struct",
-                    ClassKind::Enumeration => "node.long_enum",
-                };
-                parts.push(format!("{} {}", lang.tr(kind), node.name));
-                let closed = |exhaustive| {
-                    let key = if exhaustive {
-                        "canvas.closed"
-                    } else {
-                        "canvas.open_ended"
-                    };
-                    lang.tr(key)
-                };
-                let (one, many) = match body.kind {
-                    ClassKind::Enumeration => ("node.variant_one", "node.variant_many"),
-                    _ => ("canvas.attribute_one", "canvas.attribute_many"),
-                };
-                let attributes = count(lang, one, many, body.attributes.len());
-                parts.push(format!(
-                    "{attributes} ({})",
-                    closed(body.attributes_exhaustive)
-                ));
-                if body.kind == ClassKind::Class {
-                    let (one, many) = ("canvas.method_one", "canvas.method_many");
-                    let methods = count(lang, one, many, body.methods.len());
-                    parts.push(format!("{methods} ({})", closed(body.methods_exhaustive)));
-                }
-            }
+            NodeBody::System(body) => describe_system(rank, body, scene, lang, &mut parts),
+            NodeBody::Class(body) => describe_class(node, body, lang, &mut parts),
         }
         if node.notes.comment {
             parts.push(lang.tr("node.has_comment").to_owned());
         }
-        if node.notes.links > 0 {
-            let (one, many) = ("node.link_one", "node.link_many");
-            parts.push(count(lang, one, many, node.notes.links));
-        }
+        let (one, many) = ("node.link_one", "node.link_many");
+        parts.extend(count_if_any(lang, one, many, node.notes.links));
+        is_flagged = node.is_flagged(input.flagged);
+        mark = scene.marks.of_node(id);
     } else {
-        let Some(edge) = item.edge_rank(scene).map(|i| &scene.content.edges[i]) else {
+        let Some(rank) = item.edge_rank(scene) else {
             return String::new();
         };
-        let ends = [("from", name(edge.from)), ("to", name(edge.to))];
-        match &edge.kind {
-            EdgeKind::Direct { id, description } => {
-                flagged = input.flagged.contains(&EntityId::Dependency(*id));
-                parts.push(lang.tr_with("canvas.dependency_label", &ends));
-                if !description.is_empty() {
-                    parts.push(description.clone());
-                }
-            }
-            EdgeKind::Grouped(inner) => {
-                flagged = false;
-                parts.push(lang.tr_with("canvas.group_label", &ends));
-                parts.extend(inner.iter().map(|d| format!("{} → {}", d.from, d.to)));
-            }
-        }
+        let edge = &scene.content.edges[rank];
+        describe_edge(edge, scene, lang, &mut parts);
+        is_flagged = match &edge.kind {
+            EdgeKind::Direct { id, .. } => input.flagged.contains(&EntityId::Dependency(*id)),
+            EdgeKind::Grouped(_) => false,
+        };
+        mark = scene.marks.of_edge(rank);
     }
-    let mark = match item {
-        Item::Node(id) => scene.marks.of_node(id),
-        edge => edge.edge_rank(scene).and_then(|i| scene.marks.of_edge(i)),
-    };
     parts.extend(mark.map(|m| lang.tr(m.key()).to_owned()));
-    if let Item::Node(id) = item {
+    if let GraphItem::Node(id) = item {
         parts.extend(inner_changes(id, scene, lang));
     }
-    if flagged {
+    if is_flagged {
         parts.push(lang.tr("canvas.flagged").to_owned());
     }
     parts.join(", ")
+}
+
+fn describe_system(
+    rank: usize,
+    body: &SystemBody,
+    scene: &Scene,
+    lang: Lang,
+    parts: &mut Vec<String>,
+) {
+    let node = &scene.content.nodes[rank];
+    parts.extend(system_title(node, body, lang));
+    let counts = [
+        (
+            "canvas.subsystem_one",
+            "canvas.subsystem_many",
+            body.systems,
+        ),
+        ("canvas.class_one", "canvas.class_many", body.classes),
+        ("node.action_one", "node.action_many", body.actions.len()),
+        (
+            "node.entry_point_one",
+            "node.entry_point_many",
+            body.entry_points,
+        ),
+        (
+            "node.exit_point_one",
+            "node.exit_point_many",
+            body.exit_points,
+        ),
+        ("node.reference_one", "node.reference_many", body.references),
+    ];
+    parts
+        .extend((counts.into_iter()).filter_map(|(one, many, n)| count_if_any(lang, one, many, n)));
+    parts.extend(kind_details(body, lang));
+    let name = |i: usize| scene.content.nodes[i].name.as_str();
+    let edges = &scene.content.edges;
+    let targets = edges.iter().filter(|e| e.from == rank).map(|e| name(e.to));
+    let sources = edges.iter().filter(|e| e.to == rank).map(|e| name(e.from));
+    let neighbours = [
+        ("canvas.depends_on", distinct(targets)),
+        ("canvas.used_by", distinct(sources)),
+    ];
+    for (key, names) in neighbours {
+        if !names.is_empty() {
+            parts.push(lang.tr_with(key, &[("names", &names.join(", "))]));
+        }
+    }
+    let (one, many) = ("canvas.external_dep_one", "canvas.external_dep_many");
+    parts.extend(count_if_any(
+        lang,
+        one,
+        many,
+        body.outside_dependencies.len(),
+    ));
+    if body.strict {
+        parts.push(lang.tr("canvas.strict").to_owned());
+    }
+}
+
+fn describe_class(node: &NodeContent, body: &ClassBody, lang: Lang, parts: &mut Vec<String>) {
+    let kind = match body.kind {
+        ClassKind::Class => "common.class",
+        ClassKind::Struct => "node.kind_struct",
+        ClassKind::Enumeration => "node.long_enum",
+    };
+    parts.push(format!("{} {}", lang.tr(kind), node.name));
+    let mut push_members = |one, many, n, is_exhaustive| {
+        let end = match is_exhaustive {
+            true => "canvas.closed",
+            false => "canvas.open_ended",
+        };
+        parts.push(format!("{} ({})", count(lang, one, many, n), lang.tr(end)));
+    };
+    let (one, many) = match body.kind {
+        ClassKind::Enumeration => ("node.variant_one", "node.variant_many"),
+        _ => ("canvas.attribute_one", "canvas.attribute_many"),
+    };
+    push_members(one, many, body.attributes.len(), body.attributes_exhaustive);
+    if body.kind == ClassKind::Class {
+        let (one, many) = ("canvas.method_one", "canvas.method_many");
+        push_members(one, many, body.methods.len(), body.methods_exhaustive);
+    }
+}
+
+fn describe_edge(edge: &EdgeContent, scene: &Scene, lang: Lang, parts: &mut Vec<String>) {
+    let name = |i: usize| scene.content.nodes[i].name.as_str();
+    let ends = [("from", name(edge.from)), ("to", name(edge.to))];
+    match &edge.kind {
+        EdgeKind::Direct { description, .. } => {
+            parts.push(lang.tr_with("canvas.dependency_label", &ends));
+            if !description.is_empty() {
+                parts.push(description.clone());
+            }
+        }
+        EdgeKind::Grouped(inner) => {
+            parts.push(lang.tr_with("canvas.group_label", &ends));
+            parts.extend(inner.iter().map(|d| format!("{} → {}", d.from, d.to)));
+        }
+    }
 }
 
 /// Début du nom d'un système : son genre, puis ce qui le désigne le mieux. « Tâche Nettoyage
@@ -429,13 +432,16 @@ fn system_title(node: &NodeContent, body: &SystemBody, lang: Lang) -> Vec<String
         SystemKind::Task => vec![kind("node.kind_task")],
         SystemKind::HttpCall => {
             let mut title = lang.tr("node.kind_http_call").to_owned();
-            for part in [method_text(body.method), Some(body.place())] {
+            for part in [
+                method_text(body.method),
+                Some(body.address_or_destination()),
+            ] {
                 if let Some(part) = part.filter(|p| !p.is_empty()) {
                     title = format!("{title} {part}");
                 }
             }
-            let missing = body.place().is_empty().then(|| missing_place(body));
-            let missing = missing.map(|key| lang.tr(key).to_owned());
+            let missing = (body.address_or_destination().is_empty())
+                .then(|| lang.tr(missing_destination_key(body)).to_owned());
             let mut out = vec![title];
             out.extend(missing);
             out.push(node.name.clone());
@@ -446,30 +452,23 @@ fn system_title(node: &NodeContent, body: &SystemBody, lang: Lang) -> Vec<String
         SystemKind::Notification => {
             vec![kind("node.kind_notification"), destination(body, lang)]
         }
-        SystemKind::HttpEndpoint => {
-            let route = if body.route.is_empty() {
-                "/"
-            } else {
-                &body.route
-            };
-            let place = match method_text(body.method) {
-                Some(method) => format!("{method} {route}"),
-                None => route.to_owned(),
-            };
-            vec![
-                format!("{} {place}", lang.tr("node.kind_endpoint")),
-                node.name.clone(),
-            ]
-        }
+        SystemKind::HttpEndpoint => vec![
+            format!(
+                "{} {}",
+                lang.tr("node.kind_endpoint"),
+                endpoint_address(body)
+            ),
+            node.name.clone(),
+        ],
         SystemKind::Reference => {
-            let aim = body.reference.as_ref().filter(|a| a.target.is_some());
-            let Some(aim) = aim else {
+            let target = body.reference.as_ref().filter(|r| r.id.is_some());
+            let Some(target) = target else {
                 let missing = lang.tr("node.reference_missing");
                 return vec![format!("{}, {missing}", lang.tr("node.kind_reference"))];
             };
-            let mut out = vec![lang.tr_with("node.reference_to", &[("name", &aim.name)])];
-            if !aim.path.is_empty() {
-                out.push(aim.path.join(" › "));
+            let mut out = vec![lang.tr_with("node.reference_to", &[("name", &target.name)])];
+            if !target.path.is_empty() {
+                out.push(target.path.join(" › "));
             }
             out
         }
@@ -477,14 +476,14 @@ fn system_title(node: &NodeContent, body: &SystemBody, lang: Lang) -> Vec<String
 }
 
 fn destination(body: &SystemBody, lang: Lang) -> String {
-    match body.place() {
-        "" => lang.tr(missing_place(body)).to_owned(),
+    match body.address_or_destination() {
+        "" => lang.tr(missing_destination_key(body)).to_owned(),
         place => place.to_owned(),
     }
 }
 
 /// Valeurs typées puis texte libre, en entier.
-fn summary(io: &Io, lang: Lang) -> String {
+fn values_and_text(io: &InputOrOutput, lang: Lang) -> String {
     let values = io.values.iter().map(|v| match v.type_text() {
         ty if ty.is_empty() => v.name.clone(),
         ty => format!("{}: {ty}", v.name),
@@ -501,20 +500,20 @@ fn summary(io: &Io, lang: Lang) -> String {
 }
 
 /// Ce qu'un point de sortie envoie et reçoit ; rien s'il ne le décrit pas.
-pub(crate) fn exchanges(body: &SystemBody, lang: Lang) -> Vec<String> {
+pub(crate) fn exchange_sentences(body: &SystemBody, lang: Lang) -> Vec<String> {
     if !body.kind.is_exit_point() {
         return Vec::new();
     }
-    exit_ios(body)
+    exit_exchanges(body)
         .into_iter()
-        .filter(|(.., io)| !io.is_empty())
-        .map(|(_, _, key, io)| lang.tr_with(key, &[("value", &summary(io, lang))]))
+        .filter(|e| !e.io.is_empty())
+        .map(|e| lang.tr_with(e.sentence, &[("value", &values_and_text(e.io, lang))]))
         .collect()
 }
 
 /// Ce que dit la carte d'une action, d'une tâche ou d'un point de sortie.
-fn details(body: &SystemBody, lang: Lang) -> Vec<String> {
-    let mut out = exchanges(body, lang);
+fn kind_details(body: &SystemBody, lang: Lang) -> Vec<String> {
+    let mut out = exchange_sentences(body, lang);
     if body.kind == SystemKind::Task {
         for (key, text) in [
             ("node.schedule_is", &body.schedule),
@@ -526,9 +525,12 @@ fn details(body: &SystemBody, lang: Lang) -> Vec<String> {
         }
     }
     if body.kind == SystemKind::Action {
-        let summary = |io: &Io| summary(io, lang);
-        out.push(lang.tr_with("node.input_is", &[("value", &summary(&body.input))]));
-        out.push(lang.tr_with("node.output_is", &[("value", &summary(&body.output))]));
+        let values_and_text = |io: &InputOrOutput| values_and_text(io, lang);
+        out.push(lang.tr_with("node.input_is", &[("value", &values_and_text(&body.input))]));
+        out.push(lang.tr_with(
+            "node.output_is",
+            &[("value", &values_and_text(&body.output))],
+        ));
     }
     out
 }
