@@ -50,6 +50,8 @@ pub struct Session {
     closed: bool,
     lang: Lang,
     read_only: bool,
+    /// Faux pour un projet en base de données : un chemin local n'y mène nulle part.
+    local_paths: bool,
     author: String,
     /// Simule un autre poste qui écrit entre la lecture et l'écriture.
     #[cfg(test)]
@@ -114,10 +116,16 @@ impl Session {
             closed: false,
             lang,
             read_only,
+            local_paths: true,
             author: "AI".into(),
             #[cfg(test)]
             rival: None,
         }
+    }
+
+    /// Un projet sans fichier (PostgreSQL) n'admet pas de lien vers un chemin local.
+    pub fn allow_local_paths(&mut self, allowed: bool) {
+        self.local_paths = allowed;
     }
 
     /// Nom annoncé par le client, qui signera les écritures.
@@ -594,7 +602,8 @@ impl Session {
         args: &RawCommitArgs,
     ) -> Outcome<Option<Value>> {
         let before = self.project();
-        let plan = plan::plan(before, operations).map_err(|e| e.to_string())?;
+        let plan = plan::plan_with(before, operations, self.local_paths);
+        let plan = plan.map_err(|e| e.to_string())?;
         let cascade = cascade(before, &plan.after, &plan);
         if !cascade.is_empty() && !args.confirm_cascade && !args.dry_run {
             let lines = cascade.iter().map(|&id| describe_entity(before, id));
@@ -729,12 +738,12 @@ fn cascade(before: &Project, after: &Project, plan: &Plan) -> Vec<EntityId> {
         .collect()
 }
 
-/// Couples de systèmes reliés par au moins un type.
+/// Couples de systèmes reliés par au moins un type, entrées et sorties comprises.
 fn typed_links(project: &Project) -> BTreeSet<(SystemId, SystemId)> {
     let system = |class| project.class(class).map(|c| c.system);
-    let links = project.type_references();
+    let links = project.type_uses();
     links
-        .filter_map(|(_, user, used)| Some((system(user)?, system(used)?)))
+        .filter_map(|(_, user, used)| Some((user, system(used)?)))
         .collect()
 }
 
@@ -780,10 +789,14 @@ fn report(
     let deleted = cascade.iter().map(|&id| view::named(before, id).into());
     add("also_deleted", deleted.collect());
 
-    let unlinked = before
-        .type_references()
+    let unlinked: BTreeSet<_> = before
+        .type_uses()
         .filter(|(user, _, class)| after.class(*class).is_none() && after.get(*user).is_some())
-        .map(|(user, ..)| view::named(after, user).into());
+        .map(|(user, ..)| user)
+        .collect();
+    let unlinked = unlinked
+        .into_iter()
+        .map(|user| view::named(after, user).into());
     add("types_turned_into_text", unlinked.collect());
 
     // Déplacer ou retyper peut priver une dépendance de sa raison d'être ; elle a pu en avoir
