@@ -871,12 +871,14 @@ impl Disk {
         self.dir.path().join("p.archibald")
     }
 
-    /// Ce que ferait une autre version : changer le numéro du format.
+    /// Ce que ferait une autre version : un vrai projet d'un format plus ancien, ou le numéro
+    /// d'un format plus récent.
     fn set_format(&self, format: i64) {
-        let conn = rusqlite::Connection::open(self.path()).unwrap();
         if format < archibald_store::FORMAT {
-            conn.execute_batch("DROP TABLE archibald_meta").unwrap();
+            archibald_store::rewrite_sqlite_at_format(&self.path(), format).unwrap();
+            return;
         }
+        let conn = rusqlite::Connection::open(self.path()).unwrap();
         conn.execute("UPDATE schema_version SET version = ?1", [format])
             .unwrap();
     }
