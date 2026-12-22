@@ -1,9 +1,9 @@
 //! Requêtes partagées par les deux formats : ordre, chemins, métadonnées, systèmes externes.
 
 use archibald_core::{
-    Class, ClassKind, Dependency, Diagnostic, DiagnosticKind, HttpMethod, MetadataContent,
-    MetadataField, MetadataKind, MetadataValue, Position, Project, System, SystemId, SystemKind,
-    diagnose,
+    Class, ClassKind, Dependency, Diagnostic, DiagnosticKind, HttpMethod, IoDirection,
+    MetadataContent, MetadataField, MetadataKind, MetadataValue, Position, Project, System,
+    SystemId, SystemKind, diagnose,
 };
 use archibald_i18n::Lang;
 use std::collections::{BTreeMap, HashMap};
@@ -139,6 +139,19 @@ pub(crate) fn class_kind_key(kind: ClassKind) -> &'static str {
         ClassKind::Struct => "export.kind_struct",
         ClassKind::Enumeration => "export.kind_enumeration",
     }
+}
+
+/// Ce qu'un point de sortie envoie ou reçoit, dans ses mots ; `None` pour les autres genres, qui ont
+/// une entrée et une sortie.
+pub(crate) fn exit_io_key(kind: SystemKind, direction: IoDirection) -> Option<&'static str> {
+    if !kind.is_exit_point() {
+        return None;
+    }
+    Some(match direction {
+        IoDirection::Input if kind.has_destination() => "export.content_title",
+        IoDirection::Input => "export.sent_title",
+        IoDirection::Output => "export.response_title",
+    })
 }
 
 /// Méthode HTTP telle qu'elle s'écrit dans une requête ; `None` si elle n'est pas précisée.

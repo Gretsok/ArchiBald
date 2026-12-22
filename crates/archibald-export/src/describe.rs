@@ -57,7 +57,17 @@ fn message(project: &Project, d: &Diagnostic, lang: Lang) -> String {
             let names: Vec<_> = systems.iter().map(|s| path(*s)).collect();
             fill(lang, "export.diag_cycle", &[("cycle", &names.join(", "))])
         }
-        DiagnosticKind::MissingIo => lang.tr("export.diag_missing_io").to_owned(),
+        DiagnosticKind::MissingIo => {
+            // Un fichier, un message ou une notification n'a pas de sortie à décrire.
+            let only_content = matches!(d.target, EntityId::System(id)
+                if project.system(id).is_some_and(|s| s.kind.has_destination()));
+            let key = if only_content {
+                "export.diag_missing_content"
+            } else {
+                "export.diag_missing_io"
+            };
+            lang.tr(key).to_owned()
+        }
         DiagnosticKind::MissingSchedule => lang.tr("export.diag_missing_schedule").to_owned(),
         DiagnosticKind::MissingRoute => lang.tr("export.diag_missing_route").to_owned(),
         DiagnosticKind::MissingDestination => lang.tr("export.diag_missing_destination").to_owned(),

@@ -74,7 +74,8 @@ pub fn overview(project: &Project, scope: SystemId, depth: Option<usize>) -> Str
     out
 }
 
-/// Ce qui distingue un nœud de son genre, sur sa ligne : cible, déclenchement, route, entrées.
+/// Ce qui distingue un nœud de son genre, sur sa ligne : cible, déclenchement, route,
+/// destination, entrées.
 fn particulars(project: &Project, system: &System) -> String {
     let mut parts = Vec::new();
     match system.kind {
@@ -98,7 +99,7 @@ fn particulars(project: &Project, system: &System) -> String {
                 }
             }
         }
-        SystemKind::HttpEndpoint => {
+        SystemKind::HttpEndpoint | SystemKind::HttpCall => {
             let method = match system.http_method {
                 HttpMethod::Unspecified => "",
                 HttpMethod::Get => "GET ",
@@ -110,8 +111,19 @@ fn particulars(project: &Project, system: &System) -> String {
                 HttpMethod::Options => "OPTIONS ",
             };
             let route = summary(&system.route);
-            let route = if route.is_empty() { "no route" } else { &route };
+            let route = match (route.is_empty(), system.kind) {
+                (true, SystemKind::HttpCall) => "no address",
+                (true, _) => "no route",
+                _ => &route,
+            };
             parts.push(format!("{method}{route}"));
+        }
+        kind if kind.has_destination() => {
+            let destination = summary(&system.destination);
+            parts.push(match destination.is_empty() {
+                true => "no destination".into(),
+                false => format!("destination: {destination}"),
+            });
         }
         _ => {}
     }
@@ -119,7 +131,10 @@ fn particulars(project: &Project, system: &System) -> String {
         let count = |d| project.io_values(system.id, d).len();
         let (inputs, outputs) = (count(IoDirection::Input), count(IoDirection::Output));
         if inputs + outputs > 0 {
-            parts.push(format!("{inputs} inputs, {outputs} outputs"));
+            parts.push(match system.kind.accepts_io(IoDirection::Output) {
+                true => format!("{inputs} inputs, {outputs} outputs"),
+                false => format!("{inputs} inputs"),
+            });
         }
     }
     if system.strict_dependencies {
@@ -234,10 +249,10 @@ fn texts(entity: &Entity) -> Option<(&str, &str)> {
     })
 }
 
-/// Textes où l'on cherche aussi, sans qu'ils fassent un nom : commentaire, route.
+/// Textes où l'on cherche aussi, sans qu'ils fassent un nom : commentaire, route, destination.
 fn more_texts(entity: &Entity) -> String {
     match entity {
-        Entity::System(e) => format!("{} {}", e.comment, e.route),
+        Entity::System(e) => format!("{} {} {}", e.comment, e.route, e.destination),
         Entity::Class(e) => e.comment.clone(),
         Entity::Attribute(e) => e.comment.clone(),
         Entity::Method(e) => e.comment.clone(),
@@ -248,8 +263,8 @@ fn more_texts(entity: &Entity) -> String {
     }
 }
 
-/// Entités dont le nom, la description, le commentaire ou la route contient tous les mots, les
-/// noms d'abord.
+/// Entités dont le nom, la description, le commentaire, la route ou la destination contient tous
+/// les mots, les noms d'abord.
 pub fn search(project: &Project, query: &str, limit: usize) -> Value {
     let words: Vec<_> = query.split_whitespace().map(fold).collect();
     let mut hits = Vec::new();
@@ -405,24 +420,34 @@ pub fn change_lines(changes: &ChangeSet, names: &[&Project]) -> Vec<String> {
     out
 }
 
-/// Points d'entrée de `scope`, sous les systèmes qui les contiennent : l'arbre est élagué de ce
-/// qui n'en mène à aucun.
 pub fn entry_points(project: &Project, scope: SystemId) -> String {
+    let title = "Entry points (tasks and HTTP endpoints)";
+    points(project, scope, title, project.entry_points())
+}
+
+pub fn exit_points(project: &Project, scope: SystemId) -> String {
+    let title = "Exit points (HTTP calls, files, messages and notifications)";
+    points(project, scope, title, project.exit_points())
+}
+
+/// Ceux de `all` que contient `scope`, sous leurs systèmes : l'arbre est élagué de ce qui n'en mène
+/// à aucun. `all` suit l'ordre de la hiérarchie.
+fn points(project: &Project, scope: SystemId, title: &str, all: Vec<SystemId>) -> String {
     let mut out = format!(
-        "Entry points (tasks and HTTP endpoints) of {}, under the systems that contain them. Each \
+        "{title} of {}, under the systems that contain them. Each \
          line: name [kind id] (details) — description.\n\n",
         named(project, EntityId::System(scope))
     );
     // Systèmes déjà écrits sur le chemin courant, du plus haut au plus bas.
     let mut written: Vec<SystemId> = Vec::new();
     let mut count = 0;
-    for entry in project.entry_points() {
-        if entry == scope || !project.is_ancestor_or_self(scope, entry) {
+    for point in all {
+        if point == scope || !project.is_ancestor_or_self(scope, point) {
             continue;
         }
         count += 1;
         let mut chain: Vec<_> = project
-            .ancestors_or_self(entry)
+            .ancestors_or_self(point)
             .map(|s| s.id)
             .take_while(|&s| s != scope)
             .collect();
@@ -434,7 +459,7 @@ pub fn entry_points(project: &Project, scope: SystemId) -> String {
             .count();
         written.truncate(shared);
         for (level, &id) in chain.iter().enumerate().skip(shared) {
-            write_entry(&mut out, project, id, level);
+            write_point(&mut out, project, id, level);
             written.push(id);
         }
     }
@@ -444,7 +469,7 @@ pub fn entry_points(project: &Project, scope: SystemId) -> String {
     out
 }
 
-fn write_entry(out: &mut String, project: &Project, id: SystemId, level: usize) {
+fn write_point(out: &mut String, project: &Project, id: SystemId, level: usize) {
     let Some(system) = project.system(id) else {
         return;
     };
@@ -605,6 +630,41 @@ mod tests {
             panic!()
         };
         assert!(entry_points(&p, stripe).contains("- none"));
+    }
+
+    #[test]
+    fn exit_points_are_listed_with_where_they_go() {
+        let p = crate::plan::tests::with_exits();
+        let text = exit_points(&p, p.root());
+        assert!(text.starts_with("Exit points (HTTP calls, files"), "{text}");
+        let lines: Vec<_> = text.lines().skip(2).collect();
+        for (line, (start, details)) in lines.iter().zip([
+            ("- Backend [application ", ""),
+            (
+                "  - Charge card [HTTP call ",
+                "(POST https://api.stripe.com/v1/charges; 1 inputs, 1 outputs)",
+            ),
+            (
+                "  - Invoice PDF [file ",
+                "(destination: invoices/{month}.pdf; 1 inputs)",
+            ),
+            ("  - Order paid [message ", "(destination: orders.paid)"),
+            ("  - Receipt [notification ", "(no destination)"),
+        ]) {
+            assert!(line.starts_with(start) && line.contains(details), "{text}");
+        }
+        assert_eq!(lines.len(), 5, "{text}");
+        assert!(entry_points(&p, p.root()).contains("- none"));
+        let kinds = crate::plan::tests::with_kinds();
+        assert!(exit_points(&kinds, kinds.root()).contains("- none"));
+    }
+
+    #[test]
+    fn search_reads_destinations() {
+        let p = crate::plan::tests::with_exits();
+        let found = search(&p, "orders.paid", 10);
+        assert_eq!(found["results"][0]["path"], "Backend/Order paid");
+        assert_eq!(found["results"][0]["kind"], "message");
     }
 
     fn find(p: &Project, path: &str) -> EntityId {

@@ -63,6 +63,7 @@ expression: "to_json(&s.project, s.project.root())"
    "application": null
   }
  ],
+ "exit_points": [],
  "system": {
   "id": "00000000-0000-0000-0000-000000000001",
   "name": "Boutique",

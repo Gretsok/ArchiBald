@@ -223,6 +223,33 @@ fn check_exit_codes_follow_severity_and_strict() {
 }
 
 #[test]
+fn exit_points_are_checked_and_exported() {
+    let f = fixture(|project, entities| {
+        let mut file = system(project.root(), "Facture", 5.0, "Une page.");
+        file.kind = SystemKind::File;
+        entities.push(file.into());
+        let mut message = system(project.root(), "Payée", 6.0, "Commande payée.");
+        message.kind = SystemKind::Message;
+        message.destination = "commandes.payees".into();
+        entities.push(message.into());
+    });
+    let check = cli(&["check", p(&f.path), "--lang", "fr"]).out;
+    for expected in [
+        "Boutique / Facture : ne dit pas où va ce qui sort",
+        "Boutique / Facture : le contenu n'est pas décrit",
+        "Boutique / Facture : aucune application ne contient ce point de sortie",
+    ] {
+        assert!(check.contains(expected), "{expected}\n{check}");
+    }
+    let export = cli(&["export", p(&f.path), "--lang", "en"]).out;
+    assert!(export.contains("## Exit points"), "{export}");
+    assert!(
+        export.contains("`Boutique / Payée` (message) — `commandes.payees`"),
+        "{export}"
+    );
+}
+
+#[test]
 fn check_on_a_clean_project_exits_zero() {
     let f = fixture(|_, _| {});
     let r = cli(&["check", p(&f.path), "--lang", "en"]);

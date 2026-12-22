@@ -32,9 +32,17 @@ Model: a tree of nodes; the root \"/\" is the project. Every node is a system wi
 - action: one operation that its parent offers, with an input and an output.
 - task: an entry point started on a schedule and/or repeated, like a scheduled job.
 - http_endpoint: an entry point that answers an HTTP request: method and route.
+- http_call: an exit point that calls an HTTP API outside the program: method and address (in \
+route). Its input is what is sent, its output the response.
+- file: an exit point that writes a file; its destination is a path or a name.
+- message: an exit point that publishes something for another program (queue, event, webhook); its \
+destination is the channel.
+- notification: an exit point that tells a person something (email, SMS, push); its destination is \
+the means and the recipient.
 - reference: stands for a system of another graph (its target), without its content.
-Actions, tasks, HTTP endpoints and references are leaves. Actions, tasks and HTTP endpoints \
-describe their input and output in natural language and/or as typed values. Classes come in \
+Actions, entry points, exit points and references are leaves. Actions, entry points and exit \
+points describe their input and output in natural language and/or as typed values; a file, a \
+message or a notification only has an input, its content. Classes come in \
 three kinds: class (data and behaviour), struct (data without behaviour) and enumeration (one \
 value among a finite set; its attributes are its variants). A class has attributes and methods, a \
 method parameters and at most one return value. A type is free text, a project class, a list or a \
@@ -44,10 +52,15 @@ are referenced by id or by path (\"System/Subsystem/Class/member\").
 
 How to write the specs; humans and AIs implement them:
 - Always use the most specific node. A scheduled or repeated job is a task, not a standard \
-system. An HTTP route is an http_endpoint. An operation that a system offers is an action. A \
+system. An HTTP route is an http_endpoint. A call to an HTTP API is an http_call. A document or \
+export written for a person or another program is a file. Something published for another program is a message. \
+Someone being told is a notification. An operation that a system offers is an action. A \
 third-party service is external. Something that runs as one executable is an application. Data \
 without behaviour is a struct. A value among a finite set is an enumeration. Use a standard system \
 or a class only when no specific kind fits.
+- An exit point says where the program acts on the outside. Link it with a dependency to what it \
+solicits, usually an external system. Do not create one for the database of the program or for its \
+technical logs.
 - Never copy a system into another graph: add a reference to it there. Ask get_references where a \
 system is already referenced.
 - Reduce the reader's cognitive load while using precise terms: short sentences, one idea each, \
@@ -95,12 +108,17 @@ is imposed or left open (strict dependencies, exhaustive lists). Markdown is mad
 before implementing; json has the same information with all ids, useful before modifying.";
 
 const SEARCH: &str = "\
-Find elements of any kind whose name, description, comment or route contains all the given words \
-(case-insensitive). Returns kind, id, path and description, best matches first.";
+Find elements of any kind whose name, description, comment, route or destination contains all the \
+given words (case-insensitive). Returns kind, id, path and description, best matches first.";
 
 const ENTRY_POINTS: &str = "\
 All the entry points (tasks and HTTP endpoints) of the project or of one system, shown under the \
 systems that contain them, with their schedule or their method and route.";
+
+const EXIT_POINTS: &str = "\
+All the exit points (HTTP calls, files, messages and notifications) of the project or of one \
+system, shown under the systems that contain them, with their method and address or their \
+destination.";
 
 const REFERENCES: &str = "\
 Where a system is referenced from other graphs: each reference with its id and the system whose \
@@ -109,8 +127,8 @@ graph shows it. Given a reference, answers for its target.";
 const DIAGNOSTICS: &str = "\
 Inconsistencies in the specs, most severe first: missing or duplicate names, missing descriptions \
 or required metadata, undeclared or undescribed dependencies, dependency cycles, entry points \
-without schedule, route or input and output, empty enumerations. They are advice and never block \
-a change.";
+without schedule, route or input and output, exit points without address, destination or content, \
+empty enumerations. They are advice and never block a change.";
 
 const HISTORY: &str = "\
 Commits with author, message and changed elements: those of the main version, most recent first, \
@@ -159,12 +177,16 @@ the slash of a name as \"\\/\".
 
 Rules:
 - Pick the most specific kind: \"task\" for a scheduled or repeated job, \"http_endpoint\" for an \
-HTTP route, \"action\" for an operation a system offers, \"external\" for a third-party service, \
+HTTP route, \"http_call\" for a call to an HTTP API, \"file\" for a file written, \"message\" for \
+something published for another program, \"notification\" for telling a person, \
+\"action\" for an operation a system offers, \"external\" for a third-party service, \
 \"application\" for an executable, \"reference\" to show a system of another graph instead of \
 copying it; \"struct\" for data without behaviour, \"enumeration\" for a value among a finite set.
 - Fields that a kind does not have are refused: input, output, inputs and outputs belong to \
-actions, tasks and HTTP endpoints; schedule and recurrence to tasks; http_method and route to HTTP \
-endpoints; target to references.
+actions, tasks, HTTP endpoints and exit points, except that a file, a message or a notification has \
+no output; schedule and recurrence to tasks; http_method and route to HTTP endpoints and HTTP calls; \
+destination to files, messages and notifications; target to references.
+- Create a dependency from an exit point to what it solicits, usually an external system.
 - An update only changes the fields you give.
 - A type is free text (\"String\"), a class of the project ({\"class\": \"Billing/Invoice\"}, which \
 may be created later in the same call), a list ({\"list\": <type>}) or a map ({\"map\": {\"key\": \
@@ -193,7 +215,10 @@ orders\"},
 order\", \"http_method\": \"GET\", \"route\": \"/orders/{id}\", \"inputs\": [{\"name\": \"id\", \
 \"type\": \"Uuid\"}], \"outputs\": [{\"name\": \"order\", \"type\": {\"class\": \"Sales/Order\"}}]},
  {\"op\": \"create_system\", \"parent\": \"$sales\", \"kind\": \"task\", \"name\": \"Purge carts\", \
-\"schedule\": \"every night at 3 am\", \"input\": \"Carts untouched for 30 days\"}]}";
+\"schedule\": \"every night at 3 am\", \"input\": \"Carts untouched for 30 days\"},
+ {\"op\": \"create_system\", \"parent\": \"$sales\", \"kind\": \"message\", \"name\": \"Order \
+paid\", \"destination\": \"orders.paid\", \"inputs\": [{\"name\": \"order\", \"type\": {\"class\": \
+\"Sales/Order\"}}]}]}";
 
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -237,7 +262,7 @@ struct SearchArgs {
 
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct EntryPointsArgs {
+struct PointsArgs {
     /// Id or path of a system, to only list what it contains. Default: the whole project.
     #[serde(default)]
     scope: Option<String>,
@@ -404,7 +429,8 @@ fn tools(access: Access) -> Result<Vec<Tool>, String> {
         tool::<OverviewArgs>("get_overview", "Project overview", OVERVIEW, read())?,
         tool::<SpecsArgs>("get_specs", "Read specs", SPECS, read())?,
         tool::<SearchArgs>("search", "Search the project", SEARCH, read())?,
-        tool::<EntryPointsArgs>("get_entry_points", "Entry points", ENTRY_POINTS, read())?,
+        tool::<PointsArgs>("get_entry_points", "Entry points", ENTRY_POINTS, read())?,
+        tool::<PointsArgs>("get_exit_points", "Exit points", EXIT_POINTS, read())?,
         tool::<ReferencesArgs>("get_references", "References", REFERENCES, read())?,
         tool::<DiagnosticsArgs>("get_diagnostics", "Check the specs", DIAGNOSTICS, read())?,
         tool::<HistoryArgs>("get_history", "History", HISTORY, read())?,
@@ -492,11 +518,14 @@ fn call(session: &mut Session, tool: &str, arguments: Value) -> Outcome<Output> 
             let found = view::search(session.project(), &args.query, limit);
             Ok(Output::Json(found))
         }
-        "get_entry_points" => {
-            let args: EntryPointsArgs = parse(arguments)?;
+        "get_entry_points" | "get_exit_points" => {
+            let args: PointsArgs = parse(arguments)?;
             let project = session.project();
             let scope = scope_of(project, args.scope.as_deref())?;
-            Ok(Output::Text(view::entry_points(project, scope)))
+            Ok(Output::Text(match tool {
+                "get_entry_points" => view::entry_points(project, scope),
+                _ => view::exit_points(project, scope),
+            }))
         }
         "get_references" => {
             let args: ReferencesArgs = parse(arguments)?;

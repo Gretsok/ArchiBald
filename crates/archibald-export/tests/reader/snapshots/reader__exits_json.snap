@@ -1,0 +1,382 @@
+---
+source: crates/archibald-export/tests/reader/main.rs
+expression: "to_json(&x.project, x.server)"
+---
+{
+ "format_version": 2,
+ "project": {
+  "id": "00000000-0000-0000-0000-000000000001",
+  "name": "Boutique"
+ },
+ "scope": {
+  "id": "00000000-0000-0000-0000-000000000003",
+  "path": [
+   "Boutique",
+   "Serveur"
+  ]
+ },
+ "ancestors": [
+  {
+   "id": "00000000-0000-0000-0000-000000000001",
+   "path": [
+    "Boutique"
+   ],
+   "name": "Boutique",
+   "kind": "standard",
+   "description": "Vente de livres en ligne.",
+   "strict_dependencies": false,
+   "metadata": [],
+   "metadata_fields": [],
+   "own_metadata_fields": [],
+   "dependencies": []
+  }
+ ],
+ "external_systems": [
+  {
+   "id": "00000000-0000-0000-0000-000000000005",
+   "path": [
+    "Boutique",
+    "Stripe"
+   ],
+   "name": "Stripe",
+   "kind": "external",
+   "description": "Prestataire de paiement par carte.",
+   "actions": [],
+   "classes": []
+  }
+ ],
+ "issues": [],
+ "entry_points": [],
+ "exit_points": [
+  {
+   "id": "00000000-0000-0000-0000-000000000007",
+   "path": [
+    "Boutique",
+    "Serveur",
+    "Facturation",
+    "Débiter la carte"
+   ],
+   "kind": "http_call",
+   "application": {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "path": [
+     "Boutique",
+     "Serveur"
+    ]
+   }
+  },
+  {
+   "id": "00000000-0000-0000-0000-00000000000b",
+   "path": [
+    "Boutique",
+    "Serveur",
+    "Facturation",
+    "Facture"
+   ],
+   "kind": "file",
+   "application": {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "path": [
+     "Boutique",
+     "Serveur"
+    ]
+   }
+  },
+  {
+   "id": "00000000-0000-0000-0000-00000000000d",
+   "path": [
+    "Boutique",
+    "Serveur",
+    "Facturation",
+    "Commande payée"
+   ],
+   "kind": "message",
+   "application": {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "path": [
+     "Boutique",
+     "Serveur"
+    ]
+   }
+  },
+  {
+   "id": "00000000-0000-0000-0000-00000000000e",
+   "path": [
+    "Boutique",
+    "Serveur",
+    "Confirmation"
+   ],
+   "kind": "notification",
+   "application": {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "path": [
+     "Boutique",
+     "Serveur"
+    ]
+   }
+  }
+ ],
+ "system": {
+  "id": "00000000-0000-0000-0000-000000000003",
+  "name": "Serveur",
+  "path": [
+   "Boutique",
+   "Serveur"
+  ],
+  "kind": "application",
+  "description": "",
+  "comment": "",
+  "links": [],
+  "strict_dependencies": false,
+  "position": {
+   "x": 2.0,
+   "y": 0.0
+  },
+  "metadata": [],
+  "missing_required_metadata": [],
+  "metadata_fields": [],
+  "own_metadata_fields": [],
+  "dependencies": [],
+  "used_by": [],
+  "classes": [],
+  "children": [
+   {
+    "id": "00000000-0000-0000-0000-000000000004",
+    "name": "Facturation",
+    "path": [
+     "Boutique",
+     "Serveur",
+     "Facturation"
+    ],
+    "kind": "standard",
+    "description": "Encaisse et facture.",
+    "comment": "",
+    "links": [],
+    "strict_dependencies": false,
+    "position": {
+     "x": 3.0,
+     "y": 0.0
+    },
+    "metadata": [],
+    "missing_required_metadata": [],
+    "metadata_fields": [],
+    "own_metadata_fields": [],
+    "dependencies": [],
+    "used_by": [],
+    "classes": [
+     {
+      "id": "00000000-0000-0000-0000-000000000006",
+      "name": "Facture",
+      "kind": "class",
+      "description": "",
+      "comment": "",
+      "links": [],
+      "attributes_exhaustive": false,
+      "methods_exhaustive": false,
+      "position": {
+       "x": 5.0,
+       "y": 0.0
+      },
+      "attributes": [],
+      "methods": []
+     }
+    ],
+    "children": [
+     {
+      "id": "00000000-0000-0000-0000-000000000007",
+      "name": "Débiter la carte",
+      "path": [
+       "Boutique",
+       "Serveur",
+       "Facturation",
+       "Débiter la carte"
+      ],
+      "kind": "http_call",
+      "description": "Demande le paiement.",
+      "comment": "",
+      "links": [],
+      "input": {
+       "text": "Le montant et la carte.",
+       "values": [
+        {
+         "id": "00000000-0000-0000-0000-000000000008",
+         "name": "montant",
+         "description": "En centimes.",
+         "comment": "",
+         "type": {
+          "kind": "external",
+          "name": "u64"
+         },
+         "passing": "copy"
+        }
+       ]
+      },
+      "output": {
+       "text": "Le paiement, ou la raison du refus.",
+       "values": [
+        {
+         "id": "00000000-0000-0000-0000-000000000009",
+         "name": "paiement",
+         "description": "",
+         "comment": "",
+         "type": {
+          "kind": "external",
+          "name": "String"
+         },
+         "passing": "unspecified"
+        }
+       ]
+      },
+      "http": {
+       "method": "POST",
+       "route": "https://api.stripe.com/v1/charges"
+      },
+      "strict_dependencies": false,
+      "position": {
+       "x": 6.0,
+       "y": 0.0
+      },
+      "metadata": [],
+      "missing_required_metadata": [],
+      "metadata_fields": [],
+      "own_metadata_fields": [],
+      "dependencies": [
+       {
+        "id": "00000000-0000-0000-0000-00000000000a",
+        "description": "Encaisse.",
+        "to": {
+         "id": "00000000-0000-0000-0000-000000000005",
+         "path": [
+          "Boutique",
+          "Stripe"
+         ]
+        }
+       }
+      ],
+      "used_by": [],
+      "classes": [],
+      "children": []
+     },
+     {
+      "id": "00000000-0000-0000-0000-00000000000b",
+      "name": "Facture",
+      "path": [
+       "Boutique",
+       "Serveur",
+       "Facturation",
+       "Facture"
+      ],
+      "kind": "file",
+      "description": "Une page par commande.",
+      "comment": "",
+      "links": [],
+      "input": {
+       "text": "",
+       "values": [
+        {
+         "id": "00000000-0000-0000-0000-00000000000c",
+         "name": "facture",
+         "description": "",
+         "comment": "",
+         "type": {
+          "kind": "class",
+          "class": {
+           "id": "00000000-0000-0000-0000-000000000006",
+           "name": "Facture",
+           "system": {
+            "id": "00000000-0000-0000-0000-000000000004",
+            "path": [
+             "Boutique",
+             "Serveur",
+             "Facturation"
+            ]
+           }
+          }
+         },
+         "passing": "unspecified"
+        }
+       ]
+      },
+      "destination": "factures/{mois}.pdf",
+      "strict_dependencies": false,
+      "position": {
+       "x": 10.0,
+       "y": 0.0
+      },
+      "metadata": [],
+      "missing_required_metadata": [],
+      "metadata_fields": [],
+      "own_metadata_fields": [],
+      "dependencies": [],
+      "used_by": [],
+      "classes": [],
+      "children": []
+     },
+     {
+      "id": "00000000-0000-0000-0000-00000000000d",
+      "name": "Commande payée",
+      "path": [
+       "Boutique",
+       "Serveur",
+       "Facturation",
+       "Commande payée"
+      ],
+      "kind": "message",
+      "description": "",
+      "comment": "",
+      "links": [],
+      "input": {
+       "text": "L'identifiant de la commande.",
+       "values": []
+      },
+      "destination": "commandes.payees",
+      "strict_dependencies": false,
+      "position": {
+       "x": 12.0,
+       "y": 0.0
+      },
+      "metadata": [],
+      "missing_required_metadata": [],
+      "metadata_fields": [],
+      "own_metadata_fields": [],
+      "dependencies": [],
+      "used_by": [],
+      "classes": [],
+      "children": []
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-0000-0000-00000000000e",
+    "name": "Confirmation",
+    "path": [
+     "Boutique",
+     "Serveur",
+     "Confirmation"
+    ],
+    "kind": "notification",
+    "description": "",
+    "comment": "",
+    "links": [],
+    "input": {
+     "text": "",
+     "values": []
+    },
+    "destination": "e-mail au client",
+    "strict_dependencies": false,
+    "position": {
+     "x": 13.0,
+     "y": 0.0
+    },
+    "metadata": [],
+    "missing_required_metadata": [],
+    "metadata_fields": [],
+    "own_metadata_fields": [],
+    "dependencies": [],
+    "used_by": [],
+    "classes": [],
+    "children": []
+   }
+  ]
+ }
+}

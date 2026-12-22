@@ -2,8 +2,8 @@
 //! résumé d'une ligne pour les commits sans message.
 
 use crate::view::{
-    class_kind_key, display_name, fill, http_method_text, path_label, reference_target,
-    system_kind_key,
+    class_kind_key, display_name, exit_io_key, fill, http_method_text, path_label,
+    reference_target, system_kind_key,
 };
 use archibald_core::{
     Change, ChangeSet, ClassId, ClassKind, Entity, EntityId, Field, IoDirection, LinkKind,
@@ -128,7 +128,15 @@ impl Ctx<'_> {
     }
 
     pub fn title_of(&self, e: &Entity) -> String {
-        format!("{} {}", self.t(kind_label_key(kind_of(e))), self.path_of(e))
+        let of_exit = match e {
+            Entity::IoValue(v) => {
+                let owner = self.projects.iter().find_map(|p| p.system(v.owner));
+                owner.and_then(|s| exit_io_key(s.kind, v.direction))
+            }
+            _ => None,
+        };
+        let kind = of_exit.unwrap_or_else(|| kind_label_key(kind_of(e)));
+        format!("{} {}", self.t(kind), self.path_of(e))
     }
 
     /// Nom court, sans chemin.
@@ -324,9 +332,19 @@ impl Ctx<'_> {
     }
 
     /// Libellé d'un champ pour cette entité : le genre d'un système ou d'une classe n'est pas le
-    /// type d'un champ de métadonnées.
+    /// type d'un champ de métadonnées, et un point de sortie envoie au lieu de recevoir.
     pub fn label_in(&self, e: &Entity, field: Field) -> &'static str {
+        let exit_io = |s: &System, d| exit_io_key(s.kind, d).map(|key| self.t(key));
         match (e, field) {
+            (Entity::System(s), Field::Input) => {
+                exit_io(s, IoDirection::Input).unwrap_or_else(|| self.label_of(field))
+            }
+            (Entity::System(s), Field::Output) => {
+                exit_io(s, IoDirection::Output).unwrap_or_else(|| self.label_of(field))
+            }
+            (Entity::System(s), Field::Route) if s.kind == SystemKind::HttpCall => {
+                self.t("export.fl_address")
+            }
             (Entity::System(_) | Entity::Class(_), Field::Kind) => self.t("export.fl_node_kind"),
             _ => self.label_of(field),
         }
@@ -454,8 +472,10 @@ pub(crate) fn diff(ctx: &Ctx, before: &Entity, after: &Entity) -> Vec<FieldChang
         .iter()
         .filter_map(|&f| {
             let (b, a) = (ctx.value_of(before, f), ctx.value_of(after, f));
+            // Une valeur effacée par un changement de genre garde le nom qu'elle avait.
+            let named = if a.is_some() { after } else { before };
             (b != a).then(|| FieldChange {
-                label: ctx.label_in(after, f).to_owned(),
+                label: ctx.label_in(named, f).to_owned(),
                 before: b,
                 after: a,
             })
@@ -768,8 +788,15 @@ pub fn describe_changes(
                     });
                     names.collect::<Vec<_>>()
                 };
-                member_detail("export.inputs_label", values(IoDirection::Input));
-                member_detail("export.outputs_label", values(IoDirection::Output));
+                let label = |direction, usual| exit_io_key(s.kind, direction).unwrap_or(usual);
+                member_detail(
+                    label(IoDirection::Input, "export.inputs_label"),
+                    values(IoDirection::Input),
+                );
+                member_detail(
+                    label(IoDirection::Output, "export.outputs_label"),
+                    values(IoDirection::Output),
+                );
             }
             Entity::Class(c) if item.action != ChangeAction::Modified => {
                 let members = members_of_class.get(&c.id).map_or(&[][..], Vec::as_slice);

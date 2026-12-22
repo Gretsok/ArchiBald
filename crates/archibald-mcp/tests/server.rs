@@ -279,7 +279,7 @@ async fn read_only_hides_and_refuses_everything_else() {
     protect(true);
     let client = connect(dir.path(), &["--read-only"]).await;
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     for tool in tools {
         let hints = tool.annotations.unwrap();
         assert_eq!(hints.read_only_hint, Some(true), "{}", tool.name);
@@ -374,8 +374,9 @@ async fn the_schemas_are_light_and_declare_nullable_arguments() {
         Value::Object((*tool.input_schema).clone())
     };
     let commit = schema("commit_changes").to_string();
-    // Genres de nœuds, entrées et sorties, collections et liens l'ont fait passer de 10 à 14 ko.
-    assert!(commit.len() < 14_500, "{} octets : {commit}", commit.len());
+    // Genres de nœuds, entrées et sorties, collections et liens l'ont fait passer de 10 à 14 ko ;
+    // les points de sortie et leur destination, à moins de 15.
+    assert!(commit.len() < 15_000, "{} octets : {commit}", commit.len());
     for noise in ["\"default\"", "\"null\"}", "\"format\"", "\"$schema\""] {
         assert!(!commit.contains(noise), "{noise} : {commit}");
     }
@@ -748,6 +749,12 @@ async fn the_instructions_ask_for_specific_nodes_and_plain_precise_words() {
         "most specific node",
         "is a task",
         "http_endpoint",
+        "http_call",
+        "is a file",
+        "is a message",
+        "is a notification",
+        "database",
+        "technical log",
         "struct",
         "enumeration",
         "external",
@@ -766,4 +773,115 @@ async fn the_instructions_ask_for_specific_nodes_and_plain_precise_words() {
     let description = commit.description.as_deref().unwrap();
     assert!(description.contains("most specific kind"), "{description}");
     client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_ai_writes_reads_and_turns_exit_points() {
+    let (dir, location) = project();
+    let client = connect(dir.path(), &["--lang", "en", "--allow-apply"]).await;
+    let exits = commit(json!([
+        {"op": "create_system", "ref": "app", "name": "Backend", "kind": "application",
+         "description": "Serves the shop"},
+        {"op": "create_system", "ref": "pay", "name": "Payments", "kind": "external",
+         "description": "Card payments provider"},
+        {"op": "create_system", "ref": "charge", "parent": "$app", "name": "Charge card",
+         "kind": "http_call", "http_method": "POST", "route": "https://pay.example/charges",
+         "inputs": [{"name": "amount", "type": "u64"}],
+         "outputs": [{"name": "payment", "type": "String"}]},
+        {"op": "create_dependency", "from": "$charge", "to": "$pay",
+         "description": "charges the card"},
+        {"op": "create_system", "parent": "$app", "name": "Invoice", "kind": "file",
+         "destination": "invoices/{month}.pdf", "input": "One page per order"},
+        {"op": "create_system", "parent": "$app", "name": "Order paid", "kind": "message",
+         "destination": "orders.paid", "inputs": [{"name": "order", "type": "Uuid"}]},
+        {"op": "create_system", "parent": "$app", "name": "Receipt", "kind": "notification",
+         "destination": "email to the buyer", "input": "The amount paid"},
+    ]));
+    let report = ok(call(&client, "commit_changes", exits).await);
+    assert_eq!(report["written"], true, "{report:#}");
+    let created = report["created"].as_array().unwrap();
+    let kinds: Vec<_> = created
+        .iter()
+        .map(|c| c["kind"].as_str().unwrap())
+        .collect();
+    for kind in ["HTTP call", "file", "message", "notification"] {
+        assert!(kinds.contains(&kind), "{report:#}");
+    }
+
+    let listed = text(&call(&client, "get_exit_points", json!({"scope": "Backend"})).await);
+    for expected in [
+        "- Charge card [HTTP call",
+        "(POST https://pay.example/charges; 1 inputs, 1 outputs)",
+        "(destination: invoices/{month}.pdf)",
+        "(destination: orders.paid; 1 inputs)",
+        "(destination: email to the buyer)",
+    ] {
+        assert!(listed.contains(expected), "{expected}\n{listed}");
+    }
+    let specs = text(&call(&client, "get_specs", json!({})).await);
+    for expected in [
+        "## Exit points",
+        "**Destination**: `orders.paid`",
+        "**Request**: `POST https://pay.example/charges`",
+        "**Content**: One page per order",
+    ] {
+        assert!(specs.contains(expected), "{expected}\n{specs}");
+    }
+    let specs = json!({"format": "json"});
+    let specs = call(&client, "get_specs", specs).await;
+    let specs: Value = serde_json::from_str(&specs.content[0].as_text().unwrap().text).unwrap();
+    assert_eq!(specs["exit_points"].as_array().unwrap().len(), 4);
+
+    let diff = ok(call(&client, "get_diff", json!({})).await);
+    let added = diff["added"].as_array().unwrap();
+    let at = |path: &str| added.iter().find(|e| e["path"] == path).unwrap()["fields"].clone();
+    assert_eq!(
+        at("Backend/Charge card"),
+        json!({"kind": "http_call", "http_method": "POST",
+               "route": "https://pay.example/charges"})
+    );
+    assert_eq!(
+        at("Backend/Order paid"),
+        json!({"kind": "message", "destination": "orders.paid"})
+    );
+    assert_eq!(at("Backend/Invoice")["kind"], "file");
+    assert_eq!(at("Backend/Receipt")["kind"], "notification");
+
+    // Une fois dans la version principale, le changement de genre se lit champ par champ.
+    ok(call(&client, "apply_transaction", json!({})).await);
+    let mut turn = commit(json!([
+        {"op": "update_system", "target": "Charge card", "kind": "message",
+         "destination": "payments.requested"},
+        {"op": "update_system", "target": "Invoice", "destination": "invoices/{id}.pdf"},
+    ]));
+    let refused = text(&call(&client, "commit_changes", turn.clone()).await);
+    assert!(
+        refused.contains("confirm_cascade") && refused.contains("payment"),
+        "{refused}"
+    );
+    turn["confirm_cascade"] = true.into();
+    let report = ok(call(&client, "commit_changes", turn).await);
+    let warnings = report["warnings"].to_string();
+    assert!(warnings.contains("http_method, route"), "{report:#}");
+    let diff = ok(call(&client, "get_diff", json!({})).await);
+    let modified = diff["modified"].as_array().unwrap();
+    let at = |path: &str| modified.iter().find(|e| e["path"] == path).unwrap()["fields"].clone();
+    let turned = at("Backend/Charge card");
+    assert_eq!(
+        turned["kind"],
+        json!({"before": "http_call", "after": "message"})
+    );
+    assert_eq!(turned["route"]["after"], "");
+    assert_eq!(
+        turned["destination"],
+        json!({"before": "", "after": "payments.requested"})
+    );
+    assert_eq!(
+        at("Backend/Invoice")["destination"]["after"],
+        "invoices/{id}.pdf"
+    );
+    assert_eq!(diff["deleted"][0]["path"], "Backend/Charge card/payment");
+    ok(call(&client, "apply_transaction", json!({})).await);
+    client.cancel().await.unwrap();
+    assert_eq!(main_version(&location).exit_points().len(), 4);
 }

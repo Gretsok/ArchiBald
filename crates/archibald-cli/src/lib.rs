@@ -626,4 +626,37 @@ mod tests {
             "├── Serveur (application)\n│   └── → P / Compta\n└── Compta\n"
         );
     }
+
+    #[test]
+    fn the_tree_names_exit_points() {
+        let mut project = Project::new("P");
+        let root = project.root();
+        let kinds = [
+            SystemKind::HttpCall,
+            SystemKind::File,
+            SystemKind::Message,
+            SystemKind::Notification,
+        ];
+        let nodes = kinds.iter().zip(["A", "B", "C", "D"]).map(|(kind, name)| {
+            let mut node = System::new(Some(root), name, Position::default());
+            node.kind = *kind;
+            node.into()
+        });
+        project =
+            Project::from_entities(project.entities().into_iter().chain(nodes)).expect("one root");
+        for (lang, expected) in [
+            (
+                Lang::Fr,
+                "├── A (appel HTTP)\n├── B (fichier)\n├── C (message)\n└── D (notification)\n",
+            ),
+            (
+                Lang::En,
+                "├── A (HTTP call)\n├── B (file)\n├── C (message)\n└── D (notification)\n",
+            ),
+        ] {
+            let mut text = String::new();
+            draw(&project, root, "", lang, &mut text);
+            assert_eq!(text, expected);
+        }
+    }
 }

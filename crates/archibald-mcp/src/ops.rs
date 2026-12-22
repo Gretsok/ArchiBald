@@ -105,6 +105,10 @@ pub enum SystemKindInput {
     Action,
     Task,
     HttpEndpoint,
+    HttpCall,
+    File,
+    Message,
+    Notification,
     Reference,
 }
 
@@ -246,6 +250,7 @@ pub struct SystemFields {
     pub recurrence: Option<String>,
     pub http_method: Option<HttpMethodInput>,
     pub route: Option<String>,
+    pub destination: Option<String>,
 }
 
 // Les alias (`ref`) et les références sont expliqués une fois pour toutes dans la description de
@@ -278,10 +283,12 @@ pub enum Operation {
         /// Reference only: the system it stands for.
         #[serde(default)]
         target: Option<String>,
-        /// Action, task, HTTP endpoint: what it receives, in natural language.
+        /// Action, task, HTTP endpoint: what it receives, in natural language. Exit point: what
+        /// it sends.
         #[serde(default)]
         input: String,
-        /// Same, what it produces.
+        /// Same, what it produces; HTTP call: the response. Not for a file, message or
+        /// notification.
         #[serde(default)]
         output: String,
         /// Typed input values, in order.
@@ -296,12 +303,16 @@ pub enum Operation {
         /// Task only: how it repeats ("every 5 minutes"); empty if it does not.
         #[serde(default)]
         recurrence: String,
-        /// HTTP endpoint only.
+        /// HTTP endpoint or HTTP call only.
         #[serde(default)]
         http_method: Option<HttpMethodInput>,
-        /// HTTP endpoint only: "/orders/{id}".
+        /// HTTP endpoint: "/orders/{id}"; HTTP call: the address called.
         #[serde(default)]
         route: String,
+        /// File: its path ("invoices/{month}.pdf"); message: its channel ("orders.paid");
+        /// notification: means and recipient ("email to the buyer").
+        #[serde(default)]
+        destination: String,
     },
     /// Change a system; same fields as create_system. The root can only be renamed. Changing the
     /// kind clears what the new kind does not have.
@@ -338,6 +349,8 @@ pub enum Operation {
         http_method: Option<HttpMethodInput>,
         #[serde(default)]
         route: Option<String>,
+        #[serde(default)]
+        destination: Option<String>,
     },
     /// Add a class, a struct or an enumeration to a standard system or an application, optionally
     /// with all its attributes (variants for an enumeration) and methods.
@@ -491,8 +504,8 @@ pub enum Operation {
         #[serde(default)]
         passing: Option<PassingInput>,
     },
-    /// Add a typed input or output value at the end of those of an action, a task or an HTTP
-    /// endpoint.
+    /// Add a typed input or output value at the end of those of an action, an entry point or an
+    /// exit point.
     CreateIoValue {
         #[serde(default, rename = "ref")]
         alias: Option<String>,

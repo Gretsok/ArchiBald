@@ -1,6 +1,6 @@
 //! Description d'un conflit de fusion pour l'utilisateur.
 
-use crate::changes::{Ctx, diff, fields_of};
+use crate::changes::{Ctx, fields_of};
 use crate::view::fill;
 use archibald_core::{CommandError, Conflict, ConflictKind, Entity, Field, Project};
 use archibald_i18n::Lang;
@@ -54,14 +54,11 @@ pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> 
         let fields: Vec<Field> = match &conflict.kind {
             ConflictKind::BothChanged(f) => f.clone(),
             _ => match &conflict.base {
-                Some(base) => {
-                    let changed = diff(&ctx, base, entity);
-                    fields_of(entity)
-                        .iter()
-                        .copied()
-                        .filter(|f| changed.iter().any(|c| c.label == ctx.label_in(entity, *f)))
-                        .collect()
-                }
+                Some(base) => fields_of(entity)
+                    .iter()
+                    .copied()
+                    .filter(|f| ctx.value_of(base, *f) != ctx.value_of(entity, *f))
+                    .collect(),
                 None => fields_of(entity).to_vec(),
             },
         };

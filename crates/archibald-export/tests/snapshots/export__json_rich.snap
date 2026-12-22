@@ -18,6 +18,7 @@ expression: "to_json(&r.project, r.root)"
  "external_systems": [],
  "issues": [],
  "entry_points": [],
+ "exit_points": [],
  "system": {
   "id": "00000000-0000-0000-0000-000000000001",
   "name": "Boutique",
