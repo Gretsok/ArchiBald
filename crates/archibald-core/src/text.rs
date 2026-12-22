@@ -2,19 +2,20 @@
 
 /// Sans majuscule ni accent. Sert des milliers de fois par lettre tapée : les lettres courantes
 /// passent par le chemin le plus court.
-pub fn fold(text: &str) -> String {
+pub fn fold_case_and_accents(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_ascii() {
             out.push(c.to_ascii_lowercase());
         } else {
-            c.to_lowercase().for_each(|c| push_plain(&mut out, c));
+            c.to_lowercase()
+                .for_each(|c| push_without_accent(&mut out, c));
         }
     }
     out
 }
 
-fn push_plain(out: &mut String, c: char) {
+fn push_without_accent(out: &mut String, c: char) {
     out.push(match c {
         'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
         'ç' => 'c',

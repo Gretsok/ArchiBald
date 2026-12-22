@@ -4,7 +4,9 @@
 //! s'écarte un instant à l'écran. Chaque mouvement est une formule du temps écoulé, donc une image
 //! lente ne le dérègle pas. Le dessin est dans `flourish`.
 
-use crate::{content::Kind, feel::Effects, scene::Scene, theme::motion::ease_out};
+use crate::{
+    content::NodeKind, gesture_report::EffectsIntensity, scene::Scene, theme::motion::ease_out,
+};
 use archibald_core::{DependencyId, NodeId, SystemId};
 use egui::{Pos2, Rect, Vec2, vec2};
 use std::collections::{HashMap, HashSet};
@@ -18,7 +20,7 @@ const BATCH_WAVES: usize = 6;
 const MAX_WAVES: usize = 8;
 const MAX_BURSTS: usize = 5;
 /// Au-delà, des cartes supprimées ensemble s'en vont sans fantôme.
-const MAX_GHOSTS: usize = 12;
+const MAX_DEPARTED: usize = 12;
 /// Flèches nouvelles qui se tracent ensemble, au plus.
 const MAX_TRACES: usize = 8;
 const MAX_NEIGHBOURS: usize = 16;
@@ -30,55 +32,57 @@ const MAX_SLIDE: f32 = 900.0;
 
 pub const WAVE_TIME: f64 = 0.42;
 pub const BURST_TIME: f64 = 0.5;
-pub const GHOST_TIME: f64 = 0.2;
+pub const DEPARTURE_TIME: f64 = 0.2;
 pub const TRACE_TIME: f64 = 0.26;
 /// L'onde de la cible part quand la flèche l'atteint presque.
 const ARRIVAL: f64 = 0.19;
 
 /// Raideur et amortissement d'un ressort. L'amortissement reste sous 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Law {
-    pulse: f32,
+struct SpringLaw {
+    /// Pulsation propre : plus elle est grande, plus le ressort est raide.
+    frequency: f32,
     damping: f32,
 }
 
 /// Carte qui se soulève ou se pose : un rebond net.
-const TOUCH: Law = Law {
-    pulse: 23.0,
+const TOUCH: SpringLaw = SpringLaw {
+    frequency: 23.0,
     damping: 0.48,
 };
-const POP: Law = Law {
-    pulse: 22.0,
+const POP: SpringLaw = SpringLaw {
+    frequency: 22.0,
     damping: 0.6,
 };
 /// Glissement vers une nouvelle place : presque sans dépassement.
-const SLIDE: Law = Law {
-    pulse: 18.0,
+const SLIDE: SpringLaw = SpringLaw {
+    frequency: 18.0,
     damping: 0.84,
 };
-const SHIVER: Law = Law {
-    pulse: 19.0,
+const SHIVER: SpringLaw = SpringLaw {
+    frequency: 19.0,
     damping: 0.42,
 };
 /// Ombre et trame : aucun rebond visible.
-const CALM: Law = Law {
-    pulse: 20.0,
+const CALM: SpringLaw = SpringLaw {
+    frequency: 20.0,
     damping: 0.95,
 };
 
-/// Ressort amorti qui rejoint `target`, écrit comme une formule du temps.
+/// Ressort amorti qui rejoint `target`, écrit comme une formule du temps : ni pas de calcul à
+/// choisir, ni dérive quand une image tarde, contrairement à une intégration image par image.
 #[derive(Clone, Copy, Debug)]
-struct Swing {
+struct Spring {
     target: f32,
     gap: f32,
     speed: f32,
     /// Peut être à venir : jusque-là, rien ne bouge.
     since: f64,
-    law: Law,
+    law: SpringLaw,
 }
 
-impl Swing {
-    const fn still(target: f32) -> Self {
+impl Spring {
+    const fn at_rest(target: f32) -> Self {
         Self {
             target,
             gap: 0.0,
@@ -88,15 +92,22 @@ impl Swing {
         }
     }
 
-    /// Écart à la cible et vitesse.
-    fn state(&self, now: f64) -> (f32, f32) {
+    /// Solution de l'oscillateur amorti à cet instant : amortissement, pulsation, amplitudes en
+    /// cosinus et en sinus, part restante de ces amplitudes.
+    fn oscillation(&self, now: f64) -> (f32, f32, f32, f32, f32) {
         let t = (now - self.since).max(0.0) as f32;
-        let Law { pulse, damping } = self.law;
-        let decay = damping * pulse;
-        let turn = pulse * (1.0 - damping * damping).sqrt();
+        let SpringLaw { frequency, damping } = self.law;
+        let decay = damping * frequency;
+        let turn = frequency * (1.0 - damping * damping).sqrt();
         let (a, b) = (self.gap, (self.speed + decay * self.gap) / turn);
+        (decay, turn, a, b, (-decay * t).exp())
+    }
+
+    /// Écart à la cible et vitesse.
+    fn gap_and_speed(&self, now: f64) -> (f32, f32) {
+        let (decay, turn, a, b, fall) = self.oscillation(now);
+        let t = (now - self.since).max(0.0) as f32;
         let (sin, cos) = (turn * t).sin_cos();
-        let fall = (-decay * t).exp();
         (
             fall * (a * cos + b * sin),
             fall * ((b * turn - decay * a) * cos - (a * turn + decay * b) * sin),
@@ -104,30 +115,27 @@ impl Swing {
     }
 
     /// Écart maximal encore à venir.
-    fn reach(&self, now: f64) -> f32 {
-        let t = (now - self.since).max(0.0) as f32;
-        let Law { pulse, damping } = self.law;
-        let turn = pulse * (1.0 - damping * damping).sqrt();
-        let b = (self.speed + damping * pulse * self.gap) / turn;
-        (-damping * pulse * t).exp() * self.gap.hypot(b)
+    fn max_remaining_gap(&self, now: f64) -> f32 {
+        let (.., a, b, fall) = self.oscillation(now);
+        fall * a.hypot(b)
     }
 
-    fn settled(&self, now: f64, tolerance: f32) -> bool {
-        self.reach(now) < tolerance
+    fn is_settled(&self, now: f64, tolerance: f32) -> bool {
+        self.max_remaining_gap(now) < tolerance
     }
 
     /// Valeur à cet instant ; exactement la cible une fois posé.
     fn value(&self, now: f64, tolerance: f32) -> f32 {
-        if self.settled(now, tolerance) {
+        if self.is_settled(now, tolerance) {
             self.target
         } else {
-            self.target + self.state(now).0
+            self.target + self.gap_and_speed(now).0
         }
     }
 
     /// Change de cible sans à-coup, avec une impulsion.
-    fn aim(&mut self, now: f64, target: f32, law: Law, kick: f32) {
-        let (gap, speed) = self.state(now);
+    fn retarget(&mut self, now: f64, target: f32, law: SpringLaw, kick: f32) {
+        let (gap, speed) = self.gap_and_speed(now);
         *self = Self {
             target,
             gap: gap + self.target - target,
@@ -138,8 +146,8 @@ impl Swing {
     }
 
     /// Impulsion à venir dans `delay` ; tout de suite si le ressort bouge déjà.
-    fn kick(&mut self, now: f64, delay: f64, law: Law, speed: f32, tolerance: f32) {
-        if self.settled(now, tolerance) {
+    fn push(&mut self, now: f64, delay: f64, law: SpringLaw, speed: f32, tolerance: f32) {
+        if self.is_settled(now, tolerance) {
             *self = Self {
                 target: self.target,
                 gap: 0.0,
@@ -148,7 +156,7 @@ impl Swing {
                 law,
             };
         } else {
-            self.aim(now, self.target, law, speed);
+            self.retarget(now, self.target, law, speed);
         }
     }
 }
@@ -159,43 +167,43 @@ const LEVEL_REST: f32 = 0.01;
 
 /// Ce qui écarte une carte de son état posé.
 #[derive(Clone, Copy, Debug)]
-struct Body {
-    x: Swing,
-    y: Swing,
-    scale: Swing,
-    raise: Swing,
+struct CardSprings {
+    x: Spring,
+    y: Spring,
+    scale: Spring,
+    raise: Spring,
     /// Écart entre le pointeur et la trame tant qu'on tient la carte : elle le suit exactement.
     drift: Vec2,
     held: bool,
 }
 
-impl Body {
+impl CardSprings {
     const REST: Self = Self {
-        x: Swing::still(0.0),
-        y: Swing::still(0.0),
-        scale: Swing::still(1.0),
-        raise: Swing::still(0.0),
+        x: Spring::at_rest(0.0),
+        y: Spring::at_rest(0.0),
+        scale: Spring::at_rest(1.0),
+        raise: Spring::at_rest(0.0),
         drift: Vec2::ZERO,
         held: false,
     };
 
-    fn moving(&self, now: f64) -> bool {
-        !(self.x.settled(now, OFFSET_REST)
-            && self.y.settled(now, OFFSET_REST)
-            && self.scale.settled(now, SCALE_REST)
-            && self.raise.settled(now, LEVEL_REST))
+    fn is_moving(&self, now: f64) -> bool {
+        !(self.x.is_settled(now, OFFSET_REST)
+            && self.y.is_settled(now, OFFSET_REST)
+            && self.scale.is_settled(now, SCALE_REST)
+            && self.raise.is_settled(now, LEVEL_REST))
     }
 
     /// Part de `by` plus loin, pour revenir à sa place.
-    fn slide(&mut self, now: f64, by: Vec2) {
+    fn slide_from(&mut self, now: f64, by: Vec2) {
         let by = if by.length() > MAX_SLIDE {
             by.normalized() * MAX_SLIDE
         } else {
             by
         };
-        for (swing, by) in [(&mut self.x, by.x), (&mut self.y, by.y)] {
-            swing.aim(now, 0.0, SLIDE, 0.0);
-            swing.gap += by;
+        for (spring, by) in [(&mut self.x, by.x), (&mut self.y, by.y)] {
+            spring.retarget(now, 0.0, SLIDE, 0.0);
+            spring.gap += by;
         }
     }
 }
@@ -222,7 +230,7 @@ impl Pose {
 #[derive(Clone, Copy, Debug)]
 pub struct Wave {
     pub rect: Rect,
-    pub kind: Kind,
+    pub kind: NodeKind,
     /// De combien elle s'élargit, en unités du graphe.
     pub reach: f32,
     pub start: f64,
@@ -243,7 +251,7 @@ pub enum Burst {
 pub struct Sparks {
     pub burst: Burst,
     pub rect: Rect,
-    pub kind: Kind,
+    pub kind: NodeKind,
     pub count: u32,
     pub seed: u32,
     pub start: f64,
@@ -251,7 +259,7 @@ pub struct Sparks {
 
 /// Carte qui vient de quitter le graphe.
 #[derive(Clone, Copy, Debug)]
-pub struct Ghost {
+pub struct DepartedCard {
     /// Rang dans la scène des fantômes.
     pub rank: usize,
     /// Où elle en était au départ.
@@ -261,15 +269,15 @@ pub struct Ghost {
 }
 
 /// Cartes parties ensemble, encore peintes un instant.
-pub struct Ghosts {
+pub struct DepartedCards {
     pub scene: Box<Scene>,
-    pub cards: Vec<Ghost>,
+    pub cards: Vec<DepartedCard>,
     start: f64,
 }
 
-impl Ghosts {
+impl DepartedCards {
     pub fn progress(&self, now: f64) -> f32 {
-        ((now - self.start) / GHOST_TIME).clamp(0.0, 1.0) as f32
+        ((now - self.start) / DEPARTURE_TIME).clamp(0.0, 1.0) as f32
     }
 }
 
@@ -277,7 +285,7 @@ impl Ghosts {
 #[derive(Clone, Copy, Debug)]
 struct Glow {
     rect: Rect,
-    level: Swing,
+    level: Spring,
 }
 
 /// Carte telle que la scène la place.
@@ -285,7 +293,7 @@ struct Glow {
 pub struct Card {
     pub id: NodeId,
     pub rect: Rect,
-    pub kind: Kind,
+    pub kind: NodeKind,
 }
 
 /// Dépendance affichée et le nœud qu'elle atteint.
@@ -304,10 +312,10 @@ pub enum Landing {
 }
 
 /// Ce que l'image en cours sait des gestes et du graphe.
-pub struct Moment<'a> {
+pub struct EffectsFrame<'a> {
     pub now: f64,
     pub motion: bool,
-    pub effects: Effects,
+    pub effects: EffectsIntensity,
     pub graph: SystemId,
     /// Change dès qu'une carte arrive, part ou se déplace.
     pub revision: u64,
@@ -324,45 +332,45 @@ pub struct Moment<'a> {
 }
 
 #[derive(Default)]
-pub struct Flourishes {
+pub struct GestureEffects {
     graph: Option<SystemId>,
     revision: u64,
     known: HashMap<NodeId, Card>,
     arrows: HashSet<DependencyId>,
-    bodies: HashMap<NodeId, Body>,
+    springs: HashMap<NodeId, CardSprings>,
     held: Vec<NodeId>,
     waves: Vec<Wave>,
     sparks: Vec<Sparks>,
-    ghosts: Vec<Ghosts>,
+    departed: Vec<DepartedCards>,
     traces: HashMap<DependencyId, f64>,
     glow: Option<Glow>,
     /// Système où des cartes viennent d'être déposées, le temps qu'elles quittent ce graphe.
-    stored: Option<(SystemId, f64)>,
+    dropped_into: Option<(SystemId, f64)>,
     seed: u32,
     now: f64,
     motion: bool,
-    effects: Effects,
+    effects: EffectsIntensity,
     near: bool,
 }
 
-impl Flourishes {
+impl GestureEffects {
     /// Prend en compte l'image en cours. Cartes et flèches ne sont parcourues que si la scène a
     /// changé.
     pub fn update(
         &mut self,
-        moment: &Moment<'_>,
+        frame: &EffectsFrame<'_>,
         cards: impl Iterator<Item = Card>,
         arrows: impl Iterator<Item = Arrow>,
     ) {
-        self.now = moment.now;
-        self.motion = moment.motion;
-        self.effects = moment.effects;
-        self.near = moment.near;
-        let opened = self.graph != Some(moment.graph);
-        let changed = opened || self.revision != moment.revision;
-        self.graph = Some(moment.graph);
-        self.revision = moment.revision;
-        let still = !moment.motion || opened || moment.quiet;
+        self.now = frame.now;
+        self.motion = frame.motion;
+        self.effects = frame.effects;
+        self.near = frame.near;
+        let opened = self.graph != Some(frame.graph);
+        let changed = opened || self.revision != frame.revision;
+        self.graph = Some(frame.graph);
+        self.revision = frame.revision;
+        let still = !frame.motion || opened || frame.quiet;
         if still {
             self.clear();
         }
@@ -372,63 +380,63 @@ impl Flourishes {
             let known = std::mem::replace(&mut self.known, known);
             let arrows: Vec<Arrow> = arrows.collect();
             if !still {
-                self.compare(moment, &known, &arrows);
+                self.animate_changes(frame, &known, &arrows);
             }
             self.arrows = arrows.iter().map(|a| a.id).collect();
             let known = &self.known;
-            self.bodies.retain(|id, _| known.contains_key(id));
+            self.springs.retain(|id, _| known.contains_key(id));
         }
-        if moment.motion {
-            self.follow_hand(moment);
-            self.light_grid(moment);
+        if frame.motion {
+            self.update_held_cards(frame);
+            self.update_grid_glow(frame);
         }
     }
 
     /// Oublie tout mouvement : chaque carte est à sa place.
     fn clear(&mut self) {
-        self.bodies.clear();
+        self.springs.clear();
         self.held.clear();
         self.waves.clear();
         self.sparks.clear();
-        self.ghosts.clear();
+        self.departed.clear();
         self.traces.clear();
         self.glow = None;
-        self.stored = None;
+        self.dropped_into = None;
     }
 
     /// Les textes déjà mis en forme ne valent plus rien (atlas, couleurs).
-    pub fn drop_ghosts(&mut self) {
-        self.ghosts.clear();
+    pub fn forget_departed(&mut self) {
+        self.departed.clear();
     }
 
     fn expire(&mut self) {
         let now = self.now;
-        self.bodies.retain(|_, b| b.held || b.moving(now));
+        self.springs.retain(|_, b| b.held || b.is_moving(now));
         self.waves.retain(|w| now < w.start + WAVE_TIME);
         self.sparks.retain(|s| now < s.start + BURST_TIME);
-        self.ghosts.retain(|g| now < g.start + GHOST_TIME);
+        self.departed.retain(|g| now < g.start + DEPARTURE_TIME);
         self.traces.retain(|_, start| now < *start + TRACE_TIME);
     }
 
-    fn decorates(&self) -> bool {
-        self.near && self.effects != Effects::None
+    fn shows_decorations(&self) -> bool {
+        self.near && self.effects != EffectsIntensity::None
     }
 
     /// Plus fort avec des effets généreux.
     fn strength(&self) -> f32 {
         match self.effects {
-            Effects::None => 0.0,
-            Effects::Light => 1.0,
-            Effects::Generous => 1.6,
+            EffectsIntensity::None => 0.0,
+            EffectsIntensity::Light => 1.0,
+            EffectsIntensity::Generous => 1.6,
         }
     }
 
     // --- Tenir et poser ---
 
-    fn follow_hand(&mut self, moment: &Moment<'_>) {
+    fn update_held_cards(&mut self, frame: &EffectsFrame<'_>) {
         let now = self.now;
-        let few = moment.held.len() <= MANY_HELD;
-        let lifted = match moment.held {
+        let few = frame.held.len() <= MANY_HELD;
+        let lifted = match frame.held {
             [first, ..] if !few => std::slice::from_ref(first),
             held => held,
         };
@@ -436,68 +444,75 @@ impl Flourishes {
             if lifted.contains(&id) {
                 continue;
             }
-            if let Some(body) = self.bodies.get_mut(&id) {
-                body.held = false;
-                let drift = std::mem::take(&mut body.drift);
-                body.slide(now, drift);
-                body.scale.aim(now, 1.0, TOUCH, 0.0);
-                body.raise.aim(now, 0.0, CALM, 0.0);
+            if let Some(springs) = self.springs.get_mut(&id) {
+                springs.held = false;
+                let drift = std::mem::take(&mut springs.drift);
+                springs.slide_from(now, drift);
+                springs.scale.retarget(now, 1.0, TOUCH, 0.0);
+                springs.raise.retarget(now, 0.0, CALM, 0.0);
             }
-            if moment.landing == Some(Landing::Here) {
-                self.land(id);
+            if frame.landing == Some(Landing::Here) {
+                self.bounce_on_landing(id);
             }
         }
-        if let Some(Landing::Into(into)) = moment.landing {
-            self.stored = Some((into, now));
+        if let Some(Landing::Into(into)) = frame.landing {
+            self.dropped_into = Some((into, now));
         }
         for id in lifted {
             let Some(card) = self.known.get(id) else {
                 continue;
             };
-            let body = self.bodies.entry(*id).or_insert(Body::REST);
+            let springs = self.springs.entry(*id).or_insert(CardSprings::REST);
             // Une grande sélection s'accroche à la trame d'un bloc.
-            body.drift = if few { moment.drift } else { Vec2::ZERO };
-            if !body.held {
-                body.held = true;
+            springs.drift = if few { frame.drift } else { Vec2::ZERO };
+            if !springs.held {
+                springs.held = true;
                 // Quelques pixels au plus, même pour une grande carte.
                 let grow = f32::min(0.04, 11.0 / longest(card.rect));
-                body.scale.aim(now, 1.0 + grow, TOUCH, 0.0);
-                body.raise.aim(now, 1.0, CALM, 0.0);
+                springs.scale.retarget(now, 1.0 + grow, TOUCH, 0.0);
+                springs.raise.retarget(now, 1.0, CALM, 0.0);
             }
         }
         self.held = lifted.to_vec();
     }
 
     /// « Poc » : un petit écrasement, un rebond, une onde, un peu de poussière.
-    fn land(&mut self, id: NodeId) {
+    fn bounce_on_landing(&mut self, id: NodeId) {
         let Some(card) = self.known.get(&id).copied() else {
             return;
         };
-        if let Some(body) = self.bodies.get_mut(&id) {
-            body.scale.aim(self.now, 1.0, TOUCH, -2.3 * heft(card.rect));
+        if let Some(springs) = self.springs.get_mut(&id) {
+            springs
+                .scale
+                .retarget(self.now, 1.0, TOUCH, -2.3 * size_factor(card.rect));
         }
-        self.wave(card, 14.0, 0.0);
-        self.burst(Burst::Dust, card, 8);
-        self.shake(card, 130.0);
+        self.add_wave(card, 14.0, 0.0);
+        self.add_sparks(Burst::Dust, card, 8);
+        self.shake_neighbours(card, 130.0);
     }
 
     // --- Ce qui a changé dans le graphe ---
 
     /// Rapproche le graphe de ce qu'il était : `before`.
-    fn compare(&mut self, moment: &Moment<'_>, before: &HashMap<NodeId, Card>, arrows: &[Arrow]) {
+    fn animate_changes(
+        &mut self,
+        frame: &EffectsFrame<'_>,
+        before: &HashMap<NodeId, Card>,
+        arrows: &[Arrow],
+    ) {
         let now = self.now;
         let mut fresh = Vec::new();
         for card in self.known.values() {
             match before.get(&card.id) {
                 None => fresh.push(*card),
-                Some(was) if was.rect.min != card.rect.min && !moment.held.contains(&card.id) => {
-                    let body = self.bodies.entry(card.id).or_insert(Body::REST);
-                    body.slide(now, was.rect.min - card.rect.min);
+                Some(was) if was.rect.min != card.rect.min && !frame.held.contains(&card.id) => {
+                    let springs = self.springs.entry(card.id).or_insert(CardSprings::REST);
+                    springs.slide_from(now, was.rect.min - card.rect.min);
                 }
                 Some(_) => {}
             }
         }
-        if moment.gesture {
+        if frame.gesture {
             return;
         }
         // De haut en bas et de gauche à droite, comme leur apparition.
@@ -506,62 +521,61 @@ impl Flourishes {
             key(a).total_cmp(&key(b)).then(a.id.cmp(&b.id))
         });
         if fresh.len() <= FEW_NEW {
-            fresh.iter().for_each(|card| self.pop(*card));
+            fresh.iter().for_each(|card| self.spring_in(*card));
             if let [card] = fresh[..] {
-                self.shake(card, 100.0);
+                self.shake_neighbours(card, 100.0);
             }
         } else {
             for (i, card) in fresh.iter().take(BATCH_WAVES).enumerate() {
-                self.wave(*card, 10.0, 0.05 * i as f64);
+                self.add_wave(*card, 10.0, 0.05 * i as f64);
             }
         }
-        let new = || arrows.iter().filter(|a| !self.arrows.contains(&a.id));
-        let count = new().count();
-        if count > MAX_TRACES {
+        let is_new = |a: &&Arrow| !self.arrows.contains(&a.id);
+        let traces: Vec<Arrow> = arrows.iter().filter(is_new).copied().collect();
+        if traces.len() > MAX_TRACES {
             return;
         }
-        let traces: Vec<Arrow> = new().copied().collect();
         self.traces.extend(traces.iter().map(|a| (a.id, now)));
         // Une flèche tracée seule touche sa cible ; revenue avec sa carte, elle reste discrète.
         if let ([arrow], true) = (&traces[..], fresh.is_empty())
             && let Some(card) = self.known.get(&arrow.to)
         {
-            self.receive(*card, ARRIVAL);
+            self.pulse_on_arrival(*card, ARRIVAL);
         }
     }
 
     /// La carte jaillit et dépasse un peu sa taille.
-    fn pop(&mut self, card: Card) {
-        let heft = heft(card.rect);
-        let body = self.bodies.entry(card.id).or_insert(Body::REST);
-        body.scale = Swing {
+    fn spring_in(&mut self, card: Card) {
+        let size_factor = size_factor(card.rect);
+        let springs = self.springs.entry(card.id).or_insert(CardSprings::REST);
+        springs.scale = Spring {
             target: 1.0,
-            gap: -0.5 * heft,
-            speed: 2.0 * heft,
+            gap: -0.5 * size_factor,
+            speed: 2.0 * size_factor,
             since: self.now,
             law: POP,
         };
-        self.wave(card, 24.0, 0.03);
-        self.burst(Burst::Crown, card, 14);
+        self.add_wave(card, 24.0, 0.03);
+        self.add_sparks(Burst::Crown, card, 14);
     }
 
     /// Une carte reçoit quelque chose : une flèche, ou d'autres cartes.
-    fn receive(&mut self, card: Card, delay: f64) {
-        let body = self.bodies.entry(card.id).or_insert(Body::REST);
-        let speed = 0.8 * heft(card.rect);
-        (body.scale).kick(self.now, delay, TOUCH, speed, SCALE_REST);
-        self.wave(card, 10.0, delay);
+    fn pulse_on_arrival(&mut self, card: Card, delay: f64) {
+        let springs = self.springs.entry(card.id).or_insert(CardSprings::REST);
+        let speed = 0.8 * size_factor(card.rect);
+        (springs.scale).push(self.now, delay, TOUCH, speed, SCALE_REST);
+        self.add_wave(card, 10.0, delay);
     }
 
     /// Cartes qui viennent de quitter le graphe, à annoncer avant [`Self::update`]. `exists` : la
     /// carte vit encore, ailleurs.
-    pub fn depart(&mut self, scene: Box<Scene>, now: f64, exists: impl Fn(NodeId) -> bool) {
+    pub fn add_departed(&mut self, scene: Box<Scene>, now: f64, exists: impl Fn(NodeId) -> bool) {
         // Un dépôt refusé ne doit pas attirer une suppression plus tardive.
-        let into = (self.stored.take())
-            .filter(|(_, since)| now - since < GHOST_TIME)
+        let into = (self.dropped_into.take())
+            .filter(|(_, since)| now - since < DEPARTURE_TIME)
             .and_then(|(into, _)| self.known.get(&NodeId::System(into)).copied());
         let count = scene.rects.len();
-        if !self.motion || count == 0 || count > MAX_GHOSTS {
+        if !self.motion || count == 0 || count > MAX_DEPARTED {
             return;
         }
         self.now = now;
@@ -574,18 +588,18 @@ impl Flourishes {
                     rect: scene.rects[rank],
                     kind: node.kind(),
                 };
-                self.burst(Burst::Inward, card, 10);
+                self.add_sparks(Burst::Inward, card, 10);
             }
-            cards.push(Ghost {
+            cards.push(DepartedCard {
                 rank,
                 pose: self.pose(node.id),
                 goal: into.filter(|_| away).map(|c| c.rect.center()),
             });
         }
         if let Some(card) = into {
-            self.receive(card, GHOST_TIME * 0.8);
+            self.pulse_on_arrival(card, DEPARTURE_TIME * 0.8);
         }
-        self.ghosts.push(Ghosts {
+        self.departed.push(DepartedCards {
             scene,
             cards,
             start: now,
@@ -594,42 +608,38 @@ impl Flourishes {
 
     // --- Effets ---
 
-    fn wave(&mut self, card: Card, reach: f32, delay: f64) {
-        if !self.decorates() {
+    fn add_wave(&mut self, card: Card, reach: f32, delay: f64) {
+        if !self.shows_decorations() {
             return;
         }
-        if self.waves.len() >= MAX_WAVES {
-            self.waves.remove(0);
-        }
-        self.waves.push(Wave {
+        let wave = Wave {
             rect: card.rect,
             kind: card.kind,
             reach: reach * self.strength(),
             start: self.now + delay,
-        });
+        };
+        push_dropping_oldest(&mut self.waves, MAX_WAVES, wave);
     }
 
-    fn burst(&mut self, burst: Burst, card: Card, count: u32) {
-        if !self.decorates() {
+    fn add_sparks(&mut self, burst: Burst, card: Card, count: u32) {
+        if !self.shows_decorations() {
             return;
         }
-        if self.sparks.len() >= MAX_BURSTS {
-            self.sparks.remove(0);
-        }
         self.seed = self.seed.wrapping_add(1);
-        self.sparks.push(Sparks {
+        let sparks = Sparks {
             burst,
             rect: card.rect,
             kind: card.kind,
             count: (count as f32 * self.strength()) as u32,
             seed: self.seed,
             start: self.now,
-        });
+        };
+        push_dropping_oldest(&mut self.sparks, MAX_BURSTS, sparks);
     }
 
     /// Fait frémir les cartes proches, d'autant moins et plus tard qu'elles sont loin.
-    fn shake(&mut self, source: Card, speed: f32) {
-        if !self.decorates() {
+    fn shake_neighbours(&mut self, source: Card, speed: f32) {
+        if !self.shows_decorations() {
             return;
         }
         let mut near: Vec<(f32, Card)> = (self.known.values())
@@ -643,32 +653,32 @@ impl Flourishes {
             let away = (card.rect.center() - source.rect.center()).normalized();
             let push = away * force * (1.0 - distance / SHAKE_REACH);
             let delay = f64::from(distance / SHAKE_SPEED);
-            let body = self.bodies.entry(card.id).or_insert(Body::REST);
-            (body.x).kick(self.now, delay, SHIVER, push.x, OFFSET_REST);
-            (body.y).kick(self.now, delay, SHIVER, push.y, OFFSET_REST);
+            let springs = self.springs.entry(card.id).or_insert(CardSprings::REST);
+            (springs.x).push(self.now, delay, SHIVER, push.x, OFFSET_REST);
+            (springs.y).push(self.now, delay, SHIVER, push.y, OFFSET_REST);
         }
     }
 
-    fn light_grid(&mut self, moment: &Moment<'_>) {
+    fn update_grid_glow(&mut self, frame: &EffectsFrame<'_>) {
         let now = self.now;
-        let card = (moment.held.first())
-            .filter(|_| self.decorates())
+        let card = (frame.held.first())
+            .filter(|_| self.shows_decorations())
             .and_then(|id| self.known.get(id));
         if let Some(card) = card {
-            let rect = card.rect.translate(moment.drift);
+            let rect = card.rect.translate(frame.drift);
             let glow = self.glow.get_or_insert(Glow {
                 rect,
-                level: Swing::still(0.0),
+                level: Spring::at_rest(0.0),
             });
             glow.rect = rect;
             if glow.level.target != 1.0 {
-                glow.level.aim(now, 1.0, CALM, 0.0);
+                glow.level.retarget(now, 1.0, CALM, 0.0);
             }
         } else if let Some(glow) = &mut self.glow {
             if glow.level.target != 0.0 {
-                glow.level.aim(now, 0.0, CALM, 0.0);
+                glow.level.retarget(now, 0.0, CALM, 0.0);
             }
-            if glow.level.settled(now, LEVEL_REST) {
+            if glow.level.is_settled(now, LEVEL_REST) {
                 self.glow = None;
             }
         }
@@ -677,18 +687,18 @@ impl Flourishes {
     // --- Lecture ---
 
     pub fn pose(&self, id: NodeId) -> Pose {
-        let Some(body) = self.bodies.get(&id) else {
+        let Some(springs) = self.springs.get(&id) else {
             return Pose::REST;
         };
         let now = self.now;
         let slid = vec2(
-            body.x.value(now, OFFSET_REST),
-            body.y.value(now, OFFSET_REST),
+            springs.x.value(now, OFFSET_REST),
+            springs.y.value(now, OFFSET_REST),
         );
         Pose {
-            offset: body.drift + slid,
-            scale: body.scale.value(now, SCALE_REST).max(0.05),
-            held: body.raise.value(now, LEVEL_REST).max(0.0),
+            offset: springs.drift + slid,
+            scale: springs.scale.value(now, SCALE_REST).max(0.05),
+            held: springs.raise.value(now, LEVEL_REST).max(0.0),
         }
     }
 
@@ -701,8 +711,8 @@ impl Flourishes {
         (self.sparks.iter()).filter_map(|s| Some((s, progress(self.now, s.start, BURST_TIME)?)))
     }
 
-    pub fn ghosts_mut(&mut self) -> &mut [Ghosts] {
-        &mut self.ghosts
+    pub fn departed_mut(&mut self) -> &mut [DepartedCards] {
+        &mut self.departed
     }
 
     /// Flèches en train de se tracer, et la part déjà tracée.
@@ -728,15 +738,23 @@ impl Flourishes {
     }
 
     /// Quelque chose bouge encore : il faut une autre image.
-    pub fn busy(&self) -> bool {
+    pub fn is_running(&self) -> bool {
         let now = self.now;
         !self.waves.is_empty()
             || !self.sparks.is_empty()
-            || !self.ghosts.is_empty()
+            || !self.departed.is_empty()
             || !self.traces.is_empty()
-            || self.bodies.values().any(|b| b.moving(now))
-            || (self.glow.as_ref()).is_some_and(|g| !g.level.settled(now, LEVEL_REST))
+            || self.springs.values().any(|b| b.is_moving(now))
+            || (self.glow.as_ref()).is_some_and(|g| !g.level.is_settled(now, LEVEL_REST))
     }
+}
+
+/// Ajoute à une liste bornée : le plus ancien laisse sa place.
+pub fn push_dropping_oldest<T>(list: &mut Vec<T>, max: usize, new: T) {
+    if list.len() >= max {
+        list.remove(0);
+    }
+    list.push(new);
 }
 
 /// Avancée de 0 à 1 ; `None` avant le départ et après la fin.
@@ -750,7 +768,7 @@ fn longest(rect: Rect) -> f32 {
 }
 
 /// Les grandes cartes bougent moins, en proportion : le même geste pour l'œil.
-fn heft(rect: Rect) -> f32 {
+fn size_factor(rect: Rect) -> f32 {
     (240.0 / longest(rect)).clamp(0.3, 1.0)
 }
 
@@ -768,12 +786,12 @@ mod tests {
     use egui::pos2;
 
     struct World {
-        play: Flourishes,
+        play: GestureEffects,
         graph: SystemId,
         cards: Vec<Card>,
         arrows: Vec<Arrow>,
         revision: u64,
-        effects: Effects,
+        effects: EffectsIntensity,
         motion: bool,
         near: bool,
         quiet: bool,
@@ -786,7 +804,7 @@ mod tests {
         Card {
             id: NodeId::System(SystemId::new()),
             rect: Rect::from_min_size(pos2(x, 0.0), vec2(240.0, 120.0)),
-            kind: Kind::System(SystemKind::Standard),
+            kind: NodeKind::System(SystemKind::Standard),
         }
     }
 
@@ -794,12 +812,12 @@ mod tests {
         /// Graphe déjà ouvert et posé.
         fn new(count: usize) -> Self {
             let mut world = Self {
-                play: Flourishes::default(),
+                play: GestureEffects::default(),
                 graph: SystemId::new(),
                 cards: (0..count).map(|i| card(i as f32 * 300.0)).collect(),
                 arrows: Vec::new(),
                 revision: 1,
-                effects: Effects::Light,
+                effects: EffectsIntensity::Light,
                 motion: true,
                 near: true,
                 quiet: false,
@@ -807,16 +825,16 @@ mod tests {
                 held: Vec::new(),
                 drift: Vec2::ZERO,
             };
-            world.frame(0.0);
+            world.show_at(0.0);
             world
         }
 
-        fn frame(&mut self, now: f64) {
+        fn show_at(&mut self, now: f64) {
             self.release(now, None);
         }
 
         fn release(&mut self, now: f64, landing: Option<Landing>) {
-            let moment = Moment {
+            let frame = EffectsFrame {
                 now,
                 motion: self.motion,
                 effects: self.effects,
@@ -830,7 +848,7 @@ mod tests {
                 quiet: self.quiet,
             };
             let (cards, arrows) = (self.cards.iter().copied(), self.arrows.iter().copied());
-            self.play.update(&moment, cards, arrows);
+            self.play.update(&frame, cards, arrows);
         }
 
         fn pose(&self, i: usize) -> Pose {
@@ -858,34 +876,34 @@ mod tests {
 
     #[test]
     fn a_swing_ends_on_its_target_whatever_the_frame_rate() {
-        let mut swing = Swing::still(1.0);
-        swing.aim(0.0, 2.0, TOUCH, 3.0);
-        assert!((swing.value(0.0, 0.001) - 1.0).abs() < 1e-5);
+        let mut spring = Spring::at_rest(1.0);
+        spring.retarget(0.0, 2.0, TOUCH, 3.0);
+        assert!((spring.value(0.0, 0.001) - 1.0).abs() < 1e-5);
         // Une seule image de 200 ms ou douze petites : la même place.
-        let long = swing.value(0.2, 0.001);
-        let mut steps = swing;
+        let long = spring.value(0.2, 0.001);
+        let mut steps = spring;
         for k in 1..=12 {
-            steps.aim(f64::from(k) / 60.0, 2.0, TOUCH, 0.0);
+            steps.retarget(f64::from(k) / 60.0, 2.0, TOUCH, 0.0);
         }
         assert!((steps.value(0.2, 0.001) - long).abs() < 1e-3);
-        assert_eq!(swing.value(2.0, 0.001), 2.0);
-        assert!(swing.settled(2.0, 0.001));
+        assert_eq!(spring.value(2.0, 0.001), 2.0);
+        assert!(spring.is_settled(2.0, 0.001));
     }
 
     #[test]
     fn a_swing_changes_course_without_a_jump() {
-        let mut swing = Swing::still(0.0);
-        swing.aim(0.0, 10.0, SLIDE, 0.0);
-        let (before, speed) = (swing.value(0.05, 0.01), swing.state(0.05).1);
-        swing.aim(0.05, -4.0, SLIDE, 0.0);
-        assert!((swing.value(0.05, 0.01) - before).abs() < 1e-3);
-        assert!((swing.state(0.05).1 - speed).abs() < 1e-2);
+        let mut spring = Spring::at_rest(0.0);
+        spring.retarget(0.0, 10.0, SLIDE, 0.0);
+        let (before, speed) = (spring.value(0.05, 0.01), spring.gap_and_speed(0.05).1);
+        spring.retarget(0.05, -4.0, SLIDE, 0.0);
+        assert!((spring.value(0.05, 0.01) - before).abs() < 1e-3);
+        assert!((spring.gap_and_speed(0.05).1 - speed).abs() < 1e-2);
     }
 
     #[test]
     fn a_graph_opens_without_waves_nor_sparks() {
         let w = World::new(200);
-        assert!(!w.play.busy());
+        assert!(!w.play.is_running());
     }
 
     #[test]
@@ -893,14 +911,14 @@ mod tests {
         let mut w = World::new(3);
         w.take(1);
         w.drift = vec2(3.0, -2.0);
-        w.frame(1.0);
-        assert!(w.play.busy() && w.play.glow().is_some());
-        w.frame(2.0);
+        w.show_at(1.0);
+        assert!(w.play.is_running() && w.play.glow().is_some());
+        w.show_at(2.0);
         let held = w.pose(1);
         assert!((held.scale - 1.04).abs() < 1e-3 && held.held == 1.0);
         assert_eq!(held.offset, vec2(3.0, -2.0));
         // Tenue sans bouger : plus rien à redessiner.
-        assert!(!w.play.busy());
+        assert!(!w.play.is_running());
 
         w.put(3.0);
         // Aucun saut au relâchement, même après une longue pause.
@@ -909,60 +927,60 @@ mod tests {
         assert_eq!(w.play.sparks().count(), 1);
         let mut least = 1.0_f32;
         for k in 1..90 {
-            w.frame(3.0 + f64::from(k) / 60.0);
+            w.show_at(3.0 + f64::from(k) / 60.0);
             least = least.min(w.pose(1).scale);
         }
         assert!(least < 0.985 && least > 0.93, "{least}");
         assert_eq!(w.pose(1), Pose::REST);
-        assert!(!w.play.busy() && w.play.glow().is_none());
+        assert!(!w.play.is_running() && w.play.glow().is_none());
     }
 
     #[test]
     fn neighbours_shiver_a_few_pixels_and_the_far_ones_do_not() {
         let mut w = World::new(6);
         w.take(0);
-        w.frame(1.0);
+        w.show_at(1.0);
         w.put(1.5);
         let mut most = [0.0_f32; 6];
         for k in 1..90 {
-            w.frame(1.5 + f64::from(k) / 60.0);
+            w.show_at(1.5 + f64::from(k) / 60.0);
             for (i, most) in most.iter_mut().enumerate() {
                 *most = most.max(w.pose(i).offset.length());
             }
         }
         assert!(most[1] > 1.0 && most[1] < 8.0, "{most:?}");
         assert_eq!(most[4], 0.0);
-        assert!(!w.play.busy());
+        assert!(!w.play.is_running());
     }
 
     #[test]
     fn a_created_card_pops_past_its_size_with_one_wave() {
         let mut w = World::new(2);
         w.add(1);
-        w.frame(1.0);
+        w.show_at(1.0);
         assert!(w.pose(2).scale < 0.6);
         let mut most = 0.0_f32;
         for k in 1..90 {
-            w.frame(1.0 + f64::from(k) / 60.0);
+            w.show_at(1.0 + f64::from(k) / 60.0);
             most = most.max(w.pose(2).scale);
             assert!(w.play.waves().count() <= 1);
         }
         assert!(most > 1.02 && most < 1.1, "{most}");
-        assert!(!w.play.busy());
+        assert!(!w.play.is_running());
     }
 
     #[test]
     fn a_batch_stays_sober() {
         let mut w = World::new(2);
         w.add(200);
-        w.frame(1.0);
+        w.show_at(1.0);
         assert!(w.play.waves.len() <= BATCH_WAVES);
         assert!(w.play.sparks.is_empty());
         assert_eq!(w.pose(50), Pose::REST);
         // Des créations en rafale ne s'accumulent pas non plus.
         for k in 0..60 {
             w.add(1);
-            w.frame(2.0 + f64::from(k) / 60.0);
+            w.show_at(2.0 + f64::from(k) / 60.0);
             assert!(w.play.waves.len() <= MAX_WAVES && w.play.sparks.len() <= MAX_BURSTS);
         }
     }
@@ -972,8 +990,8 @@ mod tests {
         let mut w = World::new(40);
         w.held = w.cards.iter().map(|c| c.id).collect();
         w.gesture = true;
-        w.frame(1.0);
-        w.frame(2.0);
+        w.show_at(1.0);
+        w.show_at(2.0);
         assert!(w.pose(0).scale > 1.0);
         assert_eq!(w.pose(1), Pose::REST);
         w.put(3.0);
@@ -985,12 +1003,12 @@ mod tests {
         let mut w = World::new(2);
         w.cards[1].rect = w.cards[1].rect.translate(vec2(0.0, 80.0));
         w.revision += 1;
-        w.frame(1.0);
+        w.show_at(1.0);
         assert!((w.pose(1).offset - vec2(0.0, -80.0)).length() < 1e-3);
-        w.frame(1.1);
+        w.show_at(1.1);
         let left = -w.pose(1).offset.y;
         assert!(left > 5.0 && left < 75.0, "{left}");
-        w.frame(3.0);
+        w.show_at(3.0);
         assert_eq!(w.pose(1), Pose::REST);
     }
 
@@ -1003,29 +1021,29 @@ mod tests {
             to: w.cards[1].id,
         });
         w.revision += 1;
-        w.frame(1.0);
+        w.show_at(1.0);
         assert_eq!(w.play.traces().next(), Some((id, 0.0)));
         assert_eq!(w.play.waves().count(), 0, "la flèche n'est pas arrivée");
-        w.frame(1.25);
+        w.show_at(1.25);
         assert_eq!(w.play.waves().count(), 1);
         assert!(w.pose(1).scale > 1.0);
-        w.frame(3.0);
+        w.show_at(3.0);
         assert_eq!(w.play.traces().count(), 0);
-        assert!(!w.play.busy());
+        assert!(!w.play.is_running());
     }
 
     #[test]
     fn without_effects_only_the_cards_move() {
         let mut w = World::new(3);
-        w.effects = Effects::None;
+        w.effects = EffectsIntensity::None;
         w.take(1);
-        w.frame(1.0);
-        w.frame(1.3);
+        w.show_at(1.0);
+        w.show_at(1.3);
         assert!(w.pose(1).scale > 1.0);
         assert!(w.play.glow().is_none());
         w.put(2.0);
         w.add(1);
-        w.frame(2.05);
+        w.show_at(2.05);
         assert!(w.play.waves.is_empty() && w.play.sparks.is_empty());
         assert_eq!(w.pose(0), Pose::REST);
         assert!(w.pose(3).scale < 1.0);
@@ -1036,7 +1054,7 @@ mod tests {
         let mut w = World::new(3);
         w.near = false;
         w.add(1);
-        w.frame(1.0);
+        w.show_at(1.0);
         assert!(w.play.waves.is_empty() && w.play.sparks.is_empty());
     }
 
@@ -1048,13 +1066,13 @@ mod tests {
             w.quiet = motion;
             w.cards[0].rect = w.cards[0].rect.translate(vec2(90.0, 0.0));
             w.add(1);
-            w.frame(1.0);
-            assert!(!w.play.busy());
+            w.show_at(1.0);
+            assert!(!w.play.is_running());
             assert!((0..4).all(|i| w.pose(i) == Pose::REST));
             // Rien ne se rattrape plus tard.
             (w.motion, w.quiet) = (true, false);
-            w.frame(1.1);
-            assert!(!w.play.busy());
+            w.show_at(1.1);
+            assert!(!w.play.is_running());
         }
     }
 }

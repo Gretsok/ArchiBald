@@ -1,33 +1,15 @@
 //! De l'argument `<projet>` à un emplacement de base de données.
 
-use archibald_store::{Location, PostgresConfig};
-use std::path::PathBuf;
-
-/// Variable d'environnement qui fournit le mot de passe PostgreSQL quand l'adresse n'en contient
-/// pas : il n'apparaît alors ni dans l'historique du shell ni dans la liste des processus.
-pub const PASSWORD_VARIABLE: &str = "ARCHIBALD_PGPASSWORD";
-
-pub fn is_postgres_url(arg: &str) -> bool {
-    arg.starts_with("postgres://") || arg.starts_with("postgresql://")
-}
+use archibald_store::Location;
 
 /// Un fichier SQLite, ou une adresse `postgres://…`. L'erreur ne cite jamais l'adresse (elle peut
 /// contenir un mot de passe).
-pub fn parse_location(arg: &str, env_password: Option<&str>) -> Result<Location, String> {
-    if !is_postgres_url(arg) {
-        return Ok(Location::Sqlite(PathBuf::from(arg)));
-    }
-    let mut config = PostgresConfig::from_url(arg).map_err(|e| e.to_string())?;
-    if config.password.is_empty()
-        && let Some(password) = env_password
-    {
-        config.password = password.to_owned();
-    }
-    Ok(Location::Postgres(config))
+pub fn parse_location(argument: &str, password: Option<&str>) -> Result<Location, String> {
+    Location::from_argument(argument, password).map_err(|e| e.to_string())
 }
 
 /// Retire le mot de passe d'un texte d'erreur venu d'une bibliothèque.
-pub fn redact(text: &str, location: &Location) -> String {
+pub fn redact_password(text: &str, location: &Location) -> String {
     match location {
         Location::Postgres(config) if !config.password.is_empty() => {
             text.replace(&config.password, "***")
@@ -83,7 +65,7 @@ mod tests {
             panic!("valid url");
         };
         assert_eq!(
-            redact("login failed for topsecret", &location),
+            redact_password("login failed for topsecret", &location),
             "login failed for ***"
         );
     }

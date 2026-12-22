@@ -162,7 +162,7 @@ fn collection_types_name_every_class_they_hold() {
     assert_eq!(ty.depth(), 4);
     assert_eq!(TypeRef::Unspecified.depth(), 1);
     assert!(TypeSpec::default().classes().is_empty());
-    let freed = ty.without_class(a, "A");
+    let freed = ty.with_class_as_external(a, "A");
     let external = || TypeRef::External("A".into());
     assert_eq!(
         freed,
@@ -486,10 +486,10 @@ fn a_reference_resolves_to_its_target() {
     let other = f.system(f.root, "Autre");
     let place = f.system(f.root, "Ailleurs");
     let r = f.reference(place, target);
-    assert_eq!(f.project().resolve(r), target);
-    assert_eq!(f.project().resolve(target), target);
+    assert_eq!(f.project().reference_target_or_self(r), target);
+    assert_eq!(f.project().reference_target_or_self(target), target);
     let ghost = SystemId::new();
-    assert_eq!(f.project().resolve(ghost), ghost);
+    assert_eq!(f.project().reference_target_or_self(ghost), ghost);
 
     let mut system = f.project().system(r).expect("référence").clone();
     system.target = Some(other);
@@ -969,10 +969,10 @@ fn net_creates_a_target_before_its_references() {
     let order = |changes: &ChangeSet| -> Vec<EntityId> {
         changes.0.iter().filter_map(Change::entity_id).collect()
     };
-    let net = order(&log.net());
+    let net = order(&log.net_effect());
     let at = |id| net.iter().position(|e| *e == EntityId::System(id));
     assert!(at(target_id) < at(r_id));
-    let back = order(&log.net().inverse());
+    let back = order(&log.net_effect().inverse());
     let at = |id| back.iter().position(|e| *e == EntityId::System(id));
     assert!(at(r_id) < at(target_id));
 }

@@ -2,7 +2,7 @@
 //! défaut : jamais d'erreur au démarrage pour un réglage.
 
 use archibald_i18n::Lang;
-use archibald_sound::{Timbre, Tuning};
+use archibald_sound::{SoundSettings, Timbre};
 use archibald_store::{Location, PostgresConfig};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,7 +27,7 @@ pub enum ThemeChoice {
 impl ThemeChoice {
     pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
-    pub fn preference(self) -> egui::ThemePreference {
+    pub fn egui_preference(self) -> egui::ThemePreference {
         match self {
             Self::System => egui::ThemePreference::System,
             Self::Light => egui::ThemePreference::Light,
@@ -71,17 +71,17 @@ impl Motion {
 /// Ce que fait la molette de la souris sur le graphe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Wheel {
+pub enum WheelAction {
     #[default]
     Auto,
     Zoom,
     Pan,
 }
 
-impl Wheel {
+impl WheelAction {
     pub const ALL: [Self; 3] = [Self::Auto, Self::Zoom, Self::Pan];
 
-    pub fn mode(self) -> archibald_canvas::WheelMode {
+    pub fn canvas_mode(self) -> archibald_canvas::WheelMode {
         match self {
             Self::Auto => archibald_canvas::WheelMode::Auto,
             Self::Zoom => archibald_canvas::WheelMode::Zoom,
@@ -111,11 +111,11 @@ pub enum Effects {
 impl Effects {
     pub const ALL: [Self; 3] = [Self::None, Self::Light, Self::Generous];
 
-    pub fn level(self) -> archibald_canvas::Effects {
+    pub fn canvas_level(self) -> archibald_canvas::EffectsIntensity {
         match self {
-            Self::None => archibald_canvas::Effects::None,
-            Self::Light => archibald_canvas::Effects::Light,
-            Self::Generous => archibald_canvas::Effects::Generous,
+            Self::None => archibald_canvas::EffectsIntensity::None,
+            Self::Light => archibald_canvas::EffectsIntensity::Light,
+            Self::Generous => archibald_canvas::EffectsIntensity::Generous,
         }
     }
 
@@ -131,7 +131,7 @@ impl Effects {
 /// Ce que devient le graphe quand une IA, ou un autre poste, change le projet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum LiveChanges {
+pub enum OutsideChangesDisplay {
     /// Les changements se rejouent un par un.
     #[default]
     Replay,
@@ -139,7 +139,7 @@ pub enum LiveChanges {
     Direct,
 }
 
-impl LiveChanges {
+impl OutsideChangesDisplay {
     pub const ALL: [Self; 2] = [Self::Replay, Self::Direct];
 
     pub fn label_key(self) -> &'static str {
@@ -153,7 +153,7 @@ impl LiveChanges {
 /// Vitesse à laquelle les changements se rejouent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Speed {
+pub enum ReplaySpeed {
     Half,
     #[default]
     Normal,
@@ -161,7 +161,7 @@ pub enum Speed {
     Quadruple,
 }
 
-impl Speed {
+impl ReplaySpeed {
     pub const ALL: [Self; 4] = [Self::Half, Self::Normal, Self::Double, Self::Quadruple];
 
     pub fn factor(self) -> f64 {
@@ -186,7 +186,7 @@ impl Speed {
 /// Volumes proposés, en pour cent.
 pub const VOLUMES: [u8; 4] = [25, 50, 75, 100];
 
-pub fn timbre_key(timbre: Timbre) -> &'static str {
+pub fn timbre_label_key(timbre: Timbre) -> &'static str {
     match timbre {
         Timbre::Wood => "app.timbre_wood",
         Timbre::Bubble => "app.timbre_bubble",
@@ -228,7 +228,7 @@ impl From<&Location> for SavedLocation {
 
 impl SavedLocation {
     /// Emplacement lisible, sans secret.
-    pub fn display(&self) -> String {
+    pub fn readable_address(&self) -> String {
         match self {
             Self::Sqlite { path } => path.display().to_string(),
             Self::Postgres {
@@ -279,10 +279,10 @@ pub struct Settings {
     /// Taille de l'interface, en pour cent.
     pub ui_scale: u16,
     pub motion: Motion,
-    pub wheel: Wheel,
+    pub wheel: WheelAction,
     pub effects: Effects,
-    pub live: LiveChanges,
-    pub live_speed: Speed,
+    pub live: OutsideChangesDisplay,
+    pub live_speed: ReplaySpeed,
     /// Entrer tout seul dans la transaction où une IA se met à écrire.
     pub follow_ai: bool,
     /// Sons des gestes.
@@ -303,10 +303,10 @@ impl Default for Settings {
             lang: None,
             ui_scale: 100,
             motion: Motion::default(),
-            wheel: Wheel::default(),
+            wheel: WheelAction::default(),
             effects: Effects::default(),
-            live: LiveChanges::default(),
-            live_speed: Speed::default(),
+            live: OutsideChangesDisplay::default(),
+            live_speed: ReplaySpeed::default(),
             follow_ai: true,
             sound: true,
             volume: 50,
@@ -324,7 +324,7 @@ impl Settings {
             .ok()
             .and_then(|text| toml::from_str::<Self>(&text).ok())
             .unwrap_or_default()
-            .sanitized()
+            .with_valid_ranges()
     }
 
     /// Écriture atomique : un arrêt brutal laisse l'ancien fichier intact.
@@ -347,7 +347,8 @@ impl Settings {
         written
     }
 
-    fn sanitized(mut self) -> Self {
+    /// Le fichier se modifie à la main : une valeur folle ne doit pas rendre l'interface inutilisable.
+    fn with_valid_ranges(mut self) -> Self {
         self.ui_scale = self.ui_scale.clamp(UI_SCALES[0], 200);
         self.volume = self.volume.clamp(1, 100);
         self.window = self.window.filter(|w| {
@@ -362,7 +363,7 @@ impl Settings {
     }
 
     /// Place le projet en tête des récents, sans doublon.
-    pub fn remember(&mut self, name: &str, location: SavedLocation, now_ms: i64) {
+    pub fn add_recent(&mut self, name: &str, location: SavedLocation, now_ms: i64) {
         self.recents.retain(|r| r.location != location);
         let recent = Recent {
             name: name.to_owned(),
@@ -373,8 +374,8 @@ impl Settings {
         self.recents.truncate(MAX_RECENTS);
     }
 
-    pub fn tuning(&self) -> Tuning {
-        Tuning {
+    pub fn sound_tuning(&self) -> SoundSettings {
+        SoundSettings {
             volume: if self.sound { self.volume } else { 0 },
             timbre: self.timbre,
         }
@@ -396,7 +397,7 @@ pub fn system_lang() -> Lang {
 }
 
 /// Fichier de réglages de l'utilisateur ; `None` si le système n'indique aucun dossier personnel.
-pub fn default_path() -> Option<PathBuf> {
+pub fn user_settings_path() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "ArchiBald")
         .map(|d| d.config_dir().join("settings.toml"))
 }
@@ -425,10 +426,10 @@ mod tests {
             lang: Some(Lang::En),
             ui_scale: 150,
             motion: Motion::Reduced,
-            wheel: Wheel::Zoom,
+            wheel: WheelAction::Zoom,
             effects: Effects::Generous,
-            live: LiveChanges::Direct,
-            live_speed: Speed::Double,
+            live: OutsideChangesDisplay::Direct,
+            live_speed: ReplaySpeed::Double,
             follow_ai: false,
             sound: false,
             volume: 75,
@@ -436,9 +437,9 @@ mod tests {
             window: Some([1200.0, 800.0]),
             ..Settings::default()
         };
-        settings.remember("Boutique", (&remote()).into(), 42);
+        settings.add_recent("Boutique", (&remote()).into(), 42);
         let local = Location::Sqlite("C:\\a b\\x.archibald".into());
-        settings.remember("Local", (&local).into(), 43);
+        settings.add_recent("Local", (&local).into(), 43);
         settings.save(&path).unwrap();
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -471,11 +472,11 @@ mod tests {
         let mut settings = Settings::default();
         for i in 0..20 {
             let location = Location::Sqlite(format!("{i}.archibald").into());
-            settings.remember("p", (&location).into(), i);
+            settings.add_recent("p", (&location).into(), i);
         }
         assert_eq!(settings.recents.len(), MAX_RECENTS);
         let third = settings.recents[2].location.clone();
-        settings.remember("renommé", third, 99);
+        settings.add_recent("renommé", third, 99);
         assert_eq!(settings.recents.len(), MAX_RECENTS);
         assert_eq!(settings.recents[0].name, "renommé");
     }

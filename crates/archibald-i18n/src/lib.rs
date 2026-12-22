@@ -13,7 +13,7 @@ pub enum Lang {
     En,
 }
 
-macro_rules! sources {
+macro_rules! embedded_locale_files {
     ($code:literal) => {
         [
             include_str!(concat!("../locales/", $code, ".common.toml")),
@@ -25,7 +25,7 @@ macro_rules! sources {
     };
 }
 
-type Table = HashMap<String, String>;
+type Translations = HashMap<String, String>;
 
 impl Lang {
     pub const ALL: [Self; 2] = [Self::Fr, Self::En];
@@ -51,19 +51,19 @@ impl Lang {
         Self::ALL.into_iter().find(|l| l.code() == code)
     }
 
-    fn sources(self) -> [&'static str; 5] {
+    fn locale_files(self) -> [&'static str; 5] {
         match self {
-            Self::Fr => sources!("fr"),
-            Self::En => sources!("en"),
+            Self::Fr => embedded_locale_files!("fr"),
+            Self::En => embedded_locale_files!("en"),
         }
     }
 
-    fn table(self) -> &'static Table {
-        static TABLES: OnceLock<HashMap<Lang, Table>> = OnceLock::new();
+    fn translations(self) -> &'static Translations {
+        static TABLES: OnceLock<HashMap<Lang, Translations>> = OnceLock::new();
         let load = || {
             Self::ALL
                 .into_iter()
-                .map(|lang| (lang, parse(&lang.sources())))
+                .map(|lang| (lang, parse_locale_files(&lang.locale_files())))
                 .collect()
         };
         &TABLES.get_or_init(load)[&self]
@@ -71,7 +71,7 @@ impl Lang {
 
     /// Texte traduit. Une clé inconnue est rendue telle quelle, pour être visible sans planter.
     pub fn tr(self, key: &'static str) -> &'static str {
-        self.table().get(key).map_or(key, String::as_str)
+        self.translations().get(key).map_or(key, String::as_str)
     }
 
     /// Comme [`Lang::tr`], en remplaçant chaque `{nom}` par sa valeur. En une seule passe : une
@@ -98,11 +98,11 @@ impl Lang {
 }
 
 /// Chaque fichier est une suite de tables TOML ; la clé finale est `table.cle`.
-fn parse(sources: &[&str]) -> Table {
-    let mut out = Table::new();
-    for source in sources {
+fn parse_locale_files(files: &[&str]) -> Translations {
+    let mut out = Translations::new();
+    for file in files {
         let root: HashMap<String, HashMap<String, String>> =
-            toml::from_str(source).expect("embedded locale file is valid");
+            toml::from_str(file).expect("embedded locale file is valid");
         for (section, entries) in root {
             for (key, value) in entries {
                 let full = format!("{section}.{key}");
@@ -131,10 +131,10 @@ mod tests {
 
     #[test]
     fn every_language_has_the_same_keys_and_placeholders() {
-        let reference = Lang::Fr.table();
-        let keys = |t: &Table| t.keys().cloned().collect::<BTreeSet<_>>();
+        let reference = Lang::Fr.translations();
+        let keys = |t: &Translations| t.keys().cloned().collect::<BTreeSet<_>>();
         for lang in Lang::ALL {
-            let table = lang.table();
+            let table = lang.translations();
             let diff: Vec<_> = keys(reference)
                 .symmetric_difference(&keys(table))
                 .cloned()

@@ -1,17 +1,17 @@
 //! La barre de lecture, au bas du graphe, et la liste des changements qu'une IA ou un autre poste
-//! a faits (voir [`crate::live`]).
+//! a faits (voir [`crate::replay`]).
 
 use crate::{
     action::Action,
     icons::Icon,
-    live::{Line, Live},
     motion,
-    settings::Speed,
-    shortcuts::keys,
-    widgets::{self, Look},
+    replay::{ListedChange, Replay},
+    settings::ReplaySpeed,
+    shortcuts::shortcut_text,
+    widgets::{self, ButtonStyle},
 };
 use archibald_canvas::theme::{self, Palette, RADIUS_CARD, motion::ease_out};
-use archibald_core::{EntityId, StepKind};
+use archibald_core::{EntityId, StoryStepKind};
 use archibald_i18n::Lang;
 use egui::{
     Align2, Area, Context, FontId, Frame, Id, Label, Margin, Order, Pos2, Rect, RichText, Role,
@@ -19,71 +19,68 @@ use egui::{
     vec2,
 };
 
-const WIDTH: f32 = 720.0;
+const MAX_BAR_WIDTH: f32 = 720.0;
 /// En dessous, les boutons passent sous le texte.
-const ONE_ROW: f32 = 700.0;
+const ONE_ROW_MIN_WIDTH: f32 = 700.0;
 /// À partir de là, la liste s'ouvre d'elle-même : ailleurs, elle couvrirait ce qui se compose.
-const ROOMY: f32 = 1100.0;
+const AUTO_LIST_MIN_WIDTH: f32 = 1100.0;
 /// En dessous, les vitesses se rangent dans un menu.
-const NARROW: f32 = 480.0;
+const SPEED_MENU_MAX_WIDTH: f32 = 480.0;
 /// Écart avec le bord du graphe.
-const GAP: f32 = 16.0;
+const BOTTOM_GAP: f32 = 16.0;
 const LIST_WIDTH: f32 = 264.0;
 /// Hauteur de la liste quand elle tient sous le graphe, en petite fenêtre.
-const LOW_LIST: f32 = 150.0;
-const ROW: f32 = 32.0;
+const STACKED_LIST_HEIGHT: f32 = 150.0;
+const ROW_HEIGHT: f32 = 32.0;
 /// Le titre de la liste et ses marges.
-const HEAD: f32 = 60.0;
-const ARRIVAL: f32 = 0.35;
+const LIST_HEADER_HEIGHT: f32 = 60.0;
+const ARRIVAL_DURATION: f32 = 0.35;
 
 /// Ce que l'utilisateur a choisi de voir.
 #[derive(Default)]
-pub struct Panels {
+pub struct ChangeListVisibility {
     /// Liste pendant une lecture ; `None` : selon la place.
-    during: Option<bool>,
+    during_replay: Option<bool>,
     /// Liste relue une fois la barre partie.
-    after: bool,
+    after_replay: bool,
     /// Ligne vers laquelle la liste a déjà défilé.
-    scrolled: Option<usize>,
+    scrolled_to: Option<usize>,
 }
 
-impl Panels {
-    fn shows_list(&self, live: &Live, graph: Rect) -> bool {
-        if live.lines().is_empty() {
+impl ChangeListVisibility {
+    fn shows_list(&self, replay: &Replay, graph: Rect) -> bool {
+        if replay.changes().is_empty() {
             return false;
         }
-        if live.has_bar() {
-            self.during.unwrap_or(graph.width() >= ROOMY)
+        if replay.shows_bar() {
+            self.during_replay
+                .unwrap_or(graph.width() >= AUTO_LIST_MIN_WIDTH)
         } else {
-            self.after
+            self.after_replay
         }
     }
 
-    pub fn toggle(&mut self, live: &Live, graph: Rect) {
-        let shown = self.shows_list(live, graph);
-        if live.has_bar() {
-            self.during = Some(!shown);
+    pub fn toggle(&mut self, replay: &Replay, graph: Rect) {
+        let shown = self.shows_list(replay, graph);
+        if replay.shows_bar() {
+            self.during_replay = Some(!shown);
         } else {
-            self.after = !shown;
+            self.after_replay = !shown;
         }
-        self.scrolled = None;
+        self.scrolled_to = None;
     }
-}
-
-fn is_wide(graph: Rect) -> bool {
-    graph.width() >= ONE_ROW
 }
 
 /// Place laissée aux messages : leur milieu en bas, et leur largeur.
-pub struct Room {
-    pub bottom: Pos2,
-    pub width: f32,
+pub struct FreeSpace {
+    pub notice_bottom: Pos2,
+    pub notice_width: f32,
     /// Partie du graphe que rien ne recouvre, s'il y a quelque chose dessus.
-    pub clear: Option<Rect>,
+    pub uncovered: Option<Rect>,
 }
 
-pub struct View<'a> {
-    pub live: &'a Live,
+pub struct ReplayBar<'a> {
+    pub replay: &'a Replay,
     pub lang: Lang,
     /// Le graphe, qui porte la barre et la liste.
     pub graph: Rect,
@@ -91,63 +88,73 @@ pub struct View<'a> {
     pub exists: &'a dyn Fn(EntityId) -> bool,
 }
 
-impl View<'_> {
-    pub fn show(&self, ctx: &Context, panels: &mut Panels, out: &mut Vec<Action>) -> Room {
+impl ReplayBar<'_> {
+    pub fn show(
+        &self,
+        ctx: &Context,
+        list_visibility: &mut ChangeListVisibility,
+        out: &mut Vec<Action>,
+    ) -> FreeSpace {
         let mut floor = self.graph.bottom();
-        if self.live.has_bar() {
-            let bar = self.bar(ctx, panels, out);
+        if self.replay.shows_bar() {
+            let bar = self.bar(ctx, list_visibility, out);
             floor = bar.top();
         }
-        let mut room = Room {
-            bottom: pos2(self.graph.center().x, floor),
-            width: self.graph.width(),
-            clear: None,
+        let mut free = FreeSpace {
+            notice_bottom: pos2(self.graph.center().x, floor),
+            notice_width: self.graph.width(),
+            uncovered: None,
         };
-        let mut clear = self.graph.with_max_y(floor);
-        if panels.shows_list(self.live, self.graph) {
-            let list = if is_wide(self.graph) {
+        let mut uncovered = self.graph.with_max_y(floor);
+        if list_visibility.shows_list(self.replay, self.graph) {
+            let list = if self.graph.width() >= ONE_ROW_MIN_WIDTH {
                 let right = self.graph.right() - 14.0;
-                room.width -= LIST_WIDTH + 14.0;
-                room.bottom.x = self.graph.left() + room.width / 2.0;
-                clear.max.x = right - LIST_WIDTH;
+                free.notice_width -= LIST_WIDTH + 14.0;
+                free.notice_bottom.x = self.graph.left() + free.notice_width / 2.0;
+                uncovered.max.x = right - LIST_WIDTH;
                 let top = self.graph.top() + 14.0;
-                let needed = HEAD + self.live.lines().len() as f32 * ROW;
+                let needed = LIST_HEADER_HEIGHT + self.replay.changes().len() as f32 * ROW_HEIGHT;
                 Rect::from_min_max(
                     pos2(right - LIST_WIDTH, top),
                     pos2(right, (floor - 12.0).min(top + needed)),
                 )
             } else {
-                let height = LOW_LIST.min(self.graph.height() * 0.4);
+                let height = STACKED_LIST_HEIGHT.min(self.graph.height() * 0.4);
                 let list = Rect::from_min_max(
                     pos2(self.graph.left() + 12.0, floor - 8.0 - height),
                     pos2(self.graph.right() - 12.0, floor - 8.0),
                 );
-                room.bottom.y = list.top();
-                clear.max.y = list.top();
+                free.notice_bottom.y = list.top();
+                uncovered.max.y = list.top();
                 list
             };
-            self.list(ctx, list, panels, out);
+            self.change_list(ctx, list, list_visibility, out);
         }
-        room.clear = (clear != self.graph).then_some(clear);
-        room
+        free.uncovered = (uncovered != self.graph).then_some(uncovered);
+        free
     }
 
-    fn bar(&self, ctx: &Context, panels: &Panels, out: &mut Vec<Action>) -> Rect {
+    fn bar(
+        &self,
+        ctx: &Context,
+        list_visibility: &ChangeListVisibility,
+        out: &mut Vec<Action>,
+    ) -> Rect {
         let palette = Palette::of(ctx);
         let id = Id::unique("live-bar");
-        let width = WIDTH.min(self.graph.width() - 24.0);
-        let t = ease_out(motion::appear(ctx, id, ARRIVAL));
+        let width = MAX_BAR_WIDTH.min(self.graph.width() - 24.0);
+        let t = ease_out(motion::appearance_progress(ctx, id, ARRIVAL_DURATION));
         let area = Area::new(id)
             .order(Order::Middle)
             .pivot(Align2::CENTER_BOTTOM)
             // Sans hauteur de départ, elle serait infinie, et la barre posée nulle part.
             .default_size(vec2(width, 80.0))
-            .fixed_pos(self.graph.center_bottom() - vec2(0.0, GAP))
+            .fixed_pos(self.graph.center_bottom() - vec2(0.0, BOTTOM_GAP))
             .constrain(false);
         let shown = area.show(ctx, |ui| {
             ui.multiply_opacity(t);
             let rise = TSTransform::from_translation(vec2(0.0, 20.0 * (1.0 - t)));
-            motion::painted(ui, rise, |ui| {
+            motion::paint_transformed(ui, rise, |ui| {
                 card(palette)
                     .inner_margin(Margin {
                         left: 16,
@@ -157,7 +164,7 @@ impl View<'_> {
                     })
                     .show(ui, |ui| {
                         ui.set_width(width - 28.0);
-                        self.bar_content(ui, width, palette, panels, out);
+                        self.bar_content(ui, width, palette, list_visibility, out);
                     });
             });
         });
@@ -169,58 +176,74 @@ impl View<'_> {
         ui: &mut Ui,
         width: f32,
         palette: &Palette,
-        panels: &Panels,
+        list_visibility: &ChangeListVisibility,
         out: &mut Vec<Action>,
     ) {
         let whole = ui.max_rect();
-        if width >= ONE_ROW {
+        if width >= ONE_ROW_MIN_WIDTH {
             // Les boutons d'abord, à droite : le texte prend ce qui reste.
             let layout = egui::Layout::right_to_left(egui::Align::Center);
             ui.allocate_ui_with_layout(vec2(whole.width(), 40.0), layout, |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                self.controls(ui, true, false, panels, out);
+                self.buttons(ui, true, false, list_visibility, out);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    self.text(ui, palette);
+                    self.progress_text(ui, palette);
                 });
             });
         } else {
-            ui.horizontal(|ui| self.text(ui, palette));
+            ui.horizontal(|ui| self.progress_text(ui, palette));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                self.controls(ui, false, width < NARROW, panels, out);
+                self.buttons(
+                    ui,
+                    false,
+                    width < SPEED_MENU_MAX_WIDTH,
+                    list_visibility,
+                    out,
+                );
             });
         }
         let bottom = ui.min_rect().bottom() + 7.0;
         let track = Rect::from_x_y_ranges(whole.x_range(), bottom..=bottom + 3.0);
-        ui.painter().rect_filled(track, 1.5, palette.rule);
-        let (done, all) = (self.live.done(), self.live.lines().len().max(1));
-        let part = done as f32 / all as f32;
+        ui.painter().rect_filled(track, 1.5, palette.separator);
+        let (played, all) = (
+            self.replay.played_count(),
+            self.replay.changes().len().max(1),
+        );
+        let part = played as f32 / all as f32;
         let part = ui.ctx().animate_value_with_time(
             Id::unique("live-progress"),
             part,
-            if motion::enabled(ui.ctx()) { 0.25 } else { 0.0 },
+            if motion::are_animations_enabled(ui.ctx()) {
+                0.25
+            } else {
+                0.0
+            },
         );
         let filled = track.with_max_x(track.left() + track.width() * part);
         ui.painter().rect_filled(filled, 1.5, palette.accent);
     }
 
-    fn text(&self, ui: &mut Ui, palette: &Palette) {
-        let (live, lang) = (self.live, self.lang);
+    fn progress_text(&self, ui: &mut Ui, palette: &Palette) {
+        let (replay, lang) = (self.replay, self.lang);
         let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
         ui.painter()
             .circle_filled(dot.center(), 5.0, palette.accent);
         ui.add_space(2.0);
-        let current = live.lines().get(live.done()).filter(|_| live.is_playing());
-        let ai = live.is_by_ai();
+        let current = replay
+            .changes()
+            .get(replay.played_count())
+            .filter(|_| replay.is_playing());
+        let ai = replay.is_by_ai();
         let (title, spoken) = match current {
-            Some(line) => {
+            Some(change) => {
                 let (key, spoken) = if ai {
                     ("live.composing", "live.begins_ai")
                 } else {
                     ("live.received", "live.begins")
                 };
-                let name = line.text(lang);
+                let name = change.display_name(lang);
                 (lang.tr_with(key, &[("name", &name)]), lang.tr(spoken))
             }
             None => {
@@ -230,123 +253,135 @@ impl View<'_> {
         };
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            let font = FontId::new(14.5, theme::semibold());
+            let font = FontId::new(14.5, theme::semibold_font());
             let title = ui.add(Label::new(RichText::new(title).font(font)).truncate());
             // Le titre change à chaque étape : seuls le début et la fin sont annoncés.
             title.widget_info(|| WidgetInfo::labeled(Role::Label, true, spoken));
             ui.ctx().accesskit_node_builder(title.id, |node| {
                 node.set_live(egui::accesskit::Live::Polite);
             });
-            let all = live.lines().len();
+            let all = replay.changes().len();
             let mut text = if current.is_some() {
-                let (n, total) = (live.done().to_string(), all.to_string());
+                let (n, total) = (replay.played_count().to_string(), all.to_string());
                 lang.tr_with("live.progress", &[("n", &n), ("total", &total)])
             } else {
-                count(lang, all)
+                changes_count_text(lang, all)
             };
-            if live.is_paused() {
+            if replay.is_paused() {
                 text = lang.tr_with("live.paused", &[("progress", &text)]);
             }
-            ui.add(Label::new(widgets::small(ui, text)).truncate());
+            ui.add(Label::new(widgets::small_text(ui, text)).truncate());
         });
     }
 
     /// Les boutons, dans l'ordre de lecture ; `backwards` s'ils se posent de droite à gauche.
-    fn controls(
+    fn buttons(
         &self,
         ui: &mut Ui,
         backwards: bool,
         narrow: bool,
-        panels: &Panels,
+        list_visibility: &ChangeListVisibility,
         out: &mut Vec<Action>,
     ) {
-        let (live, lang) = (self.live, self.lang);
-        let playing = live.is_playing();
-        let mut order: Vec<Control> = Vec::new();
+        let (replay, lang) = (self.replay, self.lang);
+        let playing = replay.is_playing();
+        let mut order: Vec<BarButton> = Vec::new();
         if playing {
-            order.push(Control::Pause);
-            order.push(Control::Speed);
-            if !live.is_following() {
-                order.push(Control::Follow);
+            order.push(BarButton::Pause);
+            order.push(BarButton::Speed);
+            if !replay.is_following() {
+                order.push(BarButton::Follow);
             }
         }
-        order.push(Control::List);
+        order.push(BarButton::List);
         if playing {
-            order.push(Control::Skip);
+            order.push(BarButton::Skip);
         }
         if backwards {
             order.reverse();
         }
         for control in order {
             match control {
-                Control::Pause => {
-                    let key = if live.is_paused() {
+                BarButton::Pause => {
+                    let key = if replay.is_paused() {
                         "live.resume"
                     } else {
                         "live.pause"
                     };
-                    let shortcut = keys(ui.ctx(), lang, "keys.live_pause");
-                    let pause = widgets::button(ui, Look::Outline, None, lang.tr(key));
+                    let shortcut = shortcut_text(ui.ctx(), lang, "keys.live_pause");
+                    let pause = widgets::button(ui, ButtonStyle::Outline, None, lang.tr(key));
                     if pause.on_hover_text(shortcut).clicked() {
-                        out.push(Action::PauseLive);
+                        out.push(Action::ToggleReplayPause);
                     }
                 }
-                Control::Speed if narrow => {
-                    let name = lang.tr(live.speed().label_key());
-                    let button = widgets::button(ui, Look::Outline, Some(Icon::ChevronDown), name);
+                BarButton::Speed if narrow => {
+                    let name = lang.tr(replay.speed().label_key());
+                    let button =
+                        widgets::button(ui, ButtonStyle::Outline, Some(Icon::ChevronDown), name);
                     let label = format!("{}, {name}", lang.tr("live.speed"));
                     ui.ctx()
                         .accesskit_node_builder(button.id, |node| node.set_label(label));
                     widgets::show_menu(&button, |ui| {
-                        for speed in Speed::ALL {
-                            let selected = live.speed() == speed;
+                        for speed in ReplaySpeed::ALL {
+                            let selected = replay.speed() == speed;
                             if widgets::menu_choice(ui, lang.tr(speed.label_key()), selected) {
-                                out.push(Action::SetSpeed(speed));
+                                out.push(Action::SetReplaySpeed(speed));
                                 ui.close();
                             }
                         }
                     });
                 }
-                Control::Speed => {
-                    let options = Speed::ALL.map(|speed| (speed, lang.tr(speed.label_key())));
-                    let mut speed = live.speed();
+                BarButton::Speed => {
+                    let options = ReplaySpeed::ALL.map(|speed| (speed, lang.tr(speed.label_key())));
+                    let mut speed = replay.speed();
                     let id = Id::unique("live-speed");
                     let (changed, _) = widgets::segmented(ui, id, &mut speed, &options);
                     if changed {
-                        out.push(Action::SetSpeed(speed));
+                        out.push(Action::SetReplaySpeed(speed));
                     }
                 }
-                Control::Follow => {
-                    let follow = widgets::button(ui, Look::Outline, None, lang.tr("live.follow"));
+                BarButton::Follow => {
+                    let follow =
+                        widgets::button(ui, ButtonStyle::Outline, None, lang.tr("live.follow"));
                     if follow.on_hover_text(lang.tr("live.follow_help")).clicked() {
-                        out.push(Action::FollowLive);
+                        out.push(Action::FollowReplay);
                     }
                 }
-                Control::List => {
-                    let open = panels.shows_list(live, self.graph);
-                    let look = if open { Look::Ink } else { Look::Outline };
+                BarButton::List => {
+                    let open = list_visibility.shows_list(replay, self.graph);
+                    let look = if open {
+                        ButtonStyle::Ink
+                    } else {
+                        ButtonStyle::Outline
+                    };
                     let list = widgets::button(ui, look, None, lang.tr("live.list"));
                     ui.ctx().accesskit_node_builder(list.id, |node| {
                         node.set_toggled(open.into());
                     });
                     if list.clicked() {
-                        out.push(Action::ToggleChanges);
+                        out.push(Action::ToggleChangeList);
                     }
                 }
-                Control::Skip => {
-                    let shortcut = keys(ui.ctx(), lang, "keys.live_skip");
+                BarButton::Skip => {
+                    let shortcut = shortcut_text(ui.ctx(), lang, "keys.live_skip");
                     let help = format!("{} ({shortcut})", lang.tr("live.skip_help"));
-                    let skip = widgets::button(ui, Look::Accent, None, lang.tr("live.skip"));
+                    let skip = widgets::button(ui, ButtonStyle::Accent, None, lang.tr("live.skip"));
                     if skip.on_hover_text(help).clicked() {
-                        out.push(Action::SkipLive);
+                        out.push(Action::SkipReplay);
                     }
                 }
             }
         }
     }
 
-    fn list(&self, ctx: &Context, rect: Rect, panels: &mut Panels, out: &mut Vec<Action>) {
-        if rect.height() < ROW * 2.0 {
+    fn change_list(
+        &self,
+        ctx: &Context,
+        rect: Rect,
+        list_visibility: &mut ChangeListVisibility,
+        out: &mut Vec<Action>,
+    ) {
+        if rect.height() < ROW_HEIGHT * 2.0 {
             return;
         }
         let palette = Palette::of(ctx);
@@ -361,14 +396,11 @@ impl View<'_> {
                 ui.set_min_size(size);
                 ui.set_max_size(size);
                 ui.horizontal(|ui| {
-                    let close = |ui: &mut Ui| {
-                        let name = self.lang.tr("live.close_list");
-                        widgets::icon_button(ui, Icon::Close, name).clicked()
-                    };
                     let layout = egui::Layout::right_to_left(egui::Align::Center);
                     ui.with_layout(layout, |ui| {
-                        if close(ui) {
-                            out.push(Action::ToggleChanges);
+                        let close = self.lang.tr("live.close_list");
+                        if widgets::icon_button(ui, Icon::Close, close).clicked() {
+                            out.push(Action::ToggleChangeList);
                         }
                         let layout = egui::Layout::left_to_right(egui::Align::Center);
                         ui.with_layout(layout, |ui| {
@@ -377,15 +409,21 @@ impl View<'_> {
                         });
                     });
                 });
-                self.rows(ui, palette, panels, out);
+                self.change_rows(ui, palette, list_visibility, out);
             });
         });
     }
 
-    fn rows(&self, ui: &mut Ui, palette: &Palette, panels: &mut Panels, out: &mut Vec<Action>) {
-        let lines = self.live.lines();
-        let done = self.live.done();
-        let playing = self.live.is_playing();
+    fn change_rows(
+        &self,
+        ui: &mut Ui,
+        palette: &Palette,
+        list_visibility: &mut ChangeListVisibility,
+        out: &mut Vec<Action>,
+    ) {
+        let changes = self.replay.changes();
+        let played = self.replay.played_count();
+        let playing = self.replay.is_playing();
         ui.spacing_mut().item_spacing.y = 0.0;
         let height = ui.available_height();
         let mut scroll = ScrollArea::vertical()
@@ -393,36 +431,36 @@ impl View<'_> {
             .auto_shrink(false);
         // Suit l'étape en cours, sauf si l'on est en train de lire la liste.
         let reading = ui.rect_contains_pointer(ui.available_rect_before_wrap());
-        if panels.scrolled != Some(done) && !reading {
-            let offset = done as f32 * ROW - height / 2.0;
-            let most = (lines.len() as f32 * ROW - height).max(0.0);
+        if list_visibility.scrolled_to != Some(played) && !reading {
+            let offset = played as f32 * ROW_HEIGHT - height / 2.0;
+            let most = (changes.len() as f32 * ROW_HEIGHT - height).max(0.0);
             scroll = scroll.vertical_scroll_offset(offset.clamp(0.0, most));
-            panels.scrolled = Some(done);
+            list_visibility.scrolled_to = Some(played);
         }
-        scroll.show_rows(ui, ROW, lines.len(), |ui, range| {
+        scroll.show_rows(ui, ROW_HEIGHT, changes.len(), |ui, range| {
             for index in range {
-                let state = match index {
-                    _ if index < done => State::Done,
-                    _ if index == done && playing => State::Current,
-                    _ => State::Coming,
+                let progress = match index {
+                    _ if index < played => ChangeProgress::Done,
+                    _ if index == played && playing => ChangeProgress::Current,
+                    _ => ChangeProgress::Coming,
                 };
-                let line = &lines[index];
-                let clickable = state == State::Done && (self.exists)(line.subject);
+                let change = &changes[index];
+                let clickable = progress == ChangeProgress::Done && (self.exists)(change.subject);
                 ui.push_id(index, |ui| {
-                    if self.row(ui, palette, line, state, clickable) {
-                        out.push(Action::Reveal(line.subject));
+                    if self.change_row(ui, palette, change, progress, clickable) {
+                        out.push(Action::Reveal(change.subject));
                     }
                 });
             }
         });
     }
 
-    fn row(
+    fn change_row(
         &self,
         ui: &mut Ui,
         palette: &Palette,
-        line: &Line,
-        state: State,
+        change: &ListedChange,
+        progress: ChangeProgress,
         clickable: bool,
     ) -> bool {
         let lang = self.lang;
@@ -431,48 +469,49 @@ impl View<'_> {
         } else {
             Sense::hover()
         };
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), sense);
-        let name = line.text(lang);
-        let kind = lang.tr(kind_key(line.kind));
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), sense);
+        let name = change.display_name(lang);
+        let kind = lang.tr(step_kind_key(change.kind));
         let role = if clickable { Role::Button } else { Role::Label };
         response.widget_info(|| {
-            let state = lang.tr(state.key());
-            WidgetInfo::labeled(role, true, format!("{name}, {kind}, {state}"))
+            let progress = lang.tr(progress.label_key());
+            WidgetInfo::labeled(role, true, format!("{name}, {kind}, {progress}"))
         });
         if !ui.is_rect_visible(rect) {
             return false;
         }
         let painter = ui.painter();
-        if state == State::Current {
-            painter.rect_filled(rect, 8, palette.halo());
+        if progress == ChangeProgress::Current {
+            painter.rect_filled(rect, 8, palette.selection_halo());
         } else if clickable && response.hovered() {
-            painter.rect_filled(rect, 8, palette.sheet_alt);
+            painter.rect_filled(rect, 8, palette.alternate_card_background);
         }
         if response.has_focus() {
             widgets::focus_ring_inside(ui, rect, 8);
         }
-        let ink = if state == State::Coming {
-            palette.ink_soft
+        let ink = if progress == ChangeProgress::Coming {
+            palette.secondary_text
         } else {
-            palette.ink
+            palette.text
         };
         let mark =
             Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), vec2(12., 12.));
-        match state {
-            State::Done => Icon::Check.paint(painter, mark, ink),
-            State::Current => Icon::ChevronRight.paint(painter, mark, ink),
-            State::Coming => drop(painter.circle_filled(mark.center(), 1.75, ink)),
+        match progress {
+            ChangeProgress::Done => Icon::Check.paint(painter, mark, ink),
+            ChangeProgress::Current => Icon::ChevronRight.paint(painter, mark, ink),
+            ChangeProgress::Coming => drop(painter.circle_filled(mark.center(), 1.75, ink)),
         }
         let kind = painter.layout_no_wrap(
             kind.to_owned(),
             FontId::proportional(12.0),
-            palette.ink_soft,
+            palette.secondary_text,
         );
         let right = rect.right() - 8.0 - kind.size().x;
         let left = rect.left() + 28.0;
-        let font = match state {
-            State::Current => theme::semibold(),
-            _ => theme::medium(),
+        let font = match progress {
+            ChangeProgress::Current => theme::semibold_font(),
+            _ => theme::medium_font(),
         };
         let room = (right - 8.0 - left).max(20.0);
         let text = WidgetText::from(name.as_str()).into_galley(
@@ -483,8 +522,11 @@ impl View<'_> {
         );
         let middle = |height: f32| rect.center().y - height / 2.0;
         let elided = text.elided;
-        ui.painter()
-            .galley(pos2(right, middle(kind.size().y)), kind, palette.ink_soft);
+        ui.painter().galley(
+            pos2(right, middle(kind.size().y)),
+            kind,
+            palette.secondary_text,
+        );
         ui.painter()
             .galley(pos2(left, middle(text.size().y)), text, ink);
         let clicked = response.clicked();
@@ -496,7 +538,7 @@ impl View<'_> {
 }
 
 #[derive(Clone, Copy)]
-enum Control {
+enum BarButton {
     Pause,
     Speed,
     Follow,
@@ -505,14 +547,14 @@ enum Control {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
+enum ChangeProgress {
     Done,
     Current,
     Coming,
 }
 
-impl State {
-    fn key(self) -> &'static str {
+impl ChangeProgress {
+    fn label_key(self) -> &'static str {
         match self {
             Self::Done => "live.done",
             Self::Current => "live.current",
@@ -521,16 +563,16 @@ impl State {
     }
 }
 
-fn kind_key(kind: StepKind) -> &'static str {
+fn step_kind_key(kind: StoryStepKind) -> &'static str {
     match kind {
-        StepKind::Added => "live.added",
-        StepKind::Modified => "live.modified",
-        StepKind::Moved => "live.moved",
-        StepKind::Removed => "live.removed",
+        StoryStepKind::Added => "live.added",
+        StoryStepKind::Modified => "live.modified",
+        StoryStepKind::Moved => "live.moved",
+        StoryStepKind::Removed => "live.removed",
     }
 }
 
-fn count(lang: Lang, n: usize) -> String {
+fn changes_count_text(lang: Lang, n: usize) -> String {
     let key = if n == 1 {
         "live.count_one"
     } else {
@@ -542,7 +584,7 @@ fn count(lang: Lang, n: usize) -> String {
 fn card(palette: &Palette) -> Frame {
     Frame::new()
         .fill(palette.panel)
-        .stroke(Stroke::new(1.0, palette.rule))
+        .stroke(Stroke::new(1.0, palette.separator))
         .corner_radius(RADIUS_CARD)
         .shadow(palette.soft_shadow(1.6))
 }

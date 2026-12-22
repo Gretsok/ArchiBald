@@ -1,6 +1,6 @@
 use crate::{
-    ClassKind, ContextLink, ContextLinkId, EntityId, IoDirection, LinkKind, MetadataContent,
-    MetadataField, MetadataFieldId, Project, SystemId, SystemKind,
+    ClassKind, ContextLink, ContextLinkId, EntityId, LinkKind, MetadataContent, MetadataField,
+    MetadataFieldId, Project, SystemId, SystemKind,
 };
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ pub fn diagnose(project: &Project) -> Vec<Diagnostic> {
     undescribed_dependencies(project, &mut out);
     dependency_cycles(project, &mut out);
     missing_descriptions(project, &mut out);
-    node_kinds(project, &mut out);
+    incomplete_nodes(project, &mut out);
     links_outside_project(project, &mut out);
     out.sort_by_key(|d| Reverse(d.severity));
     out
@@ -84,6 +84,14 @@ fn warning(target: EntityId, kind: DiagnosticKind) -> Diagnostic {
     }
 }
 
+fn info(target: EntityId, kind: DiagnosticKind) -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Info,
+        target,
+        kind,
+    }
+}
+
 fn missing_dependencies(project: &Project, out: &mut Vec<Diagnostic>) {
     // Beaucoup de types relient les mêmes systèmes : un seul calcul par couple.
     let mut satisfied = HashMap::new();
@@ -94,7 +102,7 @@ fn missing_dependencies(project: &Project, out: &mut Vec<Diagnostic>) {
         let to = used.system;
         let satisfied = satisfied
             .entry((from, to))
-            .or_insert_with(|| project.dependency_satisfied(from, to));
+            .or_insert_with(|| project.can_use_types_of(from, to));
         if !*satisfied {
             out.push(Diagnostic {
                 severity: Severity::Error,
@@ -107,31 +115,20 @@ fn missing_dependencies(project: &Project, out: &mut Vec<Diagnostic>) {
 
 fn missing_names(project: &Project, out: &mut Vec<Diagnostic>) {
     // Une référence s'affiche sous le nom de sa cible : le sien est facultatif.
-    let systems = project
+    let systems = (project
         .systems()
-        .filter(|s| s.kind != SystemKind::Reference);
-    let systems = systems.map(|e| (EntityId::System(e.id), &e.name));
-    let fields = project.metadata_fields();
-    let fields = fields.map(|e| (EntityId::MetadataField(e.id), &e.name));
+        .filter(|s| s.kind != SystemKind::Reference))
+    .map(|e| (EntityId::System(e.id), &e.name));
+    let fields = (project.metadata_fields()).map(|e| (EntityId::MetadataField(e.id), &e.name));
     let classes = project.classes().map(|e| (EntityId::Class(e.id), &e.name));
-    let attributes = project.attributes();
-    let attributes = attributes.map(|e| (EntityId::Attribute(e.id), &e.name));
+    let attributes = (project.attributes()).map(|e| (EntityId::Attribute(e.id), &e.name));
     let methods = project.methods().map(|e| (EntityId::Method(e.id), &e.name));
-    let parameters = project.parameters();
-    let parameters = parameters.map(|e| (EntityId::Parameter(e.id), &e.name));
-    let io = project.all_io_values();
-    let io = io.map(|e| (EntityId::IoValue(e.id), &e.name));
-    let named = systems.chain(fields).chain(classes);
-    let named = named
-        .chain(attributes)
-        .chain(methods)
-        .chain(parameters)
-        .chain(io);
-    out.extend(
-        named
-            .filter(|(_, name)| is_blank(name))
-            .map(|(id, _)| warning(id, DiagnosticKind::MissingName)),
-    );
+    let parameters = (project.parameters()).map(|e| (EntityId::Parameter(e.id), &e.name));
+    let io_values = (project.all_io_values()).map(|e| (EntityId::IoValue(e.id), &e.name));
+    let nodes_and_fields = systems.chain(fields).chain(classes);
+    let members = attributes.chain(methods).chain(parameters).chain(io_values);
+    let unnamed = (nodes_and_fields.chain(members)).filter(|(_, name)| is_blank(name));
+    out.extend(unnamed.map(|(id, _)| warning(id, DiagnosticKind::MissingName)));
 }
 
 /// Un diagnostic sur chaque homonyme : tous sont à départager.
@@ -166,24 +163,17 @@ fn missing_metadata(project: &Project, out: &mut Vec<Diagnostic>) {
         vec![(project.root(), Rc::default())];
     while let Some((id, required)) = pending.pop() {
         // Une référence ne porte aucune métadonnée, et ne contient rien.
-        if project
-            .system(id)
-            .is_some_and(|s| s.kind == SystemKind::Reference)
-        {
+        if project.is_reference(id) {
             continue;
         }
         let own = project.own_fields(id).into_iter().filter(|f| f.required);
-        for field in required
-            .iter()
-            .copied()
-            .chain(own)
-            .filter(|f| !filled(id, f.id))
-        {
+        let applicable = required.iter().copied().chain(own);
+        for field in applicable.filter(|f| !filled(id, f.id)) {
             let field = field.name.clone();
             let kind = DiagnosticKind::MissingMetadata { field };
             out.push(warning(EntityId::System(id), kind));
         }
-        let mut added = project.fields_defined_by(id);
+        let mut added = project.fields_transmitted_by(id);
         added.retain(|f| f.required);
         let inherited = match added.is_empty() {
             true => required,
@@ -208,63 +198,42 @@ fn missing_descriptions(project: &Project, out: &mut Vec<Diagnostic>) {
     let vague = project.systems().filter(|s| {
         s.parent.is_some() && s.kind != SystemKind::Reference && is_blank(&s.description)
     });
-    out.extend(vague.map(|s| Diagnostic {
-        severity: Severity::Info,
-        target: EntityId::System(s.id),
-        kind: DiagnosticKind::MissingDescription,
-    }));
-}
-
-fn info(target: EntityId, kind: DiagnosticKind) -> Diagnostic {
-    Diagnostic {
-        severity: Severity::Info,
-        target,
-        kind,
-    }
+    out.extend(vague.map(|s| info(EntityId::System(s.id), DiagnosticKind::MissingDescription)));
 }
 
 /// Ce que chaque genre de nœud gagne à préciser.
-fn node_kinds(project: &Project, out: &mut Vec<Diagnostic>) {
+fn incomplete_nodes(project: &Project, out: &mut Vec<Diagnostic>) {
     for system in project.systems() {
         let target = EntityId::System(system.id);
-        let described = |text: &str| !is_blank(text);
-        let has_values = || {
-            [IoDirection::Input, IoDirection::Output]
-                .into_iter()
-                .any(|d| !project.io_values(system.id, d).is_empty())
-        };
         if system.kind.has_io()
-            && !described(&system.input)
-            && !described(&system.output)
-            && !has_values()
+            && is_blank(&system.input)
+            && is_blank(&system.output)
+            && project.io_value_ids(system.id).next().is_none()
         {
             out.push(info(target, DiagnosticKind::MissingIo));
         }
         match system.kind {
-            SystemKind::Task if !described(&system.schedule) && !described(&system.recurrence) => {
+            SystemKind::Task if is_blank(&system.schedule) && is_blank(&system.recurrence) => {
                 out.push(warning(target, DiagnosticKind::MissingSchedule));
             }
-            SystemKind::HttpEndpoint if !described(&system.route) => {
+            SystemKind::HttpEndpoint if is_blank(&system.route) => {
                 out.push(warning(target, DiagnosticKind::MissingRoute));
             }
-            SystemKind::HttpCall if !described(&system.route) => {
+            SystemKind::HttpCall if is_blank(&system.route) => {
                 out.push(warning(target, DiagnosticKind::MissingDestination));
             }
-            kind if kind.has_destination() && !described(&system.destination) => {
+            kind if kind.has_destination() && is_blank(&system.destination) => {
                 out.push(warning(target, DiagnosticKind::MissingDestination));
             }
             _ => {}
         }
-        let in_application = || {
-            let mut ancestors = project.ancestors_or_self(system.id).skip(1);
-            ancestors.any(|s| s.kind == SystemKind::Application)
-        };
         let outside = match system.kind {
             kind if kind.is_entry_point() => DiagnosticKind::EntryPointOutsideApplication,
             kind if kind.is_exit_point() => DiagnosticKind::ExitPointOutsideApplication,
             _ => continue,
         };
-        if !in_application() {
+        let mut ancestors = project.ancestors_or_self(system.id).skip(1);
+        if !ancestors.any(|s| s.kind == SystemKind::Application) {
             out.push(info(target, outside));
         }
     }
@@ -280,7 +249,7 @@ fn links_outside_project(project: &Project, out: &mut Vec<Diagnostic>) {
         .map(|s| (EntityId::System(s.id), &s.links));
     let classes = project.classes().map(|c| (EntityId::Class(c.id), &c.links));
     for (target, links) in systems.chain(classes) {
-        let outside = links.iter().filter(|l| leaves_project(l));
+        let outside = links.iter().filter(|l| points_outside_project(l));
         out.extend(
             outside.map(|l| warning(target, DiagnosticKind::LinkOutsideProject { link: l.id })),
         );
@@ -288,7 +257,7 @@ fn links_outside_project(project: &Project, out: &mut Vec<Diagnostic>) {
 }
 
 /// Chemin local absolu (`/x`, `\\serveur`, `C:`) ou qui remonte au-dessus du dossier du projet.
-fn leaves_project(link: &ContextLink) -> bool {
+fn points_outside_project(link: &ContextLink) -> bool {
     if link.kind != LinkKind::LocalPath {
         return false;
     }
@@ -307,7 +276,7 @@ fn dependency_cycles(project: &Project, out: &mut Vec<Diagnostic>) {
             edges[*from].push(*to);
         }
     }
-    let mut cycles = strongly_connected(&edges);
+    let mut cycles = strongly_connected_components(&edges);
     cycles.retain(|c| c.len() > 1);
     cycles.iter_mut().for_each(|c| c.sort_unstable());
     cycles.sort_unstable();
@@ -320,8 +289,9 @@ fn dependency_cycles(project: &Project, out: &mut Vec<Diagnostic>) {
 
 /// Composantes fortement connexes (Tarjan), sans récursion : une longue chaîne de dépendances ne
 /// doit pas faire déborder la pile.
-fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+fn strongly_connected_components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     const UNSEEN: usize = usize::MAX;
+    // Rang de découverte d'un nœud, et le plus petit rang qu'il peut rejoindre.
     let mut order = vec![UNSEEN; edges.len()];
     let mut low = vec![UNSEEN; edges.len()];
     let mut open = vec![false; edges.len()];

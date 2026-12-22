@@ -2,38 +2,38 @@
 //! signale, et on recommence jusqu'à ce que plus rien ne bouge. Chaque tour écarte au moins un
 //! changement, et le projet d'origine est valide : le calcul se termine sur un projet valide.
 
-use super::fields::{combine, same_but_layout};
+use super::fields::{differs_only_by_layout, merge_entity};
 use super::{Conflict, ConflictKind, Resolution, Resolutions};
-use crate::change::arrange;
+use crate::change::in_applicable_order;
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Changes = BTreeMap<EntityId, Change>;
 
-pub(super) fn run(
+pub(super) fn compute_merge(
     target: &Project,
     changes: &ChangeSet,
     resolutions: &Resolutions,
 ) -> Result<ChangeSet, Vec<Conflict>> {
-    let net = changes.net().0.into_iter();
+    let net = changes.net_effect().0.into_iter();
     let changes: Changes = net.filter_map(|c| Some((c.entity_id()?, c))).collect();
-    let resolutions = with_parents(target, &changes, resolutions);
+    let resolutions = with_required_entities_recreated(target, &changes, resolutions);
 
     // Écarter une entité peut en rendre d'autres impossibles. Ces suites-là s'écartent en silence ;
     // pour les reconnaître, on regarde d'abord les conflits qui existent sans rien écarter.
-    let mut genuine = None;
+    let mut independent_conflicts = None;
     if resolutions.values().any(|r| *r == Resolution::KeepTarget) {
         let mut others = resolutions.clone();
         others.retain(|_, r| *r != Resolution::KeepTarget);
-        let mut first = Engine::new(target, &changes, others, None);
-        first.settle();
-        genuine = Some(first.conflicts.into_keys().collect());
+        let mut first = MergeSolver::new(target, &changes, others, None);
+        first.solve();
+        independent_conflicts = Some(first.conflicts.into_keys().collect());
     }
-    let mut engine = Engine::new(target, &changes, resolutions, genuine);
-    let mut result = engine.settle();
-    if engine.conflicts.is_empty() {
-        engine.join_duplicates(&mut result);
-        return Ok(engine.difference(&result));
+    let mut solver = MergeSolver::new(target, &changes, resolutions, independent_conflicts);
+    let mut result = solver.solve();
+    if solver.conflicts.is_empty() {
+        solver.merge_duplicate_dependencies(&mut result);
+        return Ok(solver.changes_leading_to(&result));
     }
     let conflict = |(id, kind)| {
         let change = changes.get(&id);
@@ -41,15 +41,19 @@ pub(super) fn run(
             entity: id,
             kind,
             base: change.and_then(|c| c.before.clone()),
-            target: target.get(id),
+            target: target.entity(id),
             incoming: change.and_then(|c| c.after.clone()),
         }
     };
-    Err(engine.conflicts.into_iter().map(conflict).collect())
+    Err(solver.conflicts.into_iter().map(conflict).collect())
 }
 
 /// Recréer une entité recrée ses parents disparus, sauf avis contraire explicite.
-fn with_parents(target: &Project, changes: &Changes, resolutions: &Resolutions) -> Resolutions {
+fn with_required_entities_recreated(
+    target: &Project,
+    changes: &Changes,
+    resolutions: &Resolutions,
+) -> Resolutions {
     let mut out = resolutions.clone();
     let taken = resolutions
         .iter()
@@ -57,11 +61,11 @@ fn with_parents(target: &Project, changes: &Changes, resolutions: &Resolutions) 
     let mut pending: Vec<_> = taken.map(|(id, _)| *id).collect();
     while let Some(id) = pending.pop() {
         let incoming = changes.get(&id).and_then(|c| c.after.as_ref());
-        let Some(incoming) = incoming.filter(|_| target.get(id).is_none()) else {
+        let Some(incoming) = incoming.filter(|_| target.entity(id).is_none()) else {
             continue;
         };
-        for parent in owners(incoming) {
-            if target.get(parent).is_none() && !out.contains_key(&parent) {
+        for parent in incoming.required_entities() {
+            if target.entity(parent).is_none() && !out.contains_key(&parent) {
                 out.insert(parent, Resolution::TakeIncoming);
                 pending.push(parent);
             }
@@ -70,82 +74,62 @@ fn with_parents(target: &Project, changes: &Changes, resolutions: &Resolutions) 
     out
 }
 
-/// Ce sans quoi l'entité ne peut pas exister. Un type n'en fait pas partie ; la cible d'une
-/// référence, si.
-fn owners(entity: &Entity) -> Vec<EntityId> {
-    match entity {
-        Entity::System(e) => e
-            .parent
-            .into_iter()
-            .chain(e.target)
-            .map(EntityId::System)
-            .collect(),
-        Entity::MetadataField(e) => vec![EntityId::System(e.owner)],
-        Entity::MetadataValue(e) => {
-            vec![EntityId::System(e.system), EntityId::MetadataField(e.field)]
-        }
-        Entity::Dependency(e) => vec![EntityId::System(e.from), EntityId::System(e.to)],
-        Entity::Class(e) => vec![EntityId::System(e.system)],
-        Entity::Attribute(e) => vec![EntityId::Class(e.class)],
-        Entity::Method(e) => vec![EntityId::Class(e.class)],
-        Entity::Parameter(e) => vec![EntityId::Method(e.method)],
-        Entity::ReturnValue(e) => vec![EntityId::Method(e.method)],
-        Entity::IoValue(e) => vec![EntityId::System(e.owner)],
-    }
+/// Ne garde que les suspects dont le drapeau est levé, dans l'ordre donné.
+fn guilty_among<const N: usize>(suspects: [(EntityId, bool); N]) -> Vec<EntityId> {
+    let guilty = suspects.into_iter().filter(|(_, is_guilty)| *is_guilty);
+    guilty.map(|(id, _)| id).collect()
 }
 
-fn class_name(entity: Option<&Entity>) -> Option<&String> {
-    match entity {
-        Some(Entity::Class(class)) => Some(&class.name),
-        _ => None,
-    }
-}
-
-struct Engine<'a> {
+/// Cherche quels changements écarter ou signaler pour que le résultat reste un projet valide. Ils se
+/// contraignent entre eux (un système déplacé, ses dépendances, ses métadonnées…) : aucun ne peut
+/// être jugé seul, d'où un résultat reconstruit et contrôlé en entier à chaque tour.
+struct MergeSolver<'a> {
     target: &'a Project,
     changes: &'a Changes,
     resolutions: Resolutions,
     /// Conflits qui ne doivent rien aux `KeepTarget` ; `None` si personne n'a rien écarté.
-    genuine: Option<BTreeSet<EntityId>>,
+    independent_conflicts: Option<BTreeSet<EntityId>>,
     /// Changements écartés : l'entité reste telle que dans le projet.
     dropped: BTreeSet<EntityId>,
     /// Entités emportées par une suppression que l'utilisateur a confirmée.
-    cascaded: BTreeSet<EntityId>,
+    cascade_deleted: BTreeSet<EntityId>,
     /// Types qui visaient des classes dont la suppression a été confirmée : classe → nom.
-    freed: BTreeMap<EntityId, BTreeMap<ClassId, String>>,
+    detached_types: BTreeMap<EntityId, BTreeMap<ClassId, String>>,
     /// Dépendance créée en double → celle du projet, qui la remplace.
     duplicates: BTreeMap<DependencyId, DependencyId>,
     conflicts: BTreeMap<EntityId, ConflictKind>,
     progressed: bool,
 }
 
-impl<'a> Engine<'a> {
+impl<'a> MergeSolver<'a> {
     fn new(
         target: &'a Project,
         changes: &'a Changes,
         resolutions: Resolutions,
-        genuine: Option<BTreeSet<EntityId>>,
+        independent_conflicts: Option<BTreeSet<EntityId>>,
     ) -> Self {
         Self {
             target,
             changes,
             resolutions,
-            genuine,
+            independent_conflicts,
             dropped: BTreeSet::new(),
-            cascaded: BTreeSet::new(),
-            freed: BTreeMap::new(),
+            cascade_deleted: BTreeSet::new(),
+            detached_types: BTreeMap::new(),
             duplicates: BTreeMap::new(),
             conflicts: BTreeMap::new(),
             progressed: false,
         }
     }
 
-    fn settle(&mut self) -> Project {
+    /// Recommence avec moins de changements tant qu'il a fallu en écarter : ôter l'un peut rendre
+    /// un autre impossible, ou lever un conflit.
+    fn solve(&mut self) -> Project {
         loop {
             self.progressed = false;
             self.conflicts.clear();
             self.duplicates.clear();
-            let result = self.build();
+            let result = self.build_candidate();
             self.check_references(&result);
             self.check_hierarchy(&result);
             self.check_dependencies(&result);
@@ -161,75 +145,82 @@ impl<'a> Engine<'a> {
         self.resolutions.get(&id).copied()
     }
 
-    fn takes(&self, id: EntityId) -> bool {
+    fn takes_incoming(&self, id: EntityId) -> bool {
         self.resolution(id) == Some(Resolution::TakeIncoming)
     }
 
-    fn in_play(&self, id: EntityId) -> bool {
+    fn has_active_change(&self, id: EntityId) -> bool {
         self.changes.contains_key(&id) && !self.dropped.contains(&id)
     }
 
     fn drop_change(&mut self, id: EntityId) {
-        if self.in_play(id) {
+        if self.has_active_change(id) {
             self.dropped.insert(id);
             self.progressed = true;
         }
     }
 
     /// Signale l'entité, ou l'écarte si l'utilisateur l'a demandé ou si c'est la suite d'un refus.
-    fn blame(&mut self, id: EntityId, kind: ConflictKind) {
-        let known = self.genuine.as_ref().is_none_or(|g| g.contains(&id));
+    fn report_or_drop(&mut self, id: EntityId, kind: ConflictKind) {
+        let known = self
+            .independent_conflicts
+            .as_ref()
+            .is_none_or(|g| g.contains(&id));
         if self.resolution(id) == Some(Resolution::KeepTarget) || !known {
             self.drop_change(id);
-        } else if self.in_play(id) {
+        } else if self.has_active_change(id) {
             self.conflicts.entry(id).or_insert(kind);
         }
     }
 
     /// Met en cause un seul des changements responsables : l'écarter suffit, et ce choix est
     /// stable. Ceux que l'utilisateur a déjà refusés passent d'abord.
-    fn blame_one(&mut self, guilty: &[EntityId], error: CommandError) {
+    fn report_or_drop_one_of(&mut self, guilty: &[EntityId], error: CommandError) {
         // Un changement déjà écarté n'y est plus pour rien.
         let mut guilty = guilty.to_vec();
-        guilty.retain(|id| self.in_play(*id));
+        guilty.retain(|id| self.has_active_change(*id));
         let refused = |id: &&EntityId| self.resolution(**id) == Some(Resolution::KeepTarget);
         let chosen = guilty.iter().find(refused).or(guilty.first());
         if let Some(id) = chosen.copied() {
-            self.blame(id, ConflictKind::Invalid(error));
+            self.report_or_drop(id, ConflictKind::Invalid(error));
         }
     }
 
     // --- Suppressions demandées par les changements ---
 
-    fn asks_deletion(&self, id: EntityId) -> bool {
+    fn requests_deletion(&self, id: EntityId) -> bool {
         id != EntityId::System(self.target.root())
             && self.changes.get(&id).is_some_and(|c| c.after.is_none())
     }
 
-    fn target_owners(&self, id: EntityId) -> Vec<EntityId> {
-        self.target.get(id).map_or(Vec::new(), |e| owners(&e))
+    fn entities_required_in_target(&self, id: EntityId) -> Vec<EntityId> {
+        self.target
+            .entity(id)
+            .map_or(Vec::new(), |e| e.required_entities())
     }
 
     /// Supprimer un conteneur supprime son contenu : garder l'un garde l'autre, tant que tout ce
     /// dont il a besoin est là.
-    fn keeps(&self, id: EntityId) -> bool {
+    fn survives_deletion(&self, id: EntityId) -> bool {
         if self.dropped.contains(&id) {
             return true;
         }
-        let mut deleted = self.target_owners(id);
-        deleted.retain(|o| self.asks_deletion(*o));
-        !deleted.is_empty() && deleted.into_iter().all(|o| self.keeps(o))
+        let mut deleted = self.entities_required_in_target(id);
+        deleted.retain(|o| self.requests_deletion(*o));
+        !deleted.is_empty() && deleted.into_iter().all(|o| self.survives_deletion(o))
     }
 
-    fn deletes(&self, id: EntityId) -> bool {
-        self.asks_deletion(id) && self.target.get(id).is_some() && !self.keeps(id)
+    fn actually_deletes(&self, id: EntityId) -> bool {
+        self.requests_deletion(id)
+            && self.target.entity(id).is_some()
+            && !self.survives_deletion(id)
     }
 
     /// Suppressions les plus hautes qui emportent `id`, ou lui-même.
     fn deletion_origins(&self, id: EntityId) -> Vec<EntityId> {
-        let owners = self.target_owners(id).into_iter();
+        let owners = self.entities_required_in_target(id).into_iter();
         let mut out: Vec<_> = owners
-            .filter(|o| self.deletes(*o))
+            .filter(|o| self.actually_deletes(*o))
             .flat_map(|o| self.deletion_origins(o))
             .collect();
         if out.is_empty() {
@@ -241,10 +232,10 @@ impl<'a> Engine<'a> {
     /// Vrai si l'utilisateur a confirmé cette suppression contestée ; la signale sinon.
     fn confirms_deletion(&mut self, id: EntityId) -> bool {
         let origins = self.deletion_origins(id);
-        let confirmed = origins.iter().any(|o| self.takes(*o));
+        let confirmed = origins.iter().any(|o| self.takes_incoming(*o));
         if !confirmed {
             for origin in origins {
-                self.blame(origin, ConflictKind::DeletedInChanges);
+                self.report_or_drop(origin, ConflictKind::DeletedInChanges);
             }
         }
         confirmed
@@ -252,23 +243,23 @@ impl<'a> Engine<'a> {
 
     // --- Construction du résultat ---
 
-    fn build(&mut self) -> Project {
+    fn build_candidate(&mut self) -> Project {
         let mut result = self.target.clone();
         for (id, change) in self.changes {
-            let before = self.target.get(*id);
-            let after = self.state(*id, change, before.clone());
+            let before = self.target.entity(*id);
+            let after = self.merged_state(*id, change, before.clone());
             result.apply_change(&Change { before, after });
         }
-        for id in &self.cascaded {
-            if let Some(entity) = result.get(*id) {
+        for id in &self.cascade_deleted {
+            if let Some(entity) = result.entity(*id) {
                 result.apply_change(&Change::deleted(entity));
             }
         }
-        for (id, classes) in &self.freed {
-            if let Some(mut entity) = result.get(*id) {
+        for (id, classes) in &self.detached_types {
+            if let Some(mut entity) = result.entity(*id) {
                 if let Some(spec) = entity.type_spec_mut() {
                     for (class, name) in classes {
-                        spec.ty = spec.ty.without_class(*class, name);
+                        spec.ty = spec.ty.with_class_as_external(*class, name);
                     }
                 }
                 result.apply_change(&Change::created(entity));
@@ -277,68 +268,73 @@ impl<'a> Engine<'a> {
         result
     }
 
-    fn state(&mut self, id: EntityId, change: &Change, current: Option<Entity>) -> Option<Entity> {
+    fn merged_state(
+        &mut self,
+        id: EntityId,
+        change: &Change,
+        current: Option<Entity>,
+    ) -> Option<Entity> {
         if self.dropped.contains(&id) {
             return current;
         }
         let before = change.before.as_ref();
         let Some(incoming) = &change.after else {
-            return self.state_deleted(id, before, current?);
+            return self.merged_state_of_deletion(id, before, current?);
         };
         if let Entity::System(system) = incoming
             && system.parent.is_none() != (system.id == self.target.root())
         {
-            self.blame(id, ConflictKind::Invalid(CommandError::RootIsFixed));
+            self.report_or_drop(id, ConflictKind::Invalid(CommandError::RootIsFixed));
             return current;
         }
         let Some(current) = current else {
-            return self.state_recreated(id, before, incoming);
+            return self.merged_state_of_missing(id, before, incoming);
         };
-        let incoming = self.without_side_effect(before, &current, incoming);
+        let incoming = self.without_obsolete_type_detachment(before, &current, incoming);
         if before == Some(&current) {
             return Some(incoming);
         }
-        let (merged, disputed) = combine(before, &current, &incoming, self.takes(id));
+        let (merged, disputed) = merge_entity(before, &current, &incoming, self.takes_incoming(id));
         if !disputed.is_empty() && self.resolution(id).is_none() {
-            self.blame(id, ConflictKind::BothChanged(disputed));
+            self.report_or_drop(id, ConflictKind::BothChanged(disputed));
         }
         Some(merged)
     }
 
-    fn state_deleted(
+    fn merged_state_of_deletion(
         &mut self,
         id: EntityId,
         before: Option<&Entity>,
         current: Entity,
     ) -> Option<Entity> {
         if id == EntityId::System(self.target.root()) {
-            self.blame(id, ConflictKind::Invalid(CommandError::RootIsFixed));
+            self.report_or_drop(id, ConflictKind::Invalid(CommandError::RootIsFixed));
             return Some(current);
         }
-        if self.keeps(id) {
+        if self.survives_deletion(id) {
             return Some(current);
         }
-        if !before.is_some_and(|b| same_but_layout(b, &current)) {
+        if !before.is_some_and(|b| differs_only_by_layout(b, &current)) {
             self.confirms_deletion(id);
         }
         None
     }
 
     /// Absente du projet : création, ou entité que le projet a supprimée.
-    fn state_recreated(
+    fn merged_state_of_missing(
         &mut self,
         id: EntityId,
         before: Option<&Entity>,
         incoming: &Entity,
     ) -> Option<Entity> {
-        let Some(before) = before.filter(|_| !self.takes(id)) else {
+        let Some(before) = before.filter(|_| !self.takes_incoming(id)) else {
             return Some(incoming.clone());
         };
-        let refused = |o: &EntityId| self.dropped.contains(o) && self.target.get(*o).is_none();
-        if owners(incoming).iter().any(refused) {
+        let refused = |o: &EntityId| self.dropped.contains(o) && self.target.entity(*o).is_none();
+        if incoming.required_entities().iter().any(refused) {
             self.drop_change(id);
-        } else if !same_but_layout(before, incoming) {
-            self.blame(id, ConflictKind::DeletedInTarget);
+        } else if !differs_only_by_layout(before, incoming) {
+            self.report_or_drop(id, ConflictKind::DeletedInTarget);
         }
         None
     }
@@ -346,8 +342,8 @@ impl<'a> Engine<'a> {
     /// Supprimer une classe a rendu externes les types qui la visaient. Cet effet n'a plus lieu
     /// d'être si une classe est gardée ou si le projet a changé ce type entre-temps : le type
     /// d'origine revient, et une classe vraiment disparue sera libérée par
-    /// [`Engine::check_references`].
-    fn without_side_effect(
+    /// [`MergeSolver::check_references`].
+    fn without_obsolete_type_detachment(
         &self,
         before: Option<&Entity>,
         current: &Entity,
@@ -361,24 +357,24 @@ impl<'a> Engine<'a> {
             .filter_map(|class| {
                 let deletion = self.changes.get(&EntityId::Class(class));
                 let deletion = deletion.filter(|c| c.after.is_none())?;
-                Some((class, class_name(deletion.before.as_ref())?))
+                Some((class, deletion.before.as_ref()?.name()?))
             })
             .collect();
         if deleted.is_empty() {
             return incoming;
         }
-        let freed = (deleted.iter()).fold(old.ty.clone(), |ty, (class, name)| {
-            ty.without_class(*class, name)
+        let detached = (deleted.iter()).fold(old.ty.clone(), |ty, (class, name)| {
+            ty.with_class_as_external(*class, name)
         });
         let kept = |class: ClassId| {
             let id = EntityId::Class(class);
-            self.target.get(id).is_some() && !self.deletes(id)
+            self.target.entity(id).is_some() && !self.actually_deletes(id)
         };
         let obsolete = current.type_spec().is_some_and(|s| s.ty != old.ty)
             || deleted.iter().any(|(class, _)| kept(*class));
         if let Some(new) = incoming.type_spec_mut()
             && obsolete
-            && new.ty == freed
+            && new.ty == detached
         {
             new.ty = old.ty.clone();
         }
@@ -390,8 +386,8 @@ impl<'a> Engine<'a> {
     /// Rien ne doit viser une entité absente.
     fn check_references(&mut self, result: &Project) {
         let mut suspects: BTreeSet<_> = self.changes.keys().copied().collect();
-        for id in self.changes.keys().chain(&self.cascaded) {
-            if result.get(*id).is_none() {
+        for id in self.changes.keys().chain(&self.cascade_deleted) {
+            if result.entity(*id).is_none() {
                 suspects.extend(result.owned_by(*id));
                 if let EntityId::Class(class) = id {
                     suspects.extend(result.typed_by(*class));
@@ -399,22 +395,22 @@ impl<'a> Engine<'a> {
             }
         }
         for id in suspects {
-            let Some(entity) = result.get(id) else {
+            let Some(entity) = result.entity(id) else {
                 continue;
             };
-            for owner in owners(&entity) {
-                if result.get(owner).is_none() && self.loses(id, owner) {
-                    self.cascaded.insert(id);
+            for owner in entity.required_entities() {
+                if result.entity(owner).is_none() && self.must_follow_deletion(id, owner) {
+                    self.cascade_deleted.insert(id);
                     self.progressed = true;
                 }
             }
-            let classes = entity.type_spec().map(TypeSpec::classes);
-            for class in classes.unwrap_or_default() {
+            for class in entity.typed_classes() {
                 let class_id = EntityId::Class(class);
-                if result.get(class_id).is_none() && self.loses(id, class_id) {
-                    let gone = self.target.get(class_id);
-                    let name = class_name(gone.as_ref()).cloned().unwrap_or_default();
-                    self.freed.entry(id).or_default().insert(class, name);
+                if result.entity(class_id).is_none() && self.must_follow_deletion(id, class_id) {
+                    let gone = self.target.class(class);
+                    let name = gone.map(|c| c.name.clone()).unwrap_or_default();
+                    let detached = self.detached_types.entry(id).or_default();
+                    detached.insert(class, name);
                     self.progressed = true;
                 }
             }
@@ -423,29 +419,28 @@ impl<'a> Engine<'a> {
 
     /// `id` vise `missing`, absente du résultat. Vrai si c'est voulu, et que `id` doit donc s'y
     /// plier ; sinon l'un des deux est mis en cause.
-    fn loses(&mut self, id: EntityId, missing: EntityId) -> bool {
-        if self.cascaded.contains(&missing) {
+    fn must_follow_deletion(&mut self, id: EntityId, missing: EntityId) -> bool {
+        if self.cascade_deleted.contains(&missing) {
             return true;
         }
-        if self.deletes(missing) {
+        if self.actually_deletes(missing) {
             return self.confirms_deletion(missing);
         }
         let change = self.changes.get(&missing);
         if change.is_none_or(|c| c.after.is_none()) {
-            self.blame(id, ConflictKind::Invalid(CommandError::NotFound(missing)));
+            self.report_or_drop(id, ConflictKind::Invalid(CommandError::NotFound(missing)));
         } else if self.dropped.contains(&missing) {
             self.drop_change(id);
         } else {
             // La question est posée une fois, sur l'entité disparue : `id` suivra la réponse.
-            self.blame(missing, ConflictKind::DeletedInTarget);
+            self.report_or_drop(missing, ConflictKind::DeletedInTarget);
         }
         false
     }
 
     /// Le changement donne à ce système un autre parent que dans le projet.
-    fn moves(&self, result: &Project, id: SystemId) -> bool {
-        let parent = |p: &Project| p.system(id).map(|s| s.parent);
-        self.in_play(EntityId::System(id)) && parent(result) != parent(self.target)
+    fn is_moved(&self, result: &Project, id: SystemId) -> bool {
+        self.system_changed(result, id, |s| s.parent)
     }
 
     fn check_hierarchy(&mut self, result: &Project) {
@@ -453,7 +448,7 @@ impl<'a> Engine<'a> {
             EntityId::System(id) => Some(*id),
             _ => None,
         });
-        let moved: Vec<_> = systems.filter(|id| self.moves(result, *id)).collect();
+        let moved: Vec<_> = systems.filter(|id| self.is_moved(result, *id)).collect();
         let mut seen = BTreeSet::new();
         for start in moved {
             let mut path = Vec::new();
@@ -465,27 +460,27 @@ impl<'a> Engine<'a> {
             // Revenir sur ce chemin-ci ferme une boucle ; sur un chemin précédent, non.
             let entry = next.and_then(|id| path.iter().position(|p| *p == id));
             if let Some(entry) = entry {
-                let mut guilty = self.moved_among(result, &path[entry..]);
+                let mut guilty = self.moved_systems_among(result, &path[entry..]);
                 guilty.sort_unstable();
-                self.blame_one(&guilty, CommandError::CyclicHierarchy);
+                self.report_or_drop_one_of(&guilty, CommandError::CyclicHierarchy);
             }
         }
         for system in result.systems() {
-            let path = Self::lineage(result, system.id).unwrap_or_default();
+            let path = Self::path_to_root(result, system.id).unwrap_or_default();
             if path.len() > MAX_DEPTH {
-                let guilty = self.moved_among(result, &path);
-                self.blame_one(&guilty, CommandError::TooDeep);
+                let guilty = self.moved_systems_among(result, &path);
+                self.report_or_drop_one_of(&guilty, CommandError::TooDeep);
             }
         }
     }
 
-    fn moved_among(&self, result: &Project, systems: &[SystemId]) -> Vec<EntityId> {
-        let moved = systems.iter().filter(|id| self.moves(result, **id));
+    fn moved_systems_among(&self, result: &Project, systems: &[SystemId]) -> Vec<EntityId> {
+        let moved = systems.iter().filter(|id| self.is_moved(result, **id));
         moved.map(|id| EntityId::System(*id)).collect()
     }
 
     /// Du système à la racine. `None` si le chemin est rompu ou boucle, ce qui est déjà signalé.
-    fn lineage(result: &Project, id: SystemId) -> Option<Vec<SystemId>> {
+    fn path_to_root(result: &Project, id: SystemId) -> Option<Vec<SystemId>> {
         let limit = result.system_count();
         let mut path = vec![id];
         let mut system = result.system(id)?;
@@ -504,12 +499,12 @@ impl<'a> Engine<'a> {
         for d in result.dependencies() {
             let id = EntityId::Dependency(d.id);
             if d.from == d.to {
-                self.blame(id, ConflictKind::Invalid(CommandError::SelfDependency));
+                self.report_or_drop(id, ConflictKind::Invalid(CommandError::SelfDependency));
                 continue;
             }
             pairs.entry((d.from, d.to)).or_default().push(d.id);
-            let from = Self::lineage(result, d.from);
-            let to = Self::lineage(result, d.to);
+            let from = Self::path_to_root(result, d.from);
+            let to = Self::path_to_root(result, d.to);
             let (Some(from), Some(to)) = (from, to) else {
                 continue;
             };
@@ -519,40 +514,40 @@ impl<'a> Engine<'a> {
                 (_, Some(end)) => &to[..end],
                 _ => continue,
             };
-            let guilty = match self.reconnects(d) {
+            let guilty = match self.changes_endpoints(d) {
                 true => vec![id],
-                false => self.moved_among(result, between),
+                false => self.moved_systems_among(result, between),
             };
-            self.blame_one(&guilty, CommandError::DependencyAcrossHierarchy);
+            self.report_or_drop_one_of(&guilty, CommandError::DependencyAcrossHierarchy);
         }
         for ids in pairs.into_values().filter(|ids| ids.len() > 1) {
-            let (mine, created): (Vec<_>, Vec<_>) = ids
+            let (existing, created): (Vec<_>, Vec<_>) = ids
                 .into_iter()
                 .partition(|id| self.target.dependency(*id).is_some());
             // La même dépendance créée des deux côtés : celle du projet suffit.
-            let excess = match mine.first() {
+            let excess = match existing.first() {
                 Some(first) => {
                     let replaced = created.into_iter().map(|id| (id, *first));
                     self.duplicates.extend(replaced);
-                    mine
+                    existing
                 }
                 None => created,
             };
             if excess.len() > 1 {
                 let excess = excess.iter().filter_map(|id| result.dependency(*id));
                 let guilty: Vec<_> = excess
-                    .filter(|d| self.reconnects(d))
+                    .filter(|d| self.changes_endpoints(d))
                     .map(|d| EntityId::Dependency(d.id))
                     .collect();
-                self.blame_one(&guilty, CommandError::DuplicateDependency);
+                self.report_or_drop_one_of(&guilty, CommandError::DuplicateDependency);
             }
         }
     }
 
     /// Le changement crée cette dépendance ou change ses extrémités.
-    fn reconnects(&self, d: &Dependency) -> bool {
+    fn changes_endpoints(&self, d: &Dependency) -> bool {
         let old = self.target.dependency(d.id);
-        self.in_play(EntityId::Dependency(d.id))
+        self.has_active_change(EntityId::Dependency(d.id))
             && old.is_none_or(|old| (old.from, old.to) != (d.from, d.to))
     }
 
@@ -563,43 +558,47 @@ impl<'a> Engine<'a> {
             };
             let id = EntityId::MetadataValue(value.system, value.field);
             let field_id = EntityId::MetadataField(field.id);
-            let old = self.target.metadata_value(value.system, value.field);
+            let changed = self.changes_metadata_value(value);
             if field.scope == MetadataScope::Own {
                 // Une valeur propre ne dépend d'aucun déplacement : seule la portée a pu changer.
                 if field.owner != value.system {
-                    let changed = self.in_play(id) && old != Some(value);
                     let guilty = if changed {
                         [id, field_id]
                     } else {
                         [field_id, id]
                     };
-                    self.blame_one(&guilty, CommandError::MetadataNotApplicable);
+                    self.report_or_drop_one_of(&guilty, CommandError::MetadataNotApplicable);
                 }
-            } else if Self::lineage(result, value.system)
+            } else if Self::path_to_root(result, value.system)
                 .is_some_and(|path| !path[1..].contains(&field.owner))
             {
                 let mut guilty = vec![id];
-                if old.is_some() {
+                if self.target.entity(id).is_some() {
                     // Elle s'appliquait dans le projet : c'est un déplacement qui l'en empêche.
-                    let mut path = Self::lineage(self.target, value.system).unwrap_or_default();
+                    let mut path =
+                        Self::path_to_root(self.target, value.system).unwrap_or_default();
                     path.truncate(path.iter().position(|s| *s == field.owner).unwrap_or(0));
-                    guilty = self.moved_among(result, &path);
+                    guilty = self.moved_systems_among(result, &path);
                     guilty.push(field_id);
                 }
-                self.blame_one(&guilty, CommandError::MetadataNotApplicable);
+                self.report_or_drop_one_of(&guilty, CommandError::MetadataNotApplicable);
             }
             if !field.kind.accepts(&value.content) {
-                let changed = self.in_play(id) && old != Some(value);
                 let guilty = if changed { id } else { field_id };
-                self.blame_one(&[guilty], CommandError::MetadataTypeMismatch);
+                self.report_or_drop_one_of(&[guilty], CommandError::MetadataTypeMismatch);
             }
         }
     }
 
+    /// Le changement crée cette valeur ou lui donne un autre contenu.
+    fn changes_metadata_value(&self, value: &MetadataValue) -> bool {
+        self.has_active_change(EntityId::MetadataValue(value.system, value.field))
+            && self.target.metadata_value(value.system, value.field) != Some(value)
+    }
+
     /// Le genre d'un système a changé dans le résultat.
     fn kind_changed(&self, result: &Project, id: SystemId) -> bool {
-        let kind = |p: &Project| p.system(id).map(|s| s.kind);
-        self.in_play(EntityId::System(id)) && kind(result) != kind(self.target)
+        self.system_changed(result, id, |s| s.kind)
     }
 
     /// Le changement donne à ce système une autre valeur que dans le projet pour `field`.
@@ -610,164 +609,156 @@ impl<'a> Engine<'a> {
         field: impl Fn(&System) -> T,
     ) -> bool {
         let value = |p: &Project| p.system(id).map(&field);
-        self.in_play(EntityId::System(id)) && value(result) != value(self.target)
+        self.has_active_change(EntityId::System(id)) && value(result) != value(self.target)
     }
 
     /// Le changement crée cette entité, absente du projet.
     fn creates(&self, id: EntityId) -> bool {
-        self.in_play(id) && self.target.get(id).is_none()
+        self.has_active_change(id) && self.target.entity(id).is_none()
     }
 
     /// Ce que chaque genre admet, et les règles des références.
     fn check_kinds(&mut self, result: &Project) {
         use CommandError::*;
-        let is_reference = |id| {
-            result
-                .system(id)
-                .is_some_and(|s| s.kind == SystemKind::Reference)
-        };
         for system in result.systems() {
             let id = system.id;
-            let me = EntityId::System(id);
+            let system_id = EntityId::System(id);
             let Some(parent) = system.parent.and_then(|p| result.system(p)) else {
                 if system.kind != SystemKind::Standard && self.kind_changed(result, id) {
-                    self.blame(me, ConflictKind::Invalid(RootIsFixed));
+                    self.report_or_drop(system_id, ConflictKind::Invalid(RootIsFixed));
                 }
                 continue;
             };
             if !parent.kind.accepts_child(system.kind) {
-                let mut guilty = Vec::new();
-                if self.system_changed(result, id, |s| (s.parent, s.kind)) {
-                    guilty.push(me);
-                }
-                if self.kind_changed(result, parent.id) {
-                    guilty.push(EntityId::System(parent.id));
-                }
-                self.blame_one(&guilty, KindNotAllowedHere);
+                let guilty = guilty_among([
+                    (
+                        system_id,
+                        self.system_changed(result, id, |s| (s.parent, s.kind)),
+                    ),
+                    (
+                        EntityId::System(parent.id),
+                        self.kind_changed(result, parent.id),
+                    ),
+                ]);
+                self.report_or_drop_one_of(&guilty, KindNotAllowedHere);
             }
             self.check_target(result, system);
         }
         for class in result.classes() {
             let id = EntityId::Class(class.id);
             let moved = |p: &Project| p.class(class.id).map(|c| c.system);
-            let mine = self.in_play(id) && moved(result) != moved(self.target);
-            self.check_holder(result, id, mine, class.system, SystemKind::accepts_classes);
+            let placed = self.has_active_change(id) && moved(result) != moved(self.target);
+            self.check_accepted_by(
+                result,
+                id,
+                placed,
+                class.system,
+                SystemKind::accepts_classes,
+            );
         }
         for value in result.all_io_values() {
             let id = EntityId::IoValue(value.id);
             // Une valeur existante peut aussi passer d'entrée à sortie.
             let turned = |old: &IoValue| old.direction != value.direction;
-            let mine = self.in_play(id) && self.target.io_value(value.id).is_none_or(turned);
-            let admits = |k: SystemKind| k.accepts_io(value.direction);
-            self.check_holder(result, id, mine, value.owner, admits);
+            let placed =
+                self.has_active_change(id) && self.target.io_value(value.id).is_none_or(turned);
+            let accepts = |k: SystemKind| k.accepts_io(value.direction);
+            self.check_accepted_by(result, id, placed, value.owner, accepts);
         }
         for field in result.metadata_fields() {
             let id = EntityId::MetadataField(field.id);
-            let mine = self.creates(id);
-            let not_reference = |k: SystemKind| k != SystemKind::Reference;
-            self.check_holder(result, id, mine, field.owner, not_reference);
+            let placed = self.creates(id);
+            let accepts = |k: SystemKind| k != SystemKind::Reference;
+            self.check_accepted_by(result, id, placed, field.owner, accepts);
         }
         for value in result.metadata_values() {
-            if is_reference(value.system) {
+            if result.is_reference(value.system) {
                 let id = EntityId::MetadataValue(value.system, value.field);
-                let old = self.target.metadata_value(value.system, value.field);
-                let mut guilty = Vec::new();
-                if self.in_play(id) && old != Some(value) {
-                    guilty.push(id);
-                }
-                if self.kind_changed(result, value.system) {
-                    guilty.push(EntityId::System(value.system));
-                }
-                self.blame_one(&guilty, MetadataNotApplicable);
+                let holder_id = EntityId::System(value.system);
+                let guilty = guilty_among([
+                    (id, self.changes_metadata_value(value)),
+                    (holder_id, self.kind_changed(result, value.system)),
+                ]);
+                self.report_or_drop_one_of(&guilty, MetadataNotApplicable);
             }
         }
         for d in result.dependencies() {
-            let ends = [d.from, d.to];
-            if ends.iter().any(|id| is_reference(*id)) {
-                let mut guilty = Vec::new();
-                if self.reconnects(d) {
-                    guilty.push(EntityId::Dependency(d.id));
-                }
-                let changed = ends.into_iter().filter(|id| self.kind_changed(result, *id));
-                guilty.extend(changed.map(EntityId::System));
-                self.blame_one(&guilty, ReferenceNotAnEndpoint);
+            if result.is_reference(d.from) || result.is_reference(d.to) {
+                let guilty = guilty_among([
+                    (EntityId::Dependency(d.id), self.changes_endpoints(d)),
+                    (EntityId::System(d.from), self.kind_changed(result, d.from)),
+                    (EntityId::System(d.to), self.kind_changed(result, d.to)),
+                ]);
+                self.report_or_drop_one_of(&guilty, ReferenceNotAnEndpoint);
             }
         }
     }
 
-    /// `id`, contenu dans `holder`, doit y être admis. `mine` : le changement l'y a mis.
-    fn check_holder(
+    /// `id`, contenu dans `holder`, doit y être admis. `placed` : le changement l'y a mis.
+    fn check_accepted_by(
         &mut self,
         result: &Project,
         id: EntityId,
-        mine: bool,
+        placed: bool,
         holder: SystemId,
-        admits: impl Fn(SystemKind) -> bool,
+        accepts: impl Fn(SystemKind) -> bool,
     ) {
-        let Some(kind) = result.system(holder).map(|s| s.kind) else {
-            return;
-        };
-        if admits(kind) {
+        if result.system(holder).is_none_or(|s| accepts(s.kind)) {
             return;
         }
-        let mut guilty = Vec::new();
-        if mine {
-            guilty.push(id);
-        }
-        if self.kind_changed(result, holder) {
-            guilty.push(EntityId::System(holder));
-        }
-        self.blame_one(&guilty, CommandError::KindNotAllowedHere);
+        let guilty = guilty_among([
+            (id, placed),
+            (EntityId::System(holder), self.kind_changed(result, holder)),
+        ]);
+        self.report_or_drop_one_of(&guilty, CommandError::KindNotAllowedHere);
     }
 
     /// Cible présente pour une référence et seulement pour elle, valable, jamais plus bas que la
-    /// référence. Une cible absente relève de [`Engine::check_references`].
+    /// référence. Une cible absente relève de [`MergeSolver::check_references`].
     fn check_target(&mut self, result: &Project, system: &System) {
         let id = system.id;
-        let me = EntityId::System(id);
+        let system_id = EntityId::System(id);
         let retargeted = self.system_changed(result, id, |s| (s.kind, s.target));
         let reference = system.kind == SystemKind::Reference;
         let target = match (reference, system.target) {
             (true, Some(target)) => target,
             (false, None) => return,
             _ => {
-                let guilty: Vec<_> = retargeted.then_some(me).into_iter().collect();
-                self.blame_one(&guilty, CommandError::InvalidReference);
+                let guilty = guilty_among([(system_id, retargeted)]);
+                self.report_or_drop_one_of(&guilty, CommandError::InvalidReference);
                 return;
             }
         };
-        let Some(aim) = result.system(target) else {
+        let Some(target_system) = result.system(target) else {
             return;
         };
-        if target == result.root() || target == id || aim.kind == SystemKind::Reference {
-            let mut guilty: Vec<_> = retargeted.then_some(me).into_iter().collect();
-            if self.kind_changed(result, target) {
-                guilty.push(EntityId::System(target));
-            }
-            self.blame_one(&guilty, CommandError::InvalidReference);
+        if target == result.root() || target == id || target_system.kind == SystemKind::Reference {
+            let guilty = guilty_among([
+                (system_id, retargeted),
+                (EntityId::System(target), self.kind_changed(result, target)),
+            ]);
+            self.report_or_drop_one_of(&guilty, CommandError::InvalidReference);
             return;
         }
-        let (Some(place), Some(aim_place)) = (system.parent, aim.parent) else {
+        let (Some(place), Some(target_place)) = (system.parent, target_system.parent) else {
             return;
         };
-        let Some(lineage) = Self::lineage(result, aim_place) else {
+        let Some(target_place_path) = Self::path_to_root(result, target_place) else {
             return;
         };
-        if lineage.contains(&place) {
-            let mut guilty = Vec::new();
-            if self.system_changed(result, id, |s| (s.parent, s.kind, s.target)) {
-                guilty.push(me);
-            }
+        if target_place_path.contains(&place) {
+            let replaced = self.system_changed(result, id, |s| (s.parent, s.kind, s.target));
+            let mut guilty = guilty_among([(system_id, replaced)]);
             let mut path = vec![target];
-            path.extend(lineage);
-            guilty.extend(self.moved_among(result, &path));
-            self.blame_one(&guilty, CommandError::ReferenceAboveTarget);
+            path.extend(target_place_path);
+            guilty.extend(self.moved_systems_among(result, &path));
+            self.report_or_drop_one_of(&guilty, CommandError::ReferenceAboveTarget);
         }
     }
 
     // --- Résultat ---
 
-    fn join_duplicates(&self, result: &mut Project) {
+    fn merge_duplicate_dependencies(&self, result: &mut Project) {
         for (extra, kept) in &self.duplicates {
             let extra = result.dependency(*extra).cloned();
             let kept = result.dependency(*kept).cloned();
@@ -782,21 +773,21 @@ impl<'a> Engine<'a> {
     }
 
     /// Ce qui mène du projet au résultat.
-    fn difference(&self, result: &Project) -> ChangeSet {
+    fn changes_leading_to(&self, result: &Project) -> ChangeSet {
         let mut touched: BTreeSet<_> = self.changes.keys().copied().collect();
-        touched.extend(&self.cascaded);
-        touched.extend(self.freed.keys());
+        touched.extend(&self.cascade_deleted);
+        touched.extend(self.detached_types.keys());
         let kept = self.duplicates.values();
         touched.extend(kept.map(|id| EntityId::Dependency(*id)));
         let changes = touched
             .into_iter()
             .map(|id| Change {
-                before: self.target.get(id),
-                after: result.get(id),
+                before: self.target.entity(id),
+                after: result.entity(id),
             })
             .filter(|c| c.before != c.after)
             .collect();
         let depth = |id| result.ancestors_or_self(id).count();
-        ChangeSet(arrange(changes, depth, true))
+        ChangeSet(in_applicable_order(changes, depth, true))
     }
 }

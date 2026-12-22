@@ -54,7 +54,11 @@ fn apply_like_database(start: &Project, changes: &ChangeSet, pairs: bool) -> Pro
     let mut project = start.clone();
     for change in &changes.0 {
         let id = change.entity_id().expect("changement non vide");
-        assert_eq!(project.get(id), change.before, "état d'origine de {id:?}");
+        assert_eq!(
+            project.entity(id),
+            change.before,
+            "état d'origine de {id:?}"
+        );
         assert_ne!(change.before, change.after);
         project.apply(&ChangeSet(vec![change.clone()]));
         for entity in all(&project) {
@@ -63,7 +67,10 @@ fn apply_like_database(start: &Project, changes: &ChangeSet, pairs: bool) -> Pro
                 .into_iter()
                 .chain(classes.unwrap_or_default().into_iter().map(EntityId::Class))
             {
-                assert!(project.get(id).is_some(), "{entity:?} vise {id:?}, absent");
+                assert!(
+                    project.entity(id).is_some(),
+                    "{entity:?} vise {id:?}, absent"
+                );
             }
         }
         if pairs {
@@ -121,13 +128,13 @@ proptest! {
         let transaction = transaction.project().clone();
 
         // Effet net : équivalent à la suite, une seule fois chaque entité.
-        let net = log.net();
+        let net = log.net_effect();
         let pairs = !swaps_pairs(&net);
         prop_assert_eq!(&apply_like_database(&base, &net, pairs), &transaction);
         prop_assert_eq!(&apply_like_database(&transaction, &net.inverse(), pairs), &base);
         let touched: BTreeSet<_> = net.0.iter().map(Change::entity_id).collect();
         prop_assert_eq!(touched.len(), net.0.len());
-        prop_assert_eq!(log.net().net(), net.clone());
+        prop_assert_eq!(log.net_effect().net_effect(), net.clone());
 
         // Sans divergence : avance rapide, dans les deux sens, sans conflit.
         let none = Resolutions::new();

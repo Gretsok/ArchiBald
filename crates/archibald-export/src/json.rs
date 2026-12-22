@@ -5,8 +5,8 @@ use crate::names::visible;
 use crate::view::*;
 use archibald_core::{
     Class, ClassId, ClassKind, ContextLink, Dependency, Diagnostic, DiagnosticKind, EntityId,
-    IoDirection, LinkKind, MetadataField, MetadataKind, Method, Passing, Project, System, SystemId,
-    SystemKind, TypeRef, TypeSpec,
+    IoDirection, LinkKind, MetadataField, MetadataKind, MetadataScope, Method, Passing, Project,
+    System, SystemId, SystemKind, TypeRef, TypeSpec,
 };
 use serde::Serialize;
 
@@ -18,12 +18,12 @@ pub(crate) const FORMAT_VERSION: u32 = 2;
 #[derive(Serialize)]
 struct Document {
     format_version: u32,
-    project: ProjectInfo,
+    project: NamedRef,
     scope: SystemRef,
     /// Ancêtres du périmètre, racine en premier (vide si le périmètre est la racine).
     ancestors: Vec<Ancestor>,
     /// Systèmes hors périmètre dont il dépend.
-    external_systems: Vec<ExternalSystem>,
+    external_systems: Vec<OutsideSystemNode>,
     /// Incohérences des specs à faire trancher par leur auteur.
     issues: Vec<Issue>,
     /// Points d'entrée du périmètre (tâches, endpoints HTTP), dans l'ordre du document.
@@ -38,84 +38,36 @@ struct Document {
 struct PointJson {
     id: String,
     path: Vec<String>,
-    kind: SystemKindJson,
+    kind: &'static str,
     /// Application la plus proche qui le contient ; `null` si aucune.
     application: Option<SystemRef>,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum SystemKindJson {
-    Standard,
-    Application,
-    External,
-    Action,
-    Task,
-    HttpEndpoint,
-    HttpCall,
-    File,
-    Message,
-    Notification,
-    Reference,
-}
-
-impl From<SystemKind> for SystemKindJson {
-    fn from(kind: SystemKind) -> Self {
-        match kind {
-            SystemKind::Standard => Self::Standard,
-            SystemKind::Application => Self::Application,
-            SystemKind::External => Self::External,
-            SystemKind::Action => Self::Action,
-            SystemKind::Task => Self::Task,
-            SystemKind::HttpEndpoint => Self::HttpEndpoint,
-            SystemKind::HttpCall => Self::HttpCall,
-            SystemKind::File => Self::File,
-            SystemKind::Message => Self::Message,
-            SystemKind::Notification => Self::Notification,
-            SystemKind::Reference => Self::Reference,
-        }
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ClassKindJson {
-    Class,
-    Struct,
-    Enumeration,
-}
-
 #[derive(Serialize)]
 struct LinkJson {
-    kind: LinkKindJson,
+    kind: &'static str,
     /// URL, ou chemin relatif au dossier du fichier de projet.
     target: String,
     label: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum LinkKindJson {
-    Url,
-    LocalPath,
 }
 
 /// Entrée ou sortie : texte libre de l'auteur et valeurs typées.
 #[derive(Serialize)]
 struct IoJson {
     text: String,
-    values: Vec<IoValueNode>,
+    values: Vec<TypedMemberNode>,
 }
 
+/// Attribut, paramètre, valeur d'entrée ou de sortie.
 #[derive(Serialize)]
-struct IoValueNode {
+struct TypedMemberNode {
     id: String,
     name: String,
     description: String,
     comment: String,
     #[serde(rename = "type")]
     ty: TypeJson,
-    passing: PassingJson,
+    passing: &'static str,
 }
 
 #[derive(Serialize)]
@@ -154,12 +106,6 @@ struct ElementRef {
     id: String,
 }
 
-#[derive(Serialize)]
-struct ProjectInfo {
-    id: String,
-    name: String,
-}
-
 /// Référence à un système : identifiant et chemin (noms de la racine au système).
 #[derive(Serialize)]
 struct SystemRef {
@@ -174,8 +120,9 @@ struct ClassRef {
     system: SystemRef,
 }
 
+/// Identifiant et nom : le projet, un champ de métadonnées.
 #[derive(Serialize)]
-struct FieldRef {
+struct NamedRef {
     id: String,
     name: String,
 }
@@ -185,7 +132,7 @@ struct Ancestor {
     id: String,
     path: Vec<String>,
     name: String,
-    kind: SystemKindJson,
+    kind: &'static str,
     description: String,
     strict_dependencies: bool,
     metadata: Vec<MetadataEntry>,
@@ -195,20 +142,20 @@ struct Ancestor {
 }
 
 #[derive(Serialize)]
-struct ExternalSystem {
+struct OutsideSystemNode {
     id: String,
     path: Vec<String>,
     name: String,
-    kind: SystemKindJson,
+    kind: &'static str,
     description: String,
     /// Ce qu'offre un système externe.
     actions: Vec<SystemNode>,
-    classes: Vec<ExternalClass>,
+    classes: Vec<OutsideClassNode>,
 }
 
 /// Définition complète : le lecteur d'un export partiel doit pouvoir utiliser cette classe.
 #[derive(Serialize)]
-struct ExternalClass {
+struct OutsideClassNode {
     #[serde(flatten)]
     class: ClassNode,
     system: SystemRef,
@@ -219,7 +166,7 @@ struct SystemNode {
     id: String,
     name: String,
     path: Vec<String>,
-    kind: SystemKindJson,
+    kind: &'static str,
     description: String,
     /// Notes libres de l'auteur, en langage naturel.
     comment: String,
@@ -243,7 +190,7 @@ struct SystemNode {
     strict_dependencies: bool,
     position: PositionJson,
     metadata: Vec<MetadataEntry>,
-    missing_required_metadata: Vec<FieldRef>,
+    missing_required_metadata: Vec<NamedRef>,
     /// Champs que le système transmet à son contenu.
     metadata_fields: Vec<FieldDef>,
     /// Champs propres au système : lui seul les renseigne.
@@ -262,7 +209,7 @@ struct PositionJson {
 
 #[derive(Serialize)]
 struct MetadataEntry {
-    field: FieldRef,
+    field: NamedRef,
     value: MetadataValueJson,
 }
 
@@ -280,15 +227,8 @@ struct FieldDef {
     description: String,
     required: bool,
     order: i32,
-    kind: FieldKind,
+    kind: &'static str,
     options: Vec<OptionDef>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum FieldKind {
-    FreeText,
-    Enumeration,
 }
 
 #[derive(Serialize)]
@@ -315,7 +255,7 @@ struct DependencyIn {
 struct ClassNode {
     id: String,
     name: String,
-    kind: ClassKindJson,
+    kind: &'static str,
     description: String,
     comment: String,
     links: Vec<LinkJson>,
@@ -323,19 +263,8 @@ struct ClassNode {
     attributes_exhaustive: bool,
     methods_exhaustive: bool,
     position: PositionJson,
-    attributes: Vec<AttributeNode>,
+    attributes: Vec<TypedMemberNode>,
     methods: Vec<MethodNode>,
-}
-
-#[derive(Serialize)]
-struct AttributeNode {
-    id: String,
-    name: String,
-    description: String,
-    comment: String,
-    #[serde(rename = "type")]
-    ty: TypeJson,
-    passing: PassingJson,
 }
 
 #[derive(Serialize)]
@@ -344,19 +273,8 @@ struct MethodNode {
     name: String,
     description: String,
     comment: String,
-    parameters: Vec<ParameterNode>,
+    parameters: Vec<TypedMemberNode>,
     returns: Option<ReturnNode>,
-}
-
-#[derive(Serialize)]
-struct ParameterNode {
-    id: String,
-    name: String,
-    description: String,
-    comment: String,
-    #[serde(rename = "type")]
-    ty: TypeJson,
-    passing: PassingJson,
 }
 
 #[derive(Serialize)]
@@ -365,7 +283,7 @@ struct ReturnNode {
     comment: String,
     #[serde(rename = "type")]
     ty: TypeJson,
-    passing: PassingJson,
+    passing: &'static str,
 }
 
 #[derive(Serialize)]
@@ -391,63 +309,55 @@ enum TypeJson {
     },
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
-enum PassingJson {
-    Unspecified,
-    Copy,
-    Reference,
-}
-
 pub(crate) fn render(project: &Project, scope: SystemId) -> String {
     let scope = effective_scope(project, scope);
-    let b = Builder {
+    let builder = JsonBuilder {
         project,
-        dependencies: Dependencies::of(project),
+        dependencies: DependenciesBySystem::of(project),
     };
-    let mut ancestors: Vec<_> = project.ancestors_or_self(scope).skip(1).collect();
-    ancestors.reverse();
     let doc = Document {
         format_version: FORMAT_VERSION,
-        project: ProjectInfo {
+        project: NamedRef {
             id: project.root().to_string(),
             name: project.name().to_owned(),
         },
-        scope: b.system_ref(scope),
-        ancestors: ancestors.into_iter().map(|s| b.ancestor(s)).collect(),
-        external_systems: externals(project, scope)
+        scope: builder.system_ref(scope),
+        ancestors: ancestors_from_root(project, scope)
             .into_iter()
-            .map(|e| ExternalSystem {
+            .map(|s| builder.ancestor_node(s))
+            .collect(),
+        external_systems: systems_used_outside_scope(project, scope)
+            .into_iter()
+            .map(|e| OutsideSystemNode {
                 id: e.system.id.to_string(),
-                path: b.path(e.system.id),
+                path: builder.path(e.system.id),
                 name: e.system.name.clone(),
-                kind: e.system.kind.into(),
+                kind: system_kind_name(e.system.kind),
                 description: e.system.description.clone(),
                 actions: match e.system.kind {
-                    SystemKind::External => ordered_children(project, e.system.id)
+                    SystemKind::External => actions_of(project, e.system.id)
                         .into_iter()
-                        .filter(|c| c.kind == SystemKind::Action)
-                        .map(|c| b.node(c.id))
+                        .map(|c| builder.system_node(c.id))
                         .collect(),
                     _ => Vec::new(),
                 },
                 classes: e
                     .classes
                     .into_iter()
-                    .map(|c| ExternalClass {
-                        class: b.class(c),
-                        system: b.system_ref(c.system),
+                    .map(|c| OutsideClassNode {
+                        class: builder.class_node(c),
+                        system: builder.system_ref(c.system),
                     })
                     .collect(),
             })
             .collect(),
-        issues: issues(project, scope)
+        issues: unresolved_inconsistencies(project, scope)
             .iter()
-            .filter_map(|d| b.issue(d))
+            .filter_map(|d| builder.issue(d))
             .collect(),
-        entry_points: b.points(scope, SystemKind::is_entry_point),
-        exit_points: b.points(scope, SystemKind::is_exit_point),
-        system: b.node(scope),
+        entry_points: builder.entry_or_exit_points(scope, SystemKind::is_entry_point),
+        exit_points: builder.entry_or_exit_points(scope, SystemKind::is_exit_point),
+        system: builder.system_node(scope),
     };
     // Une seule espace par niveau : lisible, et un tiers plus court sur un gros projet imbriqué.
     let mut bytes = Vec::new();
@@ -477,12 +387,12 @@ fn escape_invisible(json: &str) -> String {
     out
 }
 
-struct Builder<'a> {
+struct JsonBuilder<'a> {
     project: &'a Project,
-    dependencies: Dependencies<'a>,
+    dependencies: DependenciesBySystem<'a>,
 }
 
-impl Builder<'_> {
+impl JsonBuilder<'_> {
     fn path(&self, id: SystemId) -> Vec<String> {
         path_names(self.project, id)
             .into_iter()
@@ -498,15 +408,20 @@ impl Builder<'_> {
     }
 
     /// Les points d'entrée ou de sortie du périmètre, dans l'ordre du document.
-    fn points(&self, scope: SystemId, keep: fn(SystemKind) -> bool) -> Vec<PointJson> {
-        subtree(self.project, scope)
+    fn entry_or_exit_points(
+        &self,
+        scope: SystemId,
+        keep: fn(SystemKind) -> bool,
+    ) -> Vec<PointJson> {
+        systems_in_scope(self.project, scope)
             .into_iter()
             .filter(|s| keep(s.kind))
             .map(|s| PointJson {
                 id: s.id.to_string(),
                 path: self.path(s.id),
-                kind: s.kind.into(),
-                application: application_of(self.project, s.id).map(|a| self.system_ref(a.id)),
+                kind: system_kind_name(s.kind),
+                application: enclosing_application(self.project, s.id)
+                    .map(|a| self.system_ref(a.id)),
             })
             .collect()
     }
@@ -542,42 +457,41 @@ impl Builder<'_> {
         }
     }
 
-    fn metadata_fields(&self, id: SystemId) -> Vec<FieldDef> {
-        let fields = self.project.fields_defined_by(id);
-        fields.into_iter().map(Self::field_def).collect()
-    }
-
-    fn own_metadata_fields(&self, id: SystemId) -> Vec<FieldDef> {
-        let fields = self.project.own_fields(id);
+    fn field_defs(&self, id: SystemId, scope: MetadataScope) -> Vec<FieldDef> {
+        let fields = self.project.fields_with_scope(id, scope);
         fields.into_iter().map(Self::field_def).collect()
     }
 
     fn dependencies_of(&self, id: SystemId) -> Vec<DependencyOut> {
         let outgoing = self.dependencies.outgoing(id);
-        outgoing.iter().map(|d| self.dep_out(d)).collect()
+        outgoing
+            .iter()
+            .map(|d| self.outgoing_dependency(d))
+            .collect()
     }
 
-    fn field_ref(f: &MetadataField) -> FieldRef {
-        FieldRef {
+    fn field_ref(f: &MetadataField) -> NamedRef {
+        NamedRef {
             id: f.id.to_string(),
             name: f.name.clone(),
         }
     }
 
-    fn metadata(&self, system: SystemId) -> (Vec<MetadataEntry>, Vec<FieldRef>) {
+    fn filled_and_missing_metadata(&self, system: SystemId) -> (Vec<MetadataEntry>, Vec<NamedRef>) {
         let mut filled = Vec::new();
         let mut missing = Vec::new();
-        for entry in metadata_of(self.project, system) {
-            match entry.resolved() {
-                Some(Resolved::Text(t)) => filled.push(MetadataEntry {
+        for entry in applicable_fields_of(self.project, system) {
+            match entry.filled_value() {
+                Some(value) => filled.push(MetadataEntry {
                     field: Self::field_ref(entry.field),
-                    value: MetadataValueJson::Text { text: t.to_owned() },
-                }),
-                Some(Resolved::Option { id, label }) => filled.push(MetadataEntry {
-                    field: Self::field_ref(entry.field),
-                    value: MetadataValueJson::Option {
-                        id,
-                        label: label.map(str::to_owned),
+                    value: match value {
+                        FilledValue::Text(text) => MetadataValueJson::Text {
+                            text: text.to_owned(),
+                        },
+                        FilledValue::Option { id, label } => MetadataValueJson::Option {
+                            id,
+                            label: label.map(str::to_owned),
+                        },
                     },
                 }),
                 None if entry.field.required => missing.push(Self::field_ref(entry.field)),
@@ -587,35 +501,39 @@ impl Builder<'_> {
         (filled, missing)
     }
 
-    fn ancestor(&self, s: &System) -> Ancestor {
+    fn ancestor_node(&self, s: &System) -> Ancestor {
         Ancestor {
             id: s.id.to_string(),
             path: self.path(s.id),
             name: s.name.clone(),
-            kind: s.kind.into(),
+            kind: system_kind_name(s.kind),
             description: s.description.clone(),
             strict_dependencies: s.strict_dependencies,
-            metadata: self.metadata(s.id).0,
-            metadata_fields: self.metadata_fields(s.id),
-            own_metadata_fields: self.own_metadata_fields(s.id),
+            metadata: self.filled_and_missing_metadata(s.id).0,
+            metadata_fields: self.field_defs(s.id, MetadataScope::Descendants),
+            own_metadata_fields: self.field_defs(s.id, MetadataScope::Own),
             dependencies: self.dependencies_of(s.id),
         }
     }
 
-    fn node(&self, id: SystemId) -> SystemNode {
+    fn system_node(&self, id: SystemId) -> SystemNode {
         let p = self.project;
         // `scope` et les enfants existent : ils viennent de `child_systems` ou du contrôle initial.
         let s = p.system(id).expect("system checked by the caller");
-        let (metadata, missing_required_metadata) = self.metadata(id);
-        let io = |direction| s.kind.accepts_io(direction).then(|| self.io(s, direction));
+        let (metadata, missing_required_metadata) = self.filled_and_missing_metadata(id);
+        let io = |direction| {
+            s.kind
+                .accepts_io(direction)
+                .then(|| self.io_json(s, direction))
+        };
         SystemNode {
             id: id.to_string(),
             name: s.name.clone(),
             path: self.path(id),
-            kind: s.kind.into(),
+            kind: system_kind_name(s.kind),
             description: s.description.clone(),
             comment: s.comment.clone(),
-            links: links(&s.links),
+            links: link_nodes(&s.links),
             target: reference_target(s).map(|t| self.system_ref(t)),
             input: io(IoDirection::Input),
             output: io(IoDirection::Output),
@@ -624,7 +542,7 @@ impl Builder<'_> {
                 recurrence: s.recurrence.clone(),
             }),
             http: s.kind.has_route().then(|| HttpJson {
-                method: http_method_text(s.http_method),
+                method: s.http_method.verb(),
                 route: s.route.clone(),
             }),
             destination: s.kind.has_destination().then(|| s.destination.clone()),
@@ -635,27 +553,27 @@ impl Builder<'_> {
             },
             metadata,
             missing_required_metadata,
-            metadata_fields: self.metadata_fields(id),
-            own_metadata_fields: self.own_metadata_fields(id),
+            metadata_fields: self.field_defs(id, MetadataScope::Descendants),
+            own_metadata_fields: self.field_defs(id, MetadataScope::Own),
             dependencies: self.dependencies_of(id),
             used_by: self
                 .dependencies
                 .incoming(id)
                 .iter()
-                .map(|d| self.dep_in(d))
+                .map(|d| self.incoming_dependency(d))
                 .collect(),
             classes: ordered_classes(p, id)
                 .into_iter()
-                .map(|c| self.class(c))
+                .map(|c| self.class_node(c))
                 .collect(),
             children: ordered_children(p, id)
                 .into_iter()
-                .map(|c| self.node(c.id))
+                .map(|c| self.system_node(c.id))
                 .collect(),
         }
     }
 
-    fn io(&self, s: &System, direction: IoDirection) -> IoJson {
+    fn io_json(&self, s: &System, direction: IoDirection) -> IoJson {
         let text = match direction {
             IoDirection::Input => &s.input,
             IoDirection::Output => &s.output,
@@ -664,23 +582,16 @@ impl Builder<'_> {
         IoJson {
             text: text.clone(),
             values: values
-                .map(|v| IoValueNode {
-                    id: v.id.to_string(),
-                    name: v.name.clone(),
-                    description: v.description.clone(),
-                    comment: v.comment.clone(),
-                    ty: self.ty(&v.spec),
-                    passing: passing(&v.spec),
-                })
+                .map(|v| self.typed_member(&v.id, &v.name, &v.description, &v.comment, &v.spec))
                 .collect(),
         }
     }
 
     fn field_def(f: &MetadataField) -> FieldDef {
         let (kind, options) = match &f.kind {
-            MetadataKind::FreeText => (FieldKind::FreeText, Vec::new()),
+            MetadataKind::FreeText => ("free_text", Vec::new()),
             MetadataKind::Enumeration(options) => (
-                FieldKind::Enumeration,
+                "enumeration",
                 options
                     .iter()
                     .map(|o| OptionDef {
@@ -701,7 +612,7 @@ impl Builder<'_> {
         }
     }
 
-    fn dep_out(&self, d: &Dependency) -> DependencyOut {
+    fn outgoing_dependency(&self, d: &Dependency) -> DependencyOut {
         DependencyOut {
             id: d.id.to_string(),
             description: d.description.clone(),
@@ -709,7 +620,7 @@ impl Builder<'_> {
         }
     }
 
-    fn dep_in(&self, d: &Dependency) -> DependencyIn {
+    fn incoming_dependency(&self, d: &Dependency) -> DependencyIn {
         DependencyIn {
             id: d.id.to_string(),
             description: d.description.clone(),
@@ -717,19 +628,19 @@ impl Builder<'_> {
         }
     }
 
-    fn class(&self, c: &Class) -> ClassNode {
+    fn class_node(&self, c: &Class) -> ClassNode {
         let p = self.project;
         ClassNode {
             id: c.id.to_string(),
             name: c.name.clone(),
             kind: match c.kind {
-                ClassKind::Class => ClassKindJson::Class,
-                ClassKind::Struct => ClassKindJson::Struct,
-                ClassKind::Enumeration => ClassKindJson::Enumeration,
+                ClassKind::Class => "class",
+                ClassKind::Struct => "struct",
+                ClassKind::Enumeration => "enumeration",
             },
             description: c.description.clone(),
             comment: c.comment.clone(),
-            links: links(&c.links),
+            links: link_nodes(&c.links),
             attributes_exhaustive: c.attributes_exhaustive,
             methods_exhaustive: c.methods_exhaustive,
             position: PositionJson {
@@ -739,24 +650,17 @@ impl Builder<'_> {
             attributes: p
                 .attributes_of(c.id)
                 .into_iter()
-                .map(|a| AttributeNode {
-                    id: a.id.to_string(),
-                    name: a.name.clone(),
-                    description: a.description.clone(),
-                    comment: a.comment.clone(),
-                    ty: self.ty(&a.spec),
-                    passing: passing(&a.spec),
-                })
+                .map(|a| self.typed_member(&a.id, &a.name, &a.description, &a.comment, &a.spec))
                 .collect(),
             methods: p
                 .methods_of(c.id)
                 .into_iter()
-                .map(|m| self.method(m))
+                .map(|m| self.method_node(m))
                 .collect(),
         }
     }
 
-    fn method(&self, m: &Method) -> MethodNode {
+    fn method_node(&self, m: &Method) -> MethodNode {
         let p = self.project;
         MethodNode {
             id: m.id.to_string(),
@@ -766,30 +670,37 @@ impl Builder<'_> {
             parameters: p
                 .parameters_of(m.id)
                 .into_iter()
-                .map(|q| ParameterNode {
-                    id: q.id.to_string(),
-                    name: q.name.clone(),
-                    description: q.description.clone(),
-                    comment: q.comment.clone(),
-                    ty: self.ty(&q.spec),
-                    passing: passing(&q.spec),
-                })
+                .map(|q| self.typed_member(&q.id, &q.name, &q.description, &q.comment, &q.spec))
                 .collect(),
             returns: p.return_value(m.id).map(|r| ReturnNode {
                 description: r.description.clone(),
                 comment: r.comment.clone(),
-                ty: self.ty(&r.spec),
-                passing: passing(&r.spec),
+                ty: self.type_json(&r.spec.ty),
+                passing: passing_name(r.spec.passing),
             }),
         }
     }
 
-    fn ty(&self, spec: &TypeSpec) -> TypeJson {
-        self.type_ref(&spec.ty)
+    fn typed_member(
+        &self,
+        id: &impl ToString,
+        name: &str,
+        description: &str,
+        comment: &str,
+        spec: &TypeSpec,
+    ) -> TypedMemberNode {
+        TypedMemberNode {
+            id: id.to_string(),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            comment: comment.to_owned(),
+            ty: self.type_json(&spec.ty),
+            passing: passing_name(spec.passing),
+        }
     }
 
     /// Récursif : la profondeur d'un type est bornée ([`archibald_core::MAX_TYPE_DEPTH`]).
-    fn type_ref(&self, ty: &TypeRef) -> TypeJson {
+    fn type_json(&self, ty: &TypeRef) -> TypeJson {
         match ty {
             TypeRef::Unspecified => TypeJson::Unspecified,
             TypeRef::External(name) => TypeJson::External { name: name.clone() },
@@ -802,23 +713,23 @@ impl Builder<'_> {
                 },
             },
             TypeRef::List(item) => TypeJson::List {
-                item: Box::new(self.type_ref(item)),
+                item: Box::new(self.type_json(item)),
             },
             TypeRef::Map(key, value) => TypeJson::Map {
-                key: Box::new(self.type_ref(key)),
-                value: Box::new(self.type_ref(value)),
+                key: Box::new(self.type_json(key)),
+                value: Box::new(self.type_json(value)),
             },
         }
     }
 }
 
-fn links(links: &[ContextLink]) -> Vec<LinkJson> {
+fn link_nodes(links: &[ContextLink]) -> Vec<LinkJson> {
     links
         .iter()
         .map(|l| LinkJson {
             kind: match l.kind {
-                LinkKind::Url => LinkKindJson::Url,
-                LinkKind::LocalPath => LinkKindJson::LocalPath,
+                LinkKind::Url => "url",
+                LinkKind::LocalPath => "local_path",
             },
             target: l.target.clone(),
             label: l.label.clone(),
@@ -826,10 +737,26 @@ fn links(links: &[ContextLink]) -> Vec<LinkJson> {
         .collect()
 }
 
-fn passing(spec: &TypeSpec) -> PassingJson {
-    match spec.passing {
-        Passing::Unspecified => PassingJson::Unspecified,
-        Passing::Copy => PassingJson::Copy,
-        Passing::Reference => PassingJson::Reference,
+fn passing_name(passing: Passing) -> &'static str {
+    match passing {
+        Passing::Unspecified => "unspecified",
+        Passing::Copy => "copy",
+        Passing::Reference => "reference",
+    }
+}
+
+fn system_kind_name(kind: SystemKind) -> &'static str {
+    match kind {
+        SystemKind::Standard => "standard",
+        SystemKind::Application => "application",
+        SystemKind::External => "external",
+        SystemKind::Action => "action",
+        SystemKind::Task => "task",
+        SystemKind::HttpEndpoint => "http_endpoint",
+        SystemKind::HttpCall => "http_call",
+        SystemKind::File => "file",
+        SystemKind::Message => "message",
+        SystemKind::Notification => "notification",
+        SystemKind::Reference => "reference",
     }
 }

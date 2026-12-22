@@ -1,12 +1,12 @@
 //! Frontière avec le magasin, pour pouvoir tester la session avec une base simulée.
 
 use archibald_core::{ChangeSet, Project};
-use std::path::Path;
-
 use archibald_store::{
-    Commit, Location, LoggedCommit, Pin, ProjectInfo, Pulse, Revision, Signature, Snapshot, Store,
-    StoreError, Transaction, TransactionId, TransactionSnapshot,
+    ChangeCounters, Location, LoggedCommit, PinnedVersion, ProjectAtRevision, ProjectInfo,
+    Revision, RevisionChange, Signature, Store, StoreError, Transaction, TransactionId,
+    TransactionSnapshot,
 };
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureKind {
@@ -50,7 +50,7 @@ impl Failure {
         }
     }
 
-    /// Ce qui s'est passé et quoi faire.
+    /// Clé du texte qui dit ce qui s'est passé et quoi faire.
     pub fn message_key(&self) -> &'static str {
         match self.kind {
             FailureKind::Busy => "failure.busy",
@@ -66,6 +66,16 @@ impl Failure {
             FailureKind::TransactionClosed => "failure.transaction_closed",
             FailureKind::Connection => "failure.connection",
             FailureKind::Other => "failure.other",
+        }
+    }
+}
+
+/// Sans message technique : il n'y a rien à ajouter au texte traduit.
+impl From<FailureKind> for Failure {
+    fn from(kind: FailureKind) -> Self {
+        Self {
+            kind,
+            detail: String::new(),
         }
     }
 }
@@ -114,63 +124,79 @@ fn is_sqlite_busy(message: &str) -> bool {
 
 /// Transaction à appliquer, et version de celle-ci qui a été relue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Reviewed {
+pub struct ReviewedTransaction {
     pub id: TransactionId,
     pub commits: i64,
 }
 
+impl ReviewedTransaction {
+    /// Sa version sera connue à la prochaine lecture ; d'ici là, la base refuserait d'y écrire.
+    pub fn not_read_yet(id: TransactionId) -> Self {
+        Self { id, commits: 0 }
+    }
+}
+
+impl From<&Transaction> for ReviewedTransaction {
+    fn from(transaction: &Transaction) -> Self {
+        Self {
+            id: transaction.id,
+            commits: transaction.commits,
+        }
+    }
+}
+
 /// Les opérations de [`Store`], de même nom et de même sens.
 pub trait Backend: Send {
-    fn load(&mut self) -> Result<Snapshot, Failure>;
-    fn pulse(&mut self) -> Result<Pulse, Failure>;
-    fn commit(
+    fn read_project(&mut self) -> Result<ProjectAtRevision, Failure>;
+    fn read_change_counters(&mut self) -> Result<ChangeCounters, Failure>;
+    fn commit_to_main(
         &mut self,
         expected: Option<Revision>,
         changes: &ChangeSet,
         by: &Signature,
-    ) -> Result<Commit, Failure>;
+    ) -> Result<RevisionChange, Failure>;
     fn history(&mut self, before: Option<i64>, limit: usize) -> Result<Vec<LoggedCommit>, Failure>;
-    fn begin(&mut self, by: &Signature) -> Result<TransactionSnapshot, Failure>;
-    fn transactions(&mut self) -> Result<Vec<Transaction>, Failure>;
-    fn transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure>;
-    fn commit_to(
+    fn begin_transaction(&mut self, by: &Signature) -> Result<TransactionSnapshot, Failure>;
+    fn list_transactions(&mut self) -> Result<Vec<Transaction>, Failure>;
+    fn read_transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure>;
+    fn commit_to_transaction(
         &mut self,
-        to: Reviewed,
+        to: ReviewedTransaction,
         changes: &ChangeSet,
         by: &Signature,
     ) -> Result<Transaction, Failure>;
-    fn discard(&mut self, id: TransactionId) -> Result<(), Failure>;
-    fn apply(
+    fn discard_transaction(&mut self, id: TransactionId) -> Result<(), Failure>;
+    fn apply_transaction(
         &mut self,
-        reviewed: Reviewed,
+        reviewed: ReviewedTransaction,
         expected: Revision,
         merged: &ChangeSet,
         by: &Signature,
-    ) -> Result<Commit, Failure>;
+    ) -> Result<RevisionChange, Failure>;
 
     /// Une base d'équipe. Par défaut non : rien n'est alors proposé.
     fn is_shared(&self) -> bool {
         false
     }
-    fn info(&mut self) -> Result<ProjectInfo, Failure>;
+    fn read_info(&mut self) -> Result<ProjectInfo, Failure>;
     fn is_maintainer(&mut self) -> Result<bool, Failure>;
     /// Fige le projet sur `pin`, ou le laisse libre (`None`), et note que la question est posée.
-    fn answer_pin(&mut self, pin: Option<Pin>) -> Result<(), Failure>;
+    fn answer_pin(&mut self, pin: Option<PinnedVersion>) -> Result<(), Failure>;
 }
 
-/// Proposer de figer : une base d'équipe pas encore figée, à qui en est responsable, une fois.
-pub fn offers_pin(backend: &mut dyn Backend) -> Result<bool, Failure> {
+/// Faut-il proposer de figer le projet sur cette version ? Oui pour une base d'équipe pas encore figée, à qui en est responsable, une fois.
+pub fn should_offer_pin(backend: &mut dyn Backend) -> Result<bool, Failure> {
     if !backend.is_shared() {
         return Ok(false);
     }
-    let info = backend.info()?;
+    let info = backend.read_info()?;
     if info.pin_offered || info.pin.is_some() {
         return Ok(false);
     }
     backend.is_maintainer()
 }
 
-pub type Opened = (Box<dyn Backend>, Snapshot);
+pub type Opened = (Box<dyn Backend>, ProjectAtRevision);
 
 pub trait Connector: Send + Sync {
     fn open(&self, location: &Location) -> Result<Opened, Failure>;
@@ -190,75 +216,79 @@ pub trait Connector: Send + Sync {
 }
 
 impl Backend for Store {
-    fn load(&mut self) -> Result<Snapshot, Failure> {
-        Ok(Store::load(self)?)
+    fn read_project(&mut self) -> Result<ProjectAtRevision, Failure> {
+        Ok(Store::read_project(self)?)
     }
-    fn pulse(&mut self) -> Result<Pulse, Failure> {
-        Ok(Store::pulse(self)?)
+    fn read_change_counters(&mut self) -> Result<ChangeCounters, Failure> {
+        Ok(Store::read_change_counters(self)?)
     }
-    fn commit(
+    fn commit_to_main(
         &mut self,
         expected: Option<Revision>,
         changes: &ChangeSet,
         by: &Signature,
-    ) -> Result<Commit, Failure> {
+    ) -> Result<RevisionChange, Failure> {
         Ok(self.commit_signed(expected, changes, by)?)
     }
     fn history(&mut self, before: Option<i64>, limit: usize) -> Result<Vec<LoggedCommit>, Failure> {
         Ok(Store::history(self, before, limit)?)
     }
-    fn begin(&mut self, by: &Signature) -> Result<TransactionSnapshot, Failure> {
-        Ok(Store::begin(self, by)?)
+    fn begin_transaction(&mut self, by: &Signature) -> Result<TransactionSnapshot, Failure> {
+        Ok(Store::begin_transaction(self, by)?)
     }
-    fn transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
-        Ok(Store::transactions(self, false)?)
+    fn list_transactions(&mut self) -> Result<Vec<Transaction>, Failure> {
+        Ok(Store::list_transactions(self, false)?)
     }
-    fn transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure> {
-        Ok(Store::transaction(self, id)?)
+    fn read_transaction(&mut self, id: TransactionId) -> Result<TransactionSnapshot, Failure> {
+        Ok(Store::read_transaction(self, id)?)
     }
-    fn commit_to(
+    fn commit_to_transaction(
         &mut self,
-        to: Reviewed,
+        to: ReviewedTransaction,
         changes: &ChangeSet,
         by: &Signature,
     ) -> Result<Transaction, Failure> {
-        Ok(Store::commit_to(self, to.id, to.commits, changes, by)?)
+        Ok(Store::commit_to_transaction(
+            self, to.id, to.commits, changes, by,
+        )?)
     }
-    fn discard(&mut self, id: TransactionId) -> Result<(), Failure> {
-        Store::discard(self, id)?;
+    fn discard_transaction(&mut self, id: TransactionId) -> Result<(), Failure> {
+        Store::discard_transaction(self, id)?;
         Ok(())
     }
-    fn apply(
+    fn apply_transaction(
         &mut self,
-        reviewed: Reviewed,
+        reviewed: ReviewedTransaction,
         expected: Revision,
         merged: &ChangeSet,
         by: &Signature,
-    ) -> Result<Commit, Failure> {
-        let Reviewed { id, commits } = reviewed;
-        Ok(Store::apply(self, id, commits, expected, merged, by)?)
+    ) -> Result<RevisionChange, Failure> {
+        let ReviewedTransaction { id, commits } = reviewed;
+        Ok(Store::apply_transaction(
+            self, id, commits, expected, merged, by,
+        )?)
     }
     fn is_shared(&self) -> bool {
         Store::is_shared(self)
     }
-    fn info(&mut self) -> Result<ProjectInfo, Failure> {
-        Ok(Store::info(self)?)
+    fn read_info(&mut self) -> Result<ProjectInfo, Failure> {
+        Ok(Store::read_info(self)?)
     }
     fn is_maintainer(&mut self) -> Result<bool, Failure> {
         Ok(Store::is_maintainer(self)?)
     }
-    fn answer_pin(&mut self, pin: Option<Pin>) -> Result<(), Failure> {
+    fn answer_pin(&mut self, pin: Option<PinnedVersion>) -> Result<(), Failure> {
         if pin.is_some() {
-            self.set_pin(pin)?;
+            self.set_pinned_version(pin)?;
         }
         Ok(self.mark_pin_offered()?)
     }
 }
 
-/// Les vraies bases.
-pub struct Stores;
+/// Les vraies bases, SQLite et PostgreSQL.
+pub struct StoreConnector;
 
-impl Connector for Stores {
+impl Connector for StoreConnector {
     fn is_present(&self, location: &Location) -> bool {
         match location {
             Location::Sqlite(path) => path.exists(),
@@ -277,11 +307,8 @@ impl Connector for Stores {
     }
 
     fn upgrade(&self, location: &Location, backup: Option<&Path>) -> Result<Opened, Failure> {
-        if !Store::may_upgrade(location)? {
-            return Err(Failure {
-                kind: FailureKind::NotMaintainer,
-                detail: String::new(),
-            });
+        if !Store::can_upgrade_format(location)? {
+            return Err(FailureKind::NotMaintainer.into());
         }
         if let Some(dest) = backup {
             Store::backup(location, dest).map_err(|e| Failure {
@@ -289,7 +316,7 @@ impl Connector for Stores {
                 detail: full_message(&e),
             })?;
         }
-        Store::upgrade(location)?;
+        Store::upgrade_format(location)?;
         self.open(location)
     }
 
@@ -300,7 +327,7 @@ impl Connector for Stores {
             std::fs::create_dir_all(dir).map_err(|e| Failure::other(e.to_string()))?;
         }
         let (store, revision) = Store::create(location, project)?;
-        let snapshot = Snapshot {
+        let snapshot = ProjectAtRevision {
             project: project.clone(),
             revision,
         };

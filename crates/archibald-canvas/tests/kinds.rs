@@ -3,7 +3,7 @@
 
 mod common;
 
-use archibald_canvas::{CanvasEvent, NewNode, creatable};
+use archibald_canvas::{CanvasEvent, NewNode, creatable_nodes};
 use archibald_core::*;
 use common::{GalleryIds, Host, TestApp, exits, gallery, harness};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Theme};
@@ -171,7 +171,7 @@ fn only_actions_can_be_created_in_an_external_system() {
     h.state_mut().graph = ids.bank;
     h.run();
     assert_eq!(
-        creatable(&h.state().project, ids.bank),
+        creatable_nodes(&h.state().project, ids.bank),
         [NewNode::System(SystemKind::Action)]
     );
     // N ne propose que l'action, C ne crée rien, S crée une action.
@@ -327,7 +327,8 @@ fn a_link_starts_from_the_handle_in_the_notch() {
     let (project, ids) = exits();
     let mut host = Host::new(project);
     host.canvas.set_zoom(ids.root, 1.0);
-    host.canvas.reveal(ids.root, NodeId::System(ids.message));
+    host.canvas
+        .reveal_node(ids.root, NodeId::System(ids.message));
     let mut h = harness(host, (1200.0, 800.0), Theme::Light);
     h.run();
     let at = |h: &TestApp, part: &str| h.get_by_label_contains(part).rect();
@@ -358,7 +359,8 @@ fn the_creation_menu_fits_a_low_window() {
     let (project, ids) = exits();
     let mut host = Host::new(project);
     host.canvas.request_focus();
-    host.canvas.reveal(ids.root, NodeId::System(ids.action));
+    host.canvas
+        .reveal_node(ids.root, NodeId::System(ids.action));
     let mut h = harness(host, (700.0, 300.0), Theme::Light);
     h.run();
     h.key_press(Key::N);

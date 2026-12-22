@@ -3,13 +3,13 @@
 
 use crate::{
     action::Action,
-    ai_link::{Access, AiLink, PASSWORD_VARIABLE},
+    ai_link::{Access, AiLink},
     dialog,
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_canvas::theme::Palette;
 use archibald_i18n::Lang;
-use archibald_store::Location;
+use archibald_store::{Location, PASSWORD_VARIABLE};
 use egui::{Context, TextEdit, TextStyle, Ui};
 use std::path::Path;
 
@@ -31,7 +31,7 @@ impl AiDialog {
     ) -> bool {
         let title = lang.tr("ai.title");
         let close = lang.tr("app.close");
-        let ((), closed) = dialog::show(ctx, "ai", title, close, 620.0, |ui, opened| {
+        let ((), closed) = dialog::show_dialog(ctx, "ai", title, close, 620.0, |ui, opened| {
             ui.label(lang.tr("ai.intro"));
             ui.add_space(10.0);
             widgets::caution(ui, lang.tr("ai.trust"));
@@ -73,14 +73,14 @@ impl AiDialog {
             });
             let title = format!("Claude Code ({shell})");
             if let Some(command) = link.claude_code_command() {
-                block(ui, lang, &title, "Claude Code", &command, out);
+                copyable_text(ui, lang, &title, "Claude Code", &command, out);
             } else {
                 ui.add_space(10.0);
-                ui.label(widgets::small(ui, title));
+                ui.label(widgets::small_text(ui, title));
                 widgets::alert(ui, lang.tr("ai.unsafe_path"));
             }
             let json = link.claude_desktop_json();
-            block(ui, lang, "Claude Desktop", "Claude Desktop", &json, out);
+            copyable_text(ui, lang, "Claude Desktop", "Claude Desktop", &json, out);
             if matches!(location, Location::Postgres(_)) {
                 ui.add_space(6.0);
                 let variable = [("variable", PASSWORD_VARIABLE)];
@@ -92,24 +92,31 @@ impl AiDialog {
 }
 
 /// Texte à copier tel quel : son titre, le bouton qui le copie, puis le texte en police fixe.
-fn block(ui: &mut Ui, lang: Lang, title: &str, tool: &str, text: &str, out: &mut Vec<Action>) {
+fn copyable_text(
+    ui: &mut Ui,
+    lang: Lang,
+    title: &str,
+    tool: &str,
+    text: &str,
+    out: &mut Vec<Action>,
+) {
     ui.add_space(16.0);
     let palette = Palette::of(ui.ctx());
     let copy = lang.tr_with("ai.copy_for", &[("name", tool)]);
     let font = TextStyle::Button.resolve(ui.style());
     let width = ui
         .painter()
-        .layout_no_wrap(copy.clone(), font, palette.ink)
+        .layout_no_wrap(copy.clone(), font, palette.text)
         .size()
         .x
         + 28.0;
-    let label = widgets::row(
+    let label = widgets::row_with_trailing_control(
         ui,
         out,
         width,
         |_, ui| widgets::field_label(ui, title),
         |out, ui| {
-            if widgets::button(ui, Look::Outline, None, &copy).clicked() {
+            if widgets::button(ui, ButtonStyle::Outline, None, &copy).clicked() {
                 out.push(Action::Copy(text.to_owned()));
             }
         },
@@ -123,7 +130,7 @@ fn block(ui: &mut Ui, lang: Lang, title: &str, tool: &str, text: &str, out: &mut
         .frame(
             egui::Frame::new()
                 .fill(palette.field)
-                .stroke(egui::Stroke::new(1.0, palette.rule))
+                .stroke(egui::Stroke::new(1.0, palette.separator))
                 .corner_radius(archibald_canvas::theme::RADIUS_CONTROL)
                 .inner_margin(egui::Margin::symmetric(12, 10)),
         );

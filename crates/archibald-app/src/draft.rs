@@ -15,7 +15,7 @@ use archibald_core::{
 /// Propriété éditée d'un élément. Les variantes `New…` sont les champs d'ajout rapide : `target`
 /// est alors l'élément qui recevra le nouveau.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Slot {
+pub enum EditedProperty {
     Name,
     Description,
     /// Notes libres pour l'IA, sur un nœud ou un membre.
@@ -54,11 +54,11 @@ pub enum Slot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FieldKey {
     pub target: EntityId,
-    pub slot: Slot,
+    pub slot: EditedProperty,
 }
 
 impl FieldKey {
-    pub fn new(target: impl Into<EntityId>, slot: Slot) -> Self {
+    pub fn new(target: impl Into<EntityId>, slot: EditedProperty) -> Self {
         Self {
             target: target.into(),
             slot,
@@ -85,7 +85,7 @@ pub struct Drafts {
 
 impl Drafts {
     /// Vrai si une saisie n'est pas encore écrite dans le projet.
-    pub fn is_dirty(&self) -> bool {
+    pub fn has_unwritten_text(&self) -> bool {
         self.active.is_some() || !self.ready.is_empty()
     }
 
@@ -116,72 +116,72 @@ impl Drafts {
     }
 
     /// Les saisies validées, à écrire maintenant.
-    pub fn take_ready(&mut self) -> Vec<Draft> {
+    pub fn take_validated(&mut self) -> Vec<Draft> {
         std::mem::take(&mut self.ready)
     }
 }
 
 /// Commande qui écrit cette saisie. `None` si l'élément n'existe plus ou si rien ne change.
-pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option<Command> {
+pub fn command_for_draft(
+    project: &Project,
+    labels: &ClassLabels,
+    draft: &Draft,
+) -> Option<Command> {
     let FieldKey { target, slot } = draft.key;
-    if !admits(project, target, slot) {
+    if !accepts_slot(project, target, slot) {
         return None;
     }
     let text = draft.text.trim();
-    match slot {
-        Slot::Name
-        | Slot::Description
-        | Slot::Comment
-        | Slot::Input
-        | Slot::Output
-        | Slot::Schedule
-        | Slot::Recurrence
-        | Slot::Route
-        | Slot::Destination => {
-            let before = project.get(target);
+    match (slot, target) {
+        (
+            EditedProperty::Name
+            | EditedProperty::Description
+            | EditedProperty::Comment
+            | EditedProperty::Input
+            | EditedProperty::Output
+            | EditedProperty::Schedule
+            | EditedProperty::Recurrence
+            | EditedProperty::Route
+            | EditedProperty::Destination,
+            _,
+        ) => {
+            let before = project.entity(target);
             let mut entity = before
                 .clone()
                 .or_else(|| default_return_value(project, target))?;
-            *text_of(&mut entity, slot)? = text.to_owned();
-            put(before, entity)
+            text.clone_into(text_of(&mut entity, slot)?);
+            write_command(before, entity)
         }
-        Slot::Type => {
+        (EditedProperty::Type, _) => {
             let ty = labels.parse(text, system_of(project, target)?);
             with_type_spec(project, target, |spec| spec.ty = ty)
         }
-        Slot::Value => match target {
-            EntityId::MetadataValue(system, field) => Some(Command::SetMetadata {
+        (EditedProperty::Value, EntityId::MetadataValue(system, field)) => {
+            Some(Command::SetMetadata {
                 system,
                 field,
                 content: (!text.is_empty()).then(|| MetadataContent::Text(text.to_owned())),
-            }),
-            _ => None,
-        },
-        Slot::Option(option) => with_options(project, target, |options| {
-            if text.is_empty() {
-                // Une option vide serait impossible à choisir : l'ancien nom reste.
-                return;
-            }
-            if let Some(o) = options.iter_mut().find(|o| o.id == option) {
-                text.clone_into(&mut o.label);
-            }
-        }),
-        Slot::LinkTarget(link) => with_links(project, target, |links| {
-            // Un lien sans cible ne mènerait nulle part : l'ancienne reste.
-            if text.is_empty() {
-                return;
-            }
-            if let Some(l) = links.iter_mut().find(|l| l.id == link) {
-                text.clone_into(&mut l.target);
-            }
-        }),
-        Slot::LinkLabel(link) => with_links(project, target, |links| {
+            })
+        }
+        // Seul le libellé d'un lien peut être vide. Une option sans nom serait impossible à choisir
+        // et un lien sans cible ne mènerait nulle part : l'ancien texte reste.
+        (EditedProperty::LinkLabel(link), _) => with_links(project, target, |links| {
             if let Some(l) = links.iter_mut().find(|l| l.id == link) {
                 text.clone_into(&mut l.label);
             }
         }),
         _ if text.is_empty() => None,
-        Slot::NewLink(kind) => with_links(project, target, |links| {
+        (EditedProperty::Option(option), _) => with_options(project, target, |options| {
+            if let Some(o) = options.iter_mut().find(|o| o.id == option) {
+                text.clone_into(&mut o.label);
+            }
+        }),
+        (EditedProperty::LinkTarget(link), _) => with_links(project, target, |links| {
+            if let Some(l) = links.iter_mut().find(|l| l.id == link) {
+                text.clone_into(&mut l.target);
+            }
+        }),
+        (EditedProperty::NewLink(kind), _) => with_links(project, target, |links| {
             links.push(ContextLink {
                 id: ContextLinkId::new(),
                 kind,
@@ -189,11 +189,14 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 label: String::new(),
             });
         }),
-        Slot::NewIoValue(direction) => {
-            let EntityId::System(owner) = target else {
-                return None;
-            };
-            let (name, spec) = split_typed(project, labels, target, text)?;
+        (EditedProperty::NewOption, _) => with_options(project, target, |options| {
+            options.push(MetadataOption {
+                id: MetadataOptionId::new(),
+                label: text.to_owned(),
+            });
+        }),
+        (EditedProperty::NewIoValue(direction), EntityId::System(owner)) => {
+            let (name, spec) = split_name_and_type(project, labels, target, text)?;
             let last = project.io_values(owner, direction).last().map(|v| v.order);
             create(IoValue {
                 id: IoValueId::new(),
@@ -203,20 +206,11 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 description: String::new(),
                 comment: String::new(),
                 spec,
-                order: next(last),
+                order: order_after(last),
             })
         }
-        Slot::NewOption => with_options(project, target, |options| {
-            options.push(MetadataOption {
-                id: MetadataOptionId::new(),
-                label: text.to_owned(),
-            });
-        }),
-        Slot::NewAttribute => {
-            let EntityId::Class(class) = target else {
-                return None;
-            };
-            let (name, spec) = split_typed(project, labels, target, text)?;
+        (EditedProperty::NewAttribute, EntityId::Class(class)) => {
+            let (name, spec) = split_name_and_type(project, labels, target, text)?;
             let last = project.attributes_of(class).last().map(|a| a.order);
             create(Attribute {
                 id: AttributeId::new(),
@@ -224,14 +218,11 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 name,
                 description: String::new(),
                 spec,
-                order: next(last),
+                order: order_after(last),
                 comment: String::new(),
             })
         }
-        Slot::NewMethod => {
-            let EntityId::Class(class) = target else {
-                return None;
-            };
+        (EditedProperty::NewMethod, EntityId::Class(class)) => {
             // « calculer() » et « calculer » désignent la même méthode.
             let name = text.strip_suffix("()").unwrap_or(text).to_owned();
             let last = project.methods_of(class).last().map(|m| m.order);
@@ -240,15 +231,12 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 class,
                 name,
                 description: String::new(),
-                order: next(last),
+                order: order_after(last),
                 comment: String::new(),
             })
         }
-        Slot::NewParameter => {
-            let EntityId::Method(method) = target else {
-                return None;
-            };
-            let (name, spec) = split_typed(project, labels, target, text)?;
+        (EditedProperty::NewParameter, EntityId::Method(method)) => {
+            let (name, spec) = split_name_and_type(project, labels, target, text)?;
             let last = project.parameters_of(method).last().map(|p| p.order);
             create(Parameter {
                 id: ParameterId::new(),
@@ -256,19 +244,19 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 name,
                 description: String::new(),
                 spec,
-                order: next(last),
+                order: order_after(last),
                 comment: String::new(),
             })
         }
-        Slot::NewField | Slot::NewOwnField => {
-            let EntityId::System(owner) = target else {
-                return None;
-            };
+        (EditedProperty::NewField | EditedProperty::NewOwnField, EntityId::System(owner)) => {
             let scope = match slot {
-                Slot::NewOwnField => MetadataScope::Own,
+                EditedProperty::NewOwnField => MetadataScope::Own,
                 _ => MetadataScope::Descendants,
             };
-            let last = project.fields_of(owner, scope).last().map(|f| f.order);
+            let last = project
+                .fields_with_scope(owner, scope)
+                .last()
+                .map(|f| f.order);
             create(MetadataField {
                 id: MetadataFieldId::new(),
                 owner,
@@ -277,15 +265,17 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 kind: MetadataKind::FreeText,
                 scope,
                 required: false,
-                order: next(last),
+                order: order_after(last),
             })
         }
+        // Ce champ n'existe pas sur cet élément.
+        _ => None,
     }
 }
 
 /// Faux si le genre du système n'a plus ce champ : la saisie date d'avant un changement de genre,
 /// l'écrire n'aurait pas d'effet ou serait refusé.
-fn admits(project: &Project, target: EntityId, slot: Slot) -> bool {
+fn accepts_slot(project: &Project, target: EntityId, slot: EditedProperty) -> bool {
     let EntityId::System(id) = target else {
         return true;
     };
@@ -293,17 +283,17 @@ fn admits(project: &Project, target: EntityId, slot: Slot) -> bool {
         return true;
     };
     match slot {
-        Slot::Input => kind.accepts_io(IoDirection::Input),
-        Slot::Output => kind.accepts_io(IoDirection::Output),
-        Slot::NewIoValue(direction) => kind.accepts_io(direction),
-        Slot::Schedule | Slot::Recurrence => kind == SystemKind::Task,
-        Slot::Route => kind.has_route(),
-        Slot::Destination => kind.has_destination(),
+        EditedProperty::Input => kind.accepts_io(IoDirection::Input),
+        EditedProperty::Output => kind.accepts_io(IoDirection::Output),
+        EditedProperty::NewIoValue(direction) => kind.accepts_io(direction),
+        EditedProperty::Schedule | EditedProperty::Recurrence => kind == SystemKind::Task,
+        EditedProperty::Route => kind.has_route(),
+        EditedProperty::Destination => kind.has_destination(),
         _ => true,
     }
 }
 
-fn next(last: Option<i32>) -> i32 {
+fn order_after(last: Option<i32>) -> i32 {
     last.map_or(0, |order| order.saturating_add(1))
 }
 
@@ -313,7 +303,7 @@ fn create(entity: impl Into<Entity>) -> Option<Command> {
 
 /// Crée ou remplace ; rien si l'élément est déjà ainsi. Un retour vidé de tout contenu disparaît :
 /// la méthode ne renvoie plus rien.
-fn put(before: Option<Entity>, entity: Entity) -> Option<Command> {
+fn write_command(before: Option<Entity>, entity: Entity) -> Option<Command> {
     let empty_return = matches!(
         &entity,
         Entity::ReturnValue(r)
@@ -328,53 +318,53 @@ fn put(before: Option<Entity>, entity: Entity) -> Option<Command> {
     }
 }
 
+/// Un retour n'existe dans le projet qu'une fois décrit : on part alors d'un retour vide.
 fn default_return_value(project: &Project, id: EntityId) -> Option<Entity> {
-    match id {
-        EntityId::ReturnValue(method) => project.method(method).map(|_| {
-            Entity::ReturnValue(ReturnValue {
-                method,
-                description: String::new(),
-                spec: TypeSpec::default(),
-                comment: String::new(),
-            })
-        }),
-        _ => None,
-    }
+    let EntityId::ReturnValue(method) = id else {
+        return None;
+    };
+    project.method(method)?;
+    Some(Entity::ReturnValue(ReturnValue {
+        method,
+        description: String::new(),
+        spec: TypeSpec::default(),
+        comment: String::new(),
+    }))
 }
 
-fn text_of(entity: &mut Entity, slot: Slot) -> Option<&mut String> {
-    Some(match (entity, slot) {
-        (Entity::System(e), Slot::Name) => &mut e.name,
-        (Entity::System(e), Slot::Description) => &mut e.description,
-        (Entity::System(e), Slot::Comment) => &mut e.comment,
-        (Entity::System(e), Slot::Input) => &mut e.input,
-        (Entity::System(e), Slot::Output) => &mut e.output,
-        (Entity::System(e), Slot::Schedule) => &mut e.schedule,
-        (Entity::System(e), Slot::Recurrence) => &mut e.recurrence,
-        (Entity::System(e), Slot::Route) => &mut e.route,
-        (Entity::System(e), Slot::Destination) => &mut e.destination,
-        (Entity::MetadataField(e), Slot::Name) => &mut e.name,
-        (Entity::MetadataField(e), Slot::Description) => &mut e.description,
-        (Entity::Class(e), Slot::Name) => &mut e.name,
-        (Entity::Class(e), Slot::Description) => &mut e.description,
-        (Entity::Class(e), Slot::Comment) => &mut e.comment,
-        (Entity::Attribute(e), Slot::Name) => &mut e.name,
-        (Entity::Attribute(e), Slot::Description) => &mut e.description,
-        (Entity::Attribute(e), Slot::Comment) => &mut e.comment,
-        (Entity::Method(e), Slot::Name) => &mut e.name,
-        (Entity::Method(e), Slot::Description) => &mut e.description,
-        (Entity::Method(e), Slot::Comment) => &mut e.comment,
-        (Entity::Parameter(e), Slot::Name) => &mut e.name,
-        (Entity::Parameter(e), Slot::Description) => &mut e.description,
-        (Entity::Parameter(e), Slot::Comment) => &mut e.comment,
-        (Entity::IoValue(e), Slot::Name) => &mut e.name,
-        (Entity::IoValue(e), Slot::Description) => &mut e.description,
-        (Entity::IoValue(e), Slot::Comment) => &mut e.comment,
-        (Entity::Dependency(e), Slot::Description) => &mut e.description,
-        (Entity::ReturnValue(e), Slot::Description) => &mut e.description,
-        (Entity::ReturnValue(e), Slot::Comment) => &mut e.comment,
-        _ => return None,
-    })
+/// Le texte que ce champ écrit dans l'élément ; `None` si l'élément n'a pas ce champ.
+fn text_of(entity: &mut Entity, slot: EditedProperty) -> Option<&mut String> {
+    let (name, description, comment) = match entity {
+        Entity::System(e) => {
+            return Some(match slot {
+                EditedProperty::Name => &mut e.name,
+                EditedProperty::Description => &mut e.description,
+                EditedProperty::Comment => &mut e.comment,
+                EditedProperty::Input => &mut e.input,
+                EditedProperty::Output => &mut e.output,
+                EditedProperty::Schedule => &mut e.schedule,
+                EditedProperty::Recurrence => &mut e.recurrence,
+                EditedProperty::Route => &mut e.route,
+                EditedProperty::Destination => &mut e.destination,
+                _ => return None,
+            });
+        }
+        Entity::Class(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::Attribute(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::Method(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::Parameter(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::IoValue(e) => (Some(&mut e.name), &mut e.description, Some(&mut e.comment)),
+        Entity::ReturnValue(e) => (None, &mut e.description, Some(&mut e.comment)),
+        Entity::MetadataField(e) => (Some(&mut e.name), &mut e.description, None),
+        Entity::Dependency(e) => (None, &mut e.description, None),
+        Entity::MetadataValue(_) => return None,
+    };
+    match slot {
+        EditedProperty::Name => name,
+        EditedProperty::Description => Some(description),
+        EditedProperty::Comment => comment,
+        _ => None,
+    }
 }
 
 /// Système de l'élément qui porte un type : celui de sa classe, ou le propriétaire d'une entrée
@@ -382,7 +372,7 @@ fn text_of(entity: &mut Entity, slot: Slot) -> Option<&mut String> {
 pub fn system_of(project: &Project, id: EntityId) -> Option<SystemId> {
     match id {
         EntityId::System(system) => project.system(system).map(|s| s.id),
-        _ => project.type_user(id),
+        _ => project.system_using_type(id),
     }
 }
 
@@ -392,14 +382,14 @@ pub fn with_links(
     target: EntityId,
     edit: impl FnOnce(&mut Vec<ContextLink>),
 ) -> Option<Command> {
-    let before = project.get(target)?;
+    let before = project.entity(target)?;
     let mut entity = before.clone();
     match &mut entity {
         Entity::System(e) => edit(&mut e.links),
         Entity::Class(e) => edit(&mut e.links),
         _ => return None,
     }
-    put(Some(before), entity)
+    write_command(Some(before), entity)
 }
 
 /// Modifie le type ou le passage d'un attribut, d'un paramètre ou d'un retour.
@@ -408,7 +398,7 @@ pub fn with_type_spec(
     target: EntityId,
     edit: impl FnOnce(&mut TypeSpec),
 ) -> Option<Command> {
-    let before = project.get(target);
+    let before = project.entity(target);
     let mut entity = before
         .clone()
         .or_else(|| default_return_value(project, target))?;
@@ -419,7 +409,7 @@ pub fn with_type_spec(
         Entity::IoValue(e) => &mut e.spec,
         _ => return None,
     });
-    put(before, entity)
+    write_command(before, entity)
 }
 
 /// Modifie les options d'un champ de métadonnées de type liste.
@@ -428,7 +418,7 @@ pub fn with_options(
     target: EntityId,
     edit: impl FnOnce(&mut Vec<MetadataOption>),
 ) -> Option<Command> {
-    let before = project.get(target)?;
+    let before = project.entity(target)?;
     let mut entity = before.clone();
     match &mut entity {
         Entity::MetadataField(MetadataField {
@@ -437,11 +427,11 @@ pub fn with_options(
         }) => edit(options),
         _ => return None,
     }
-    put(Some(before), entity)
+    write_command(Some(before), entity)
 }
 
 /// « quantité: u32 » crée d'un coup le nom et le type.
-fn split_typed(
+fn split_name_and_type(
     project: &Project,
     labels: &ClassLabels,
     owner: EntityId,
@@ -486,13 +476,13 @@ mod tests {
             self.workspace.project()
         }
 
-        fn type_in(&mut self, target: EntityId, slot: Slot, text: &str) -> bool {
+        fn type_in(&mut self, target: EntityId, slot: EditedProperty, text: &str) -> bool {
             let draft = Draft {
                 key: FieldKey::new(target, slot),
                 text: text.into(),
             };
             let labels = ClassLabels::new(self.project(), Lang::Fr);
-            match command(self.project(), &labels, &draft) {
+            match command_for_draft(self.project(), &labels, &draft) {
                 Some(command) => !self.workspace.execute(command).unwrap().is_empty(),
                 None => false,
             }
@@ -504,36 +494,39 @@ mod tests {
         let project = Project::new("P");
         let key = |slot| FieldKey::new(EntityId::System(project.root()), slot);
         let mut drafts = Drafts::default();
-        drafts.edit(key(Slot::Name), "Nou".into());
-        drafts.edit(key(Slot::Name), "Nouveau".into());
-        assert_eq!(drafts.text(key(Slot::Name)), Some("Nouveau"));
-        drafts.edit(key(Slot::Description), "x".into());
-        let ready = drafts.take_ready();
+        drafts.edit(key(EditedProperty::Name), "Nou".into());
+        drafts.edit(key(EditedProperty::Name), "Nouveau".into());
+        assert_eq!(drafts.text(key(EditedProperty::Name)), Some("Nouveau"));
+        drafts.edit(key(EditedProperty::Description), "x".into());
+        let ready = drafts.take_validated();
         assert_eq!(ready.len(), 1);
         assert_eq!(ready[0].text, "Nouveau");
-        drafts.cancel(key(Slot::Name));
-        assert!(drafts.is_dirty(), "another field's Escape has no effect");
-        drafts.cancel(key(Slot::Description));
-        assert!(!drafts.is_dirty());
+        drafts.cancel(key(EditedProperty::Name));
+        assert!(
+            drafts.has_unwritten_text(),
+            "another field's Escape has no effect"
+        );
+        drafts.cancel(key(EditedProperty::Description));
+        assert!(!drafts.has_unwritten_text());
     }
 
     #[test]
     fn a_name_is_trimmed_and_an_unchanged_one_writes_nothing() {
         let mut f = Fixture::new();
         let class = EntityId::Class(f.class);
-        assert!(f.type_in(class, Slot::Name, "  Chariot "));
+        assert!(f.type_in(class, EditedProperty::Name, "  Chariot "));
         assert_eq!(f.project().class(f.class).unwrap().name, "Chariot");
-        assert!(!f.type_in(class, Slot::Name, "Chariot"));
+        assert!(!f.type_in(class, EditedProperty::Name, "Chariot"));
     }
 
     #[test]
     fn quick_add_reads_name_and_type_and_keeps_the_order() {
         let mut f = Fixture::new();
         let class = EntityId::Class(f.class);
-        assert!(f.type_in(class, Slot::NewAttribute, "quantité : u32"));
-        assert!(f.type_in(class, Slot::NewAttribute, "parent: Panier"));
-        assert!(f.type_in(class, Slot::NewAttribute, "note"));
-        assert!(!f.type_in(class, Slot::NewAttribute, "   "));
+        assert!(f.type_in(class, EditedProperty::NewAttribute, "quantité : u32"));
+        assert!(f.type_in(class, EditedProperty::NewAttribute, "parent: Panier"));
+        assert!(f.type_in(class, EditedProperty::NewAttribute, "note"));
+        assert!(!f.type_in(class, EditedProperty::NewAttribute, "   "));
         let all = f.project().attributes_of(f.class);
         let names: Vec<_> = all.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["quantité", "parent", "note"]);
@@ -545,16 +538,20 @@ mod tests {
     #[test]
     fn a_return_value_appears_and_disappears_with_its_content() {
         let mut f = Fixture::new();
-        f.type_in(EntityId::Class(f.class), Slot::NewMethod, "total()");
+        f.type_in(
+            EntityId::Class(f.class),
+            EditedProperty::NewMethod,
+            "total()",
+        );
         let method = f.project().methods_of(f.class)[0].clone();
         assert_eq!(method.name, "total");
         let target = EntityId::ReturnValue(method.id);
-        assert!(!f.type_in(target, Slot::Type, ""));
-        assert!(f.type_in(target, Slot::Type, "Montant"));
-        assert!(f.type_in(target, Slot::Description, "TTC"));
-        assert!(f.type_in(target, Slot::Type, ""));
+        assert!(!f.type_in(target, EditedProperty::Type, ""));
+        assert!(f.type_in(target, EditedProperty::Type, "Montant"));
+        assert!(f.type_in(target, EditedProperty::Description, "TTC"));
+        assert!(f.type_in(target, EditedProperty::Type, ""));
         assert!(f.project().return_value(method.id).is_some());
-        assert!(f.type_in(target, Slot::Description, ""));
+        assert!(f.type_in(target, EditedProperty::Description, ""));
         assert!(f.project().return_value(method.id).is_none());
     }
 
@@ -562,12 +559,12 @@ mod tests {
     fn own_fields_are_added_apart_and_valued_by_their_system() {
         let mut f = Fixture::new();
         let root = f.project().root();
-        assert!(f.type_in(EntityId::System(root), Slot::NewOwnField, "Dépôt"));
-        assert!(f.project().fields_defined_by(root).is_empty());
+        assert!(f.type_in(EntityId::System(root), EditedProperty::NewOwnField, "Dépôt"));
+        assert!(f.project().fields_transmitted_by(root).is_empty());
         let field = f.project().own_fields(root)[0].clone();
         assert_eq!(field.name, "Dépôt");
         let value = EntityId::MetadataValue(root, field.id);
-        assert!(f.type_in(value, Slot::Value, "github.com/x"));
+        assert!(f.type_in(value, EditedProperty::Value, "github.com/x"));
         assert!(f.project().metadata_value(root, field.id).is_some());
     }
 
@@ -575,20 +572,23 @@ mod tests {
     fn options_can_be_added_and_renamed_but_not_emptied() {
         let mut f = Fixture::new();
         let root = f.project().root();
-        assert!(f.type_in(EntityId::System(root), Slot::NewField, "Équipe"));
-        let mut field = f.project().fields_defined_by(root)[0].clone();
+        assert!(f.type_in(EntityId::System(root), EditedProperty::NewField, "Équipe"));
+        let mut field = f.project().fields_transmitted_by(root)[0].clone();
         let target = EntityId::MetadataField(field.id);
-        assert!(!f.type_in(target, Slot::NewOption, "Web"), "free text");
+        assert!(
+            !f.type_in(target, EditedProperty::NewOption, "Web"),
+            "free text"
+        );
         field.kind = MetadataKind::Enumeration(Vec::new());
         f.workspace.execute(Command::Update(field.into())).unwrap();
-        assert!(f.type_in(target, Slot::NewOption, "Web"));
-        let option = |f: &Fixture| match &f.project().fields_defined_by(root)[0].kind {
+        assert!(f.type_in(target, EditedProperty::NewOption, "Web"));
+        let option = |f: &Fixture| match &f.project().fields_transmitted_by(root)[0].kind {
             MetadataKind::Enumeration(options) => options[0].clone(),
             MetadataKind::FreeText => panic!("enumeration expected"),
         };
         let id = option(&f).id;
-        assert!(!f.type_in(target, Slot::Option(id), " "));
-        assert!(f.type_in(target, Slot::Option(id), "Mobile"));
+        assert!(!f.type_in(target, EditedProperty::Option(id), " "));
+        assert!(f.type_in(target, EditedProperty::Option(id), "Mobile"));
         assert_eq!(option(&f).label, "Mobile");
     }
 
@@ -597,8 +597,8 @@ mod tests {
         let mut f = Fixture::new();
         let class = EntityId::Class(f.class);
         f.workspace.execute(Command::Delete(vec![class])).unwrap();
-        assert!(!f.type_in(class, Slot::Name, "Fantôme"));
-        assert!(!f.type_in(class, Slot::NewAttribute, "x: y"));
+        assert!(!f.type_in(class, EditedProperty::Name, "Fantôme"));
+        assert!(!f.type_in(class, EditedProperty::NewAttribute, "x: y"));
     }
 
     /// Une action dans la racine, prête à recevoir entrées et sorties.
@@ -615,27 +615,35 @@ mod tests {
     fn comments_reach_nodes_and_members() {
         let mut f = Fixture::new();
         let class = EntityId::Class(f.class);
-        assert!(f.type_in(class, Slot::Comment, " Garder l'ordre d'ajout. "));
+        assert!(f.type_in(class, EditedProperty::Comment, " Garder l'ordre d'ajout. "));
         assert_eq!(
             f.project().class(f.class).unwrap().comment,
             "Garder l'ordre d'ajout."
         );
-        f.type_in(class, Slot::NewAttribute, "total: u32");
+        f.type_in(class, EditedProperty::NewAttribute, "total: u32");
         let attribute = f.project().attributes_of(f.class)[0].id;
-        assert!(f.type_in(EntityId::Attribute(attribute), Slot::Comment, "TTC"));
+        assert!(f.type_in(
+            EntityId::Attribute(attribute),
+            EditedProperty::Comment,
+            "TTC"
+        ));
         assert_eq!(f.project().attribute(attribute).unwrap().comment, "TTC");
-        f.type_in(class, Slot::NewMethod, "payer");
+        f.type_in(class, EditedProperty::NewMethod, "payer");
         let method = f.project().methods_of(f.class)[0].id;
         let result = EntityId::ReturnValue(method);
-        assert!(f.type_in(result, Slot::Comment, "Jamais vide"));
+        assert!(f.type_in(result, EditedProperty::Comment, "Jamais vide"));
         assert!(
             f.project().return_value(method).is_some(),
             "a comment alone keeps it"
         );
-        assert!(f.type_in(result, Slot::Comment, ""));
+        assert!(f.type_in(result, EditedProperty::Comment, ""));
         assert!(f.project().return_value(method).is_none());
         let root = f.project().root();
-        assert!(f.type_in(EntityId::System(root), Slot::Comment, "Projet d'école"));
+        assert!(f.type_in(
+            EntityId::System(root),
+            EditedProperty::Comment,
+            "Projet d'école"
+        ));
         assert_eq!(f.project().system(root).unwrap().comment, "Projet d'école");
     }
 
@@ -644,16 +652,20 @@ mod tests {
         let mut f = Fixture::new();
         let owner = action(&mut f);
         let target = EntityId::System(owner);
-        assert!(f.type_in(target, Slot::Input, "Le panier validé"));
+        assert!(f.type_in(target, EditedProperty::Input, "Le panier validé"));
         assert!(f.type_in(
             target,
-            Slot::NewIoValue(IoDirection::Input),
+            EditedProperty::NewIoValue(IoDirection::Input),
             "panier: Panier"
         ));
-        assert!(f.type_in(target, Slot::NewIoValue(IoDirection::Input), "code"));
         assert!(f.type_in(
             target,
-            Slot::NewIoValue(IoDirection::Output),
+            EditedProperty::NewIoValue(IoDirection::Input),
+            "code"
+        ));
+        assert!(f.type_in(
+            target,
+            EditedProperty::NewIoValue(IoDirection::Output),
             "reçu: List<Panier>"
         ));
         let system = f.project().system(owner).unwrap().clone();
@@ -668,9 +680,9 @@ mod tests {
             TypeRef::List(Box::new(TypeRef::Class(f.class)))
         );
         let value = EntityId::IoValue(output.id);
-        assert!(f.type_in(value, Slot::Type, "Map<String, Panier>"));
-        assert!(f.type_in(value, Slot::Comment, "Signé"));
-        assert!(f.type_in(value, Slot::Name, "reçus"));
+        assert!(f.type_in(value, EditedProperty::Type, "Map<String, Panier>"));
+        assert!(f.type_in(value, EditedProperty::Comment, "Signé"));
+        assert!(f.type_in(value, EditedProperty::Name, "reçus"));
         let output = f.project().io_value(output.id).unwrap();
         assert_eq!(
             (output.name.as_str(), output.comment.as_str()),
@@ -686,8 +698,8 @@ mod tests {
         system.kind = archibald_core::SystemKind::Task;
         f.workspace.execute(Command::Update(system.into())).unwrap();
         let target = EntityId::System(owner);
-        assert!(f.type_in(target, Slot::Schedule, "chaque nuit à 3 h"));
-        assert!(f.type_in(target, Slot::Recurrence, "toutes les 5 min"));
+        assert!(f.type_in(target, EditedProperty::Schedule, "chaque nuit à 3 h"));
+        assert!(f.type_in(target, EditedProperty::Recurrence, "toutes les 5 min"));
         let system = f.project().system(owner).unwrap();
         assert_eq!(system.schedule, "chaque nuit à 3 h");
         assert_eq!(system.recurrence, "toutes les 5 min");
@@ -698,21 +710,29 @@ mod tests {
         let mut f = Fixture::new();
         let owner = action(&mut f);
         let target = EntityId::System(owner);
-        assert!(!f.type_in(target, Slot::Destination, "exports/a.csv"));
-        assert!(!f.type_in(target, Slot::Route, "/a"));
+        assert!(!f.type_in(target, EditedProperty::Destination, "exports/a.csv"));
+        assert!(!f.type_in(target, EditedProperty::Route, "/a"));
         let mut system = f.project().system(owner).unwrap().clone();
         system.kind = archibald_core::SystemKind::File;
         f.workspace.execute(Command::Update(system.into())).unwrap();
-        assert!(f.type_in(target, Slot::Destination, " exports/{jour}.csv "));
+        assert!(f.type_in(target, EditedProperty::Destination, " exports/{jour}.csv "));
         assert_eq!(
             f.project().system(owner).unwrap().destination,
             "exports/{jour}.csv"
         );
         // Rien ne revient d'un fichier : une saisie commencée avant le changement est oubliée,
         // sans message d'erreur.
-        assert!(!f.type_in(target, Slot::Output, "Reçu"));
-        assert!(!f.type_in(target, Slot::NewIoValue(IoDirection::Output), "reçu"));
-        assert!(f.type_in(target, Slot::NewIoValue(IoDirection::Input), "ligne"));
+        assert!(!f.type_in(target, EditedProperty::Output, "Reçu"));
+        assert!(!f.type_in(
+            target,
+            EditedProperty::NewIoValue(IoDirection::Output),
+            "reçu"
+        ));
+        assert!(f.type_in(
+            target,
+            EditedProperty::NewIoValue(IoDirection::Input),
+            "ligne"
+        ));
     }
 
     #[test]
@@ -721,19 +741,27 @@ mod tests {
         let class = EntityId::Class(f.class);
         assert!(f.type_in(
             class,
-            Slot::NewLink(LinkKind::Url),
+            EditedProperty::NewLink(LinkKind::Url),
             "https://exemple.fr/doc"
         ));
-        assert!(f.type_in(class, Slot::NewLink(LinkKind::LocalPath), "docs/panier.md"));
-        assert!(!f.type_in(class, Slot::NewLink(LinkKind::Url), "  "));
+        assert!(f.type_in(
+            class,
+            EditedProperty::NewLink(LinkKind::LocalPath),
+            "docs/panier.md"
+        ));
+        assert!(!f.type_in(class, EditedProperty::NewLink(LinkKind::Url), "  "));
         let links = f.project().class(f.class).unwrap().links.clone();
         assert_eq!(links.len(), 2);
         assert_eq!(links[1].kind, LinkKind::LocalPath);
-        assert!(f.type_in(class, Slot::LinkLabel(links[0].id), "Documentation"));
-        assert!(!f.type_in(class, Slot::LinkTarget(links[0].id), ""));
         assert!(f.type_in(
             class,
-            Slot::LinkTarget(links[0].id),
+            EditedProperty::LinkLabel(links[0].id),
+            "Documentation"
+        ));
+        assert!(!f.type_in(class, EditedProperty::LinkTarget(links[0].id), ""));
+        assert!(f.type_in(
+            class,
+            EditedProperty::LinkTarget(links[0].id),
             "https://exemple.fr/v2"
         ));
         let link = &f.project().class(f.class).unwrap().links[0];

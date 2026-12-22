@@ -3,7 +3,7 @@
 
 use crate::{
     draft::FieldKey,
-    settings::{Effects, LiveChanges, Motion, Speed, ThemeChoice, Wheel},
+    settings::{Effects, Motion, OutsideChangesDisplay, ReplaySpeed, ThemeChoice, WheelAction},
 };
 use archibald_canvas::{NewNode, Selection};
 use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
@@ -56,7 +56,7 @@ pub enum Action {
     Focus(FieldKey),
     Pick(PickerPurpose),
     Zoom(f32),
-    Fit,
+    FitGraph,
     ToggleInspector,
     ShowExport,
     ShowAiLink,
@@ -73,7 +73,7 @@ pub enum Action {
     AskNewTransaction,
     BeginTransaction(String),
     /// Travaille dans cette transaction, ou dans la version principale.
-    GoTo(Option<TransactionId>),
+    SwitchVersion(Option<TransactionId>),
     Review(TransactionId),
     ApplyReview,
     DiscardTransaction(TransactionId),
@@ -86,18 +86,18 @@ pub enum Action {
 
     // --- Changements en direct ---
     /// Entre dans cette transaction et rejoue ce qui s'y est fait depuis son départ.
-    Watch(TransactionId),
+    EnterAiTransaction(TransactionId),
     /// Met la lecture en pause, ou la reprend.
-    PauseLive,
+    ToggleReplayPause,
     /// Va tout de suite au résultat.
-    SkipLive,
+    SkipReplay,
     /// La vue suit à nouveau ce qui arrive.
-    FollowLive,
+    FollowReplay,
     /// Montre ou cache la liste des changements.
-    ToggleChanges,
-    SetLive(LiveChanges),
+    ToggleChangeList,
+    SetOutsideChangesDisplay(OutsideChangesDisplay),
     SetFollowAi(bool),
-    SetSpeed(Speed),
+    SetReplaySpeed(ReplaySpeed),
 
     // --- Application ---
     ShowShortcuts,
@@ -105,7 +105,7 @@ pub enum Action {
     SetLang(Option<Lang>),
     SetUiScale(u16),
     SetMotion(Motion),
-    SetWheel(Wheel),
+    SetWheel(WheelAction),
     SetEffects(Effects),
     /// Volume des sons, en pour cent ; `None` les coupe.
     SetVolume(Option<u8>),
@@ -121,7 +121,7 @@ pub enum Action {
     ForgetRecent(usize),
     ChooseNewProjectPath(PathBuf),
     LeaveAnyway,
-    Stay,
+    CancelLeaving,
 
     // --- Versions de l'application ---
     /// Quitte le projet ouvert en lecture seule pour proposer de le mettre à jour.
@@ -135,7 +135,7 @@ pub enum Action {
     /// Rouvre le projet par le lanceur, qui choisira une version capable de l'ouvrir.
     ReopenWithLauncher,
     /// Réponse à la proposition de figer le projet : sur cette version, ou pas du tout.
-    AnswerPin(Option<archibald_store::Pin>),
+    AnswerPin(Option<archibald_store::PinnedVersion>),
     /// La fenêtre des versions installées et publiées.
     ShowVersions,
     FetchVersions,

@@ -1,7 +1,7 @@
 //! Description des changements et des conflits.
 
 use archibald_core::*;
-use archibald_export::{ChangeAction, describe_changes, describe_conflict, summarize};
+use archibald_export::{ChangeAction, describe_changes, describe_conflict, summarize_changes};
 use archibald_i18n::Lang;
 
 struct Base {
@@ -129,15 +129,15 @@ fn summary_names_one_and_counts_many() {
     let after = project(&b, entities.clone());
     let changes = created(&entities);
     assert_eq!(
-        summarize(&before, &after, &changes, Lang::Fr),
+        summarize_changes(&before, &after, &changes, Lang::Fr),
         "Ajout de la classe Panier, de 3 attributs, de la méthode total, du paramètre taux et du retour de total"
     );
     assert_eq!(
-        summarize(&before, &after, &changes, Lang::En),
+        summarize_changes(&before, &after, &changes, Lang::En),
         "Added class Panier, 3 attributes, method total, parameter taux and return of total"
     );
     assert_eq!(
-        summarize(&before, &before, &ChangeSet::default(), Lang::En),
+        summarize_changes(&before, &before, &ChangeSet::default(), Lang::En),
         "No change"
     );
 }
@@ -153,7 +153,7 @@ fn summary_of_a_class_with_attributes() {
     entities.extend(attrs);
     let (before, after) = (project(&b, vec![]), project(&b, entities.clone()));
     assert_eq!(
-        summarize(&before, &after, &created(&entities), Lang::Fr),
+        summarize_changes(&before, &after, &created(&entities), Lang::Fr),
         "Ajout de la classe Panier et de 3 attributs"
     );
 }
@@ -184,7 +184,7 @@ fn moves_fit_on_one_line() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].title, "Déplacement de 3 nœuds");
     assert_eq!(
-        summarize(&before, &after, &all, Lang::Fr),
+        summarize_changes(&before, &after, &all, Lang::Fr),
         "Déplacement de 3 classes"
     );
     // Un seul déplacement garde son détail.
@@ -334,7 +334,7 @@ fn a_node_is_titled_by_its_kind_and_folds_its_inputs_and_outputs() {
     assert_eq!(find("Entrées").as_deref(), Some("filtre, page"));
     assert_eq!(find("Sorties").as_deref(), Some("produits"));
     assert_eq!(
-        summarize(&before, &after, &created(&entities), Lang::Fr),
+        summarize_changes(&before, &after, &created(&entities), Lang::Fr),
         "Ajout de l'endpoint HTTP Lister, de 2 entrées et de la sortie produits"
     );
     // Seule, une entrée garde sa ligne, titrée par son sens.
@@ -466,7 +466,7 @@ fn a_reference_is_named_after_its_target() {
         "Référence Boutique / → Boutique / Catalogue"
     );
     assert_eq!(
-        summarize(&before, &after, &changes, Lang::Fr),
+        summarize_changes(&before, &after, &changes, Lang::Fr),
         "Ajout de la référence → Boutique / Catalogue"
     );
 }
@@ -508,7 +508,7 @@ fn exit_points_read_in_their_own_words() {
         destination: "recus/{id}.pdf".into(),
         ..after.clone()
     };
-    file.clear_foreign_fields();
+    file.clear_fields_of_other_kinds();
     let changes = ChangeSet(vec![Change::updated(after.clone(), file.clone())]);
     let lines = describe_changes(&p, &p, &changes, Lang::En);
     assert_eq!(lines[0].title, "File Boutique / Catalogue / Débiter");
@@ -579,7 +579,7 @@ fn an_added_exit_point_folds_what_it_sends() {
     assert_eq!(lines[0].title, "Fichier Boutique / Catalogue / Facture");
     assert_eq!(details(&lines), [("Contenu", None, Some("total"))]);
     assert_eq!(
-        summarize(&before, &after, &changes, Lang::Fr),
+        summarize_changes(&before, &after, &changes, Lang::Fr),
         "Ajout du fichier Facture et de l'entrée total"
     );
     let alone = describe_changes(&after, &after, &created(&entities[1..]), Lang::En);

@@ -5,7 +5,7 @@ use archibald_core::{ChangeSet, ConflictKind, Project, Resolution, Resolutions, 
 /// Adapte chaque étape en attente à `target`, dans l'ordre. En cas de désaccord, la saisie locale
 /// l'emporte : c'est la plus récente, et l'autre version reste dans l'historique. Seul ce qui
 /// enfreindrait une règle du modèle est laissé de côté ; le second résultat est alors vrai.
-pub fn rebase<'a>(
+pub fn rebase_pending<'a>(
     target: &Project,
     pending: impl IntoIterator<Item = &'a ChangeSet>,
 ) -> (Vec<ChangeSet>, bool) {
@@ -13,10 +13,10 @@ pub fn rebase<'a>(
     let mut out = Vec::new();
     let mut dropped = false;
     for changes in pending {
-        let (changes, partial) = merge_preferring_local(&project, changes);
+        let (changes, was_dropped) = merge_preferring_local(&project, changes);
         project.apply(&changes);
         out.push(changes);
-        dropped |= partial;
+        dropped |= was_dropped;
     }
     (out, dropped)
 }
@@ -72,11 +72,11 @@ mod tests {
         let mut local = base.clone();
         local.apply(&first);
         let second = renamed(&local, id, "Local 2");
-        let mut elsewhere = base.clone();
-        elsewhere.apply(&renamed(&base, id, "Ailleurs"));
+        let mut changed_elsewhere = base.clone();
+        changed_elsewhere.apply(&renamed(&base, id, "Ailleurs"));
 
-        let mut result = elsewhere.clone();
-        let (rebased, dropped) = rebase(&elsewhere, [&first, &second]);
+        let mut result = changed_elsewhere.clone();
+        let (rebased, dropped) = rebase_pending(&changed_elsewhere, [&first, &second]);
         assert!(!dropped);
         for changes in rebased {
             result.apply(&changes);
@@ -91,9 +91,9 @@ mod tests {
         base.apply(&ChangeSet(vec![Change::created(parent.clone())]));
         let child = System::new(Some(parent.id), "Enfant", Position::default());
         let pending = ChangeSet(vec![Change::created(child)]);
-        let mut elsewhere = base.clone();
-        elsewhere.apply(&ChangeSet(vec![Change::deleted(parent)]));
-        let (rebased, dropped) = rebase(&elsewhere, [&pending]);
+        let mut changed_elsewhere = base.clone();
+        changed_elsewhere.apply(&ChangeSet(vec![Change::deleted(parent)]));
+        let (rebased, dropped) = rebase_pending(&changed_elsewhere, [&pending]);
         assert!(dropped);
         assert!(rebased[0].is_empty());
     }

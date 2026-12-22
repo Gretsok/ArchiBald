@@ -84,7 +84,7 @@ fn edit_in_application(location: &Location, name: &str, edit: impl Fn(&mut Strin
     drop(systems);
     edit(&mut system.description);
     let changes = application.execute(Edit::Update(Entity::from(system)));
-    store.commit(&changes.unwrap()).unwrap();
+    store.commit_to_main(&changes.unwrap()).unwrap();
 }
 
 #[tokio::test]
@@ -163,7 +163,7 @@ async fn an_ai_proposes_and_the_main_version_waits_for_the_user() {
 
     let (mut store, snapshot) = Store::open(&location).unwrap();
     assert_eq!(snapshot.project, before);
-    let closed = store.transactions(true).unwrap();
+    let closed = store.list_transactions(true).unwrap();
     assert_eq!(closed[0].status, TransactionStatus::Discarded);
     assert!(closed[0].signature.by_ai && !closed[0].signature.author.is_empty());
 }
@@ -262,7 +262,7 @@ async fn errors_are_useful_and_write_nothing() {
     client.cancel().await.unwrap();
     let (mut store, snapshot) = Store::open(&location).unwrap();
     assert_eq!(snapshot.project.systems().count(), 1);
-    assert!(store.transactions(true).unwrap().is_empty());
+    assert!(store.list_transactions(true).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -323,8 +323,8 @@ async fn two_simultaneous_writers_in_one_transaction_lose_nothing() {
     };
     tokio::join!(write(a, "a"), write(b, "b"));
     let (mut store, _) = Store::open(&location).unwrap();
-    let id = store.transactions(false).unwrap()[0].id;
-    let shared = store.transaction(id).unwrap();
+    let id = store.list_transactions(false).unwrap()[0].id;
+    let shared = store.read_transaction(id).unwrap();
     assert_eq!(shared.project.systems().count(), 1 + 2 * EACH);
 }
 
@@ -353,14 +353,14 @@ fn user_transaction(location: &Location, title: &str) {
         by_ai: false,
         message: message.into(),
     };
-    let opened = store.begin(&signature(title)).unwrap();
+    let opened = store.begin_transaction(&signature(title)).unwrap();
     let mut workspace = Workspace::new(snapshot.project);
     let root = workspace.project().root();
     let system = System::new(Some(root), "Mine", Position::default());
     let changes = workspace.execute(Edit::Create(system.into())).unwrap();
     let id = opened.transaction.id;
     store
-        .commit_to(id, 0, &changes, &signature("Mine"))
+        .commit_to_transaction(id, 0, &changes, &signature("Mine"))
         .unwrap();
 }
 
@@ -478,7 +478,7 @@ async fn the_transaction_of_the_user_is_theirs_to_submit() {
     assert!(text(&refused).contains("opened by the user"));
     client.cancel().await.unwrap();
     let (mut store, _) = Store::open(&location).unwrap();
-    let status = store.transactions(false).unwrap()[0].status;
+    let status = store.list_transactions(false).unwrap()[0].status;
     assert_eq!(status, TransactionStatus::Open);
 }
 
@@ -529,7 +529,7 @@ async fn a_conflict_on_a_vanished_owner_names_it() {
     let person = workspace.project().classes().find(|c| c.name == "Person");
     let person = EntityId::Class(person.unwrap().id);
     let changes = workspace.execute(Edit::Delete(vec![person])).unwrap();
-    store.commit(&changes).unwrap();
+    store.commit_to_main(&changes).unwrap();
 
     let diff = ok(call(&client, "get_diff", json!({})).await);
     let problem = diff["conflicts"][0]["problem"].as_str().unwrap();

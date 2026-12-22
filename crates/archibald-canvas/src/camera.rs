@@ -90,7 +90,7 @@ impl Camera {
 
     /// Caméra d'où `target` se voit en entier : celle-ci si elle convient ; sinon `whole`, qui
     /// montre tout le graphe, tant qu'elle reste lisible ; sinon le plus petit déplacement.
-    pub fn following(self, view: Rect, target: Rect, whole: Self, readable: f32) -> Self {
+    pub fn moved_to_show(self, view: Rect, target: Rect, whole: Self, readable: f32) -> Self {
         if self.visible(view).contains_rect(target) {
             return self;
         }
@@ -115,7 +115,7 @@ impl Camera {
     }
 
     /// Entre cette caméra (`t` = 0) et `to` (`t` = 1).
-    pub fn toward(self, to: Self, t: f32) -> Self {
+    pub fn interpolated(self, to: Self, t: f32) -> Self {
         if t >= 1.0 {
             return to;
         }

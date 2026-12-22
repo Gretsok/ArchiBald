@@ -4,17 +4,17 @@ use crate::{
     action::Action,
     dialog::{self, JustOpened},
     export_dialog::file_stem,
-    files::{projects_dir, with_project_extension},
+    files::{default_projects_dir, with_project_extension},
     icons::Icon,
     motion,
     session::backend::Failure,
     settings::{Recent, SavedLocation, Settings},
-    shortcuts::keys,
+    shortcuts::shortcut_text,
     time_text,
-    top_bar::preferences_menu,
-    widgets::{self, Look},
+    top_bar::show_preferences_menu,
+    widgets::{self, ButtonStyle},
 };
-use archibald_canvas::theme::{self, Palette, motion::QUICK};
+use archibald_canvas::theme::{self, Palette, motion::QUICK_DURATION};
 use archibald_i18n::Lang;
 use archibald_store::{Location, PostgresConfig};
 use egui::{
@@ -25,9 +25,9 @@ use egui::{
 use std::path::PathBuf;
 
 /// Hauteur d'une carte de projet récent.
-const CARD: f32 = 64.0;
+const RECENT_CARD_HEIGHT: f32 = 64.0;
 /// Hauteur du bas de la carte d'accueil.
-const FOOTER: f32 = 48.0;
+const FOOTER_HEIGHT: f32 = 48.0;
 
 #[derive(Default)]
 pub struct Home {
@@ -37,29 +37,29 @@ pub struct Home {
 }
 
 enum HomeDialog {
-    New(NewProject),
-    Remote(Remote),
+    NewProject(NewProjectForm),
+    Remote(RemoteForm),
     /// Le projet vient d'une version plus ancienne : le mettre à jour, ou le lire tel quel.
     Upgrade(Location),
 }
 
 #[derive(Default)]
-struct NewProject {
+struct NewProjectForm {
     name: String,
     /// Chemin choisi à la main ; sinon il suit le nom.
     path: Option<PathBuf>,
 }
 
-impl NewProject {
+impl NewProjectForm {
     fn path(&self) -> PathBuf {
         match &self.path {
             Some(path) => with_project_extension(path.clone()),
-            None => with_project_extension(projects_dir().join(file_stem(&self.name))),
+            None => with_project_extension(default_projects_dir().join(file_stem(&self.name))),
         }
     }
 }
 
-struct Remote {
+struct RemoteForm {
     host: String,
     port: String,
     database: String,
@@ -69,11 +69,11 @@ struct Remote {
     tls: bool,
     /// Nom du projet à créer ; `None` pour ouvrir celui qui s'y trouve.
     create: Option<String>,
-    /// Base déjà connue : il ne manque que le mot de passe.
-    known: bool,
+    /// Base d'un projet récent : tout est connu, sauf le mot de passe, qui n'est jamais enregistré.
+    only_password_missing: bool,
 }
 
-impl Default for Remote {
+impl Default for RemoteForm {
     fn default() -> Self {
         Self {
             host: String::new(),
@@ -83,13 +83,13 @@ impl Default for Remote {
             password: String::new(),
             tls: true,
             create: None,
-            known: false,
+            only_password_missing: false,
         }
     }
 }
 
-impl Remote {
-    fn from_known(config: PostgresConfig) -> Self {
+impl RemoteForm {
+    fn without_password(config: PostgresConfig) -> Self {
         Self {
             host: config.host,
             port: config.port.to_string(),
@@ -98,12 +98,12 @@ impl Remote {
             password: String::new(),
             tls: config.tls,
             create: None,
-            known: true,
+            only_password_missing: true,
         }
     }
 
     /// Paramètres complets, ou la clé du message qui dit ce qui manque.
-    fn config(&self) -> Result<PostgresConfig, &'static str> {
+    fn to_config(&self) -> Result<PostgresConfig, &'static str> {
         let required = |text: &str| {
             let text = text.trim();
             (!text.is_empty()).then(|| text.to_owned())
@@ -130,23 +130,23 @@ pub struct HomeEnv<'a> {
     /// Emplacement en cours d'ouverture.
     pub opening: Option<String>,
     /// Les versions, quand un lanceur a démarré l'application.
-    pub updates: Option<&'a crate::versions::Updates>,
+    pub updates: Option<&'a crate::versions::VersionManager>,
 }
 
 impl Home {
     pub fn ask_new_project(&mut self) {
         self.failure = None;
-        self.dialog = Some(HomeDialog::New(NewProject::default()));
+        self.dialog = Some(HomeDialog::NewProject(NewProjectForm::default()));
     }
 
     pub fn ask_remote(&mut self, known: Option<PostgresConfig>) {
         self.failure = None;
-        let remote = known.map_or_else(Remote::default, Remote::from_known);
+        let remote = known.map_or_else(RemoteForm::default, RemoteForm::without_password);
         self.dialog = Some(HomeDialog::Remote(remote));
     }
 
     pub fn set_new_project_path(&mut self, path: PathBuf) {
-        if let Some(HomeDialog::New(new)) = &mut self.dialog {
+        if let Some(HomeDialog::NewProject(new)) = &mut self.dialog {
             new.path = Some(path);
         }
     }
@@ -166,7 +166,7 @@ impl Home {
     }
 
     /// Projet ouvert : plus rien ne doit rester, surtout pas un mot de passe.
-    pub fn reset(&mut self) {
+    pub fn clear(&mut self) {
         *self = Self::default();
     }
 
@@ -177,7 +177,7 @@ impl Home {
     pub fn show(&mut self, ui: &mut Ui, env: &HomeEnv<'_>, out: &mut Vec<Action>) {
         let palette = Palette::of(ui.ctx());
         let full = ui.max_rect();
-        drafting_table(ui, full, palette);
+        paint_drafting_table(ui, full, palette);
 
         let margin = if full.width() < 760.0 { 12.0 } else { 40.0 };
         let narrow = full.width() - 2.0 * margin < 620.0;
@@ -189,7 +189,7 @@ impl Home {
         let content_height: f32 = ui.data(|d| d.get_temp(measured)).unwrap_or(440.0);
         let size = vec2(
             (full.width() - 2.0 * margin).min(840.0),
-            (content_height + 8.0 + 2.0 * top + FOOTER)
+            (content_height + 8.0 + 2.0 * top + FOOTER_HEIGHT)
                 .max(380.0)
                 .min(full.height() - 2.0 * margin),
         );
@@ -197,22 +197,27 @@ impl Home {
         let radius = theme::RADIUS_WINDOW;
         ui.painter()
             .add(palette.soft_shadow(2.6).as_shape(card, radius));
-        let border = Stroke::new(1.0, palette.rule);
-        ui.painter()
-            .rect(card, radius, palette.sheet, border, StrokeKind::Inside);
+        let border = Stroke::new(1.0, palette.separator);
+        ui.painter().rect(
+            card,
+            radius,
+            palette.card_background,
+            border,
+            StrokeKind::Inside,
+        );
 
-        let (body, footer) = card.split_top_bottom_at_y(card.bottom() - FOOTER);
+        let (body, footer) = card.split_top_bottom_at_y(card.bottom() - FOOTER_HEIGHT);
         let content = body.shrink2(vec2(padding - 4.0, top));
         let builder = UiBuilder::new().id_salt("home").max_rect(content);
         ui.scope_builder(builder, |ui| {
             ui.set_clip_rect(body.shrink(1.0));
-            ui.visuals_mut().panel_fill = palette.sheet;
+            ui.visuals_mut().panel_fill = palette.card_background;
             // Le tout défile : en petite fenêtre agrandie, les récents restent accessibles.
             let shown = ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 // Une marge pour les ombres et les anneaux de focus, que le défilement rognerait.
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(4, 4))
-                    .show(ui, |ui| self.content(ui, env, palette, out));
+                    .show(ui, |ui| self.project_choices(ui, env, palette, out));
             });
             let height = shown.content_size.y;
             if (height - content_height).abs() > 0.5 {
@@ -224,17 +229,23 @@ impl Home {
         self.dialogs(ui.ctx(), env, out);
     }
 
-    fn content(&self, ui: &mut Ui, env: &HomeEnv<'_>, palette: &Palette, out: &mut Vec<Action>) {
+    fn project_choices(
+        &self,
+        ui: &mut Ui,
+        env: &HomeEnv<'_>,
+        palette: &Palette,
+        out: &mut Vec<Action>,
+    ) {
         let tr = |key| env.lang.tr(key);
         ui.horizontal(|ui| {
-            widgets::brand(ui, 48.0, false);
+            widgets::show_brand(ui, 48.0, false);
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 widgets::title_text(ui, "ArchiBald", 27.0);
                 let tagline = RichText::new(tr("home.tagline"))
                     .size(15.0)
-                    .color(palette.ink_soft);
+                    .color(palette.secondary_text);
                 ui.add(Label::new(tagline).wrap());
             });
         });
@@ -243,22 +254,28 @@ impl Home {
         ui.add_enabled_ui(env.opening.is_none(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                let new = widgets::button(ui, Look::Accent, Some(Icon::Plus), tr("home.new"));
+                let new =
+                    widgets::button(ui, ButtonStyle::Accent, Some(Icon::Plus), tr("home.new"));
                 if new
-                    .on_hover_text(keys(ui.ctx(), env.lang, "keys.new_project"))
+                    .on_hover_text(shortcut_text(ui.ctx(), env.lang, "keys.new_project"))
                     .clicked()
                 {
                     out.push(Action::AskNewProject);
                 }
-                let open = widgets::button(ui, Look::Outline, Some(Icon::Folder), tr("home.open"));
+                let open = widgets::button(
+                    ui,
+                    ButtonStyle::Outline,
+                    Some(Icon::Folder),
+                    tr("home.open"),
+                );
                 if open
-                    .on_hover_text(keys(ui.ctx(), env.lang, "keys.open"))
+                    .on_hover_text(shortcut_text(ui.ctx(), env.lang, "keys.open"))
                     .clicked()
                 {
                     out.push(Action::AskOpenProject);
                 }
                 let remote = tr("home.remote");
-                if widgets::button(ui, Look::Quiet, Some(Icon::Database), remote).clicked() {
+                if widgets::button(ui, ButtonStyle::Quiet, Some(Icon::Database), remote).clicked() {
                     out.push(Action::AskRemote(None));
                 }
             });
@@ -283,7 +300,7 @@ impl Home {
             return;
         }
         ui.spacing_mut().item_spacing.y = 4.0;
-        let age = motion::age(ui.ctx(), ui.scope_id().with("recents"), 0.8);
+        let age = motion::seconds_since_appearance(ui.ctx(), ui.scope_id().with("recents"), 0.8);
         ui.add_enabled_ui(env.opening.is_none(), |ui| {
             for (index, recent) in env.settings.recents.iter().enumerate() {
                 // Les cartes arrivent l'une après l'autre, à peine décalées.
@@ -307,7 +324,7 @@ impl Home {
         ui.painter().hline(
             rect.x_range().shrink(1.0),
             rect.top(),
-            Stroke::new(1.0, palette.rule),
+            Stroke::new(1.0, palette.separator),
         );
         let inner = rect.shrink2(vec2(18.0, 6.0));
         let builder = UiBuilder::new().id_salt("home_footer").max_rect(inner);
@@ -315,17 +332,24 @@ impl Home {
             let layout = egui::Layout::left_to_right(egui::Align::Center);
             ui.with_layout(layout, |ui| {
                 let version = concat!("ArchiBald ", env!("CARGO_PKG_VERSION"));
-                ui.label(widgets::small(ui, version));
+                ui.label(widgets::small_text(ui, version));
                 if let Some(updates) = env.updates {
-                    crate::versions_dialog::footer_line(ui, updates, env.lang, out);
+                    crate::versions_dialog::show_update_line(ui, updates, env.lang, out);
                 }
                 let layout = egui::Layout::right_to_left(egui::Align::Center);
                 ui.with_layout(layout, |ui| {
                     let preferences = env.lang.tr("app.preferences");
-                    let button = widgets::button(ui, Look::Quiet, Some(Icon::More), preferences);
+                    let button =
+                        widgets::button(ui, ButtonStyle::Quiet, Some(Icon::More), preferences);
                     widgets::show_menu(&button, |ui| {
-                        preferences_menu(ui, env.lang, env.settings, env.updates.is_some(), out);
-                        let help = keys(ui.ctx(), env.lang, "keys.help");
+                        show_preferences_menu(
+                            ui,
+                            env.lang,
+                            env.settings,
+                            env.updates.is_some(),
+                            out,
+                        );
+                        let help = shortcut_text(ui.ctx(), env.lang, "keys.help");
                         let title = env.lang.tr("shortcuts.title");
                         if widgets::menu_item(ui, title, Some(&help), true) {
                             out.push(Action::ShowShortcuts);
@@ -337,37 +361,27 @@ impl Home {
     }
 
     fn dialogs(&mut self, ctx: &Context, env: &HomeEnv<'_>, out: &mut Vec<Action>) {
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
         let lang = env.lang;
         let busy = env.opening.is_some();
-        let failure = self.failure.as_ref().map(|(failure, _)| failure);
-        let close = lang.tr("app.close");
-        let closed = match &mut self.dialog {
-            None => return,
-            Some(HomeDialog::New(new)) => {
-                let title = lang.tr("new.title");
-                dialog::show(ctx, "new", title, close, 500.0, |ui, opened| {
-                    ui.add_enabled_ui(!busy, |ui| new.show(ui, lang, opened, out));
-                    failure.inspect(|f| show_failure(ui, lang, f, None));
-                })
-                .1
-            }
-            Some(HomeDialog::Remote(remote)) => {
-                let title = lang.tr("remote.title");
-                dialog::show(ctx, "remote", title, close, 500.0, |ui, opened| {
-                    ui.add_enabled_ui(!busy, |ui| remote.show(ui, lang, opened, busy, out));
-                    failure.inspect(|f| show_failure(ui, lang, f, None));
-                })
-                .1
-            }
-            Some(HomeDialog::Upgrade(location)) => {
-                let title = lang.tr("upgrade.title");
-                dialog::show(ctx, "upgrade", title, close, 520.0, |ui, opened| {
-                    ui.add_enabled_ui(!busy, |ui| upgrade(ui, lang, location, opened, out));
-                    failure.inspect(|f| show_failure(ui, lang, f, None));
-                })
-                .1
-            }
+        let (id, title, width) = match dialog {
+            HomeDialog::NewProject(_) => ("new", "new.title", 500.0),
+            HomeDialog::Remote(_) => ("remote", "remote.title", 500.0),
+            HomeDialog::Upgrade(_) => ("upgrade", "upgrade.title", 520.0),
         };
+        let (title, close) = (lang.tr(title), lang.tr("app.close"));
+        let ((), closed) = dialog::show_dialog(ctx, id, title, close, width, |ui, opened| {
+            ui.add_enabled_ui(!busy, |ui| match dialog {
+                HomeDialog::NewProject(form) => form.show(ui, lang, opened, out),
+                HomeDialog::Remote(form) => form.show(ui, lang, opened, busy, out),
+                HomeDialog::Upgrade(location) => upgrade_choices(ui, lang, location, opened, out),
+            });
+            if let Some((failure, _)) = &self.failure {
+                show_failure(ui, lang, failure, None);
+            }
+        });
         if closed {
             self.dialog = None;
             self.failure = None;
@@ -375,7 +389,7 @@ impl Home {
     }
 }
 
-impl NewProject {
+impl NewProjectForm {
     fn show(
         &mut self,
         ui: &mut Ui,
@@ -383,7 +397,7 @@ impl NewProject {
         JustOpened(just_opened): JustOpened,
         out: &mut Vec<Action>,
     ) {
-        let (name, enter) = input(ui, lang.tr("new.name"), &mut self.name, "", false);
+        let (name, enter) = labeled_input(ui, lang.tr("new.name"), &mut self.name, "", false);
         if just_opened {
             name.request_focus();
         }
@@ -392,7 +406,7 @@ impl NewProject {
         let browse = lang.tr("new.browse");
         let path = self.path();
         let mut text = path.display().to_string();
-        widgets::row(
+        widgets::row_with_trailing_control(
             ui,
             out,
             110.0,
@@ -405,17 +419,17 @@ impl NewProject {
                 }
             },
             |out, ui| {
-                if widgets::button(ui, Look::Outline, None, browse).clicked() {
+                if widgets::button(ui, ButtonStyle::Outline, None, browse).clicked() {
                     out.push(Action::ChooseNewProjectPath(path.clone()));
                 }
             },
         );
         widgets::hint(ui, lang.tr("new.help"));
         let ready = !self.name.trim().is_empty();
-        dialog::buttons(ui, |ui| {
+        dialog::button_row(ui, |ui| {
             let create = ui
                 .add_enabled_ui(ready, |ui| {
-                    widgets::button(ui, Look::Accent, None, lang.tr("new.create"))
+                    widgets::button(ui, ButtonStyle::Accent, None, lang.tr("new.create"))
                 })
                 .inner;
             if ready && (create.clicked() || enter) {
@@ -426,7 +440,7 @@ impl NewProject {
     }
 }
 
-impl Remote {
+impl RemoteForm {
     fn show(
         &mut self,
         ui: &mut Ui,
@@ -437,7 +451,7 @@ impl Remote {
     ) {
         let tr = |key| lang.tr(key);
         let mut submit = false;
-        if self.known {
+        if self.only_password_missing {
             ui.label(tr("remote.known"));
         } else {
             let mut creating = self.create.is_some();
@@ -449,7 +463,7 @@ impl Remote {
         }
         ui.add_space(12.0);
         if let Some(name) = &mut self.create {
-            submit |= input(ui, tr("new.name"), name, "", false).1;
+            submit |= labeled_input(ui, tr("new.name"), name, "", false).1;
             ui.add_space(4.0);
         }
         let (host, enter) = ui
@@ -458,7 +472,7 @@ impl Remote {
                 let host = ui
                     .vertical(|ui| {
                         ui.set_width(width - 98.0);
-                        input(
+                        labeled_input(
                             ui,
                             tr("remote.host"),
                             &mut self.host,
@@ -470,7 +484,7 @@ impl Remote {
                 let port = ui
                     .vertical(|ui| {
                         ui.set_width(90.0);
-                        input(ui, tr("remote.port"), &mut self.port, "5432", false)
+                        labeled_input(ui, tr("remote.port"), &mut self.port, "5432", false)
                     })
                     .inner;
                 (host.0, host.1 || port.1)
@@ -479,14 +493,20 @@ impl Remote {
         submit |= enter;
         ui.add_space(4.0);
         let database = &mut self.database;
-        submit |= input(ui, tr("remote.database"), database, "", false).1;
+        submit |= labeled_input(ui, tr("remote.database"), database, "", false).1;
         ui.add_space(4.0);
-        submit |= input(ui, tr("remote.user"), &mut self.user, "", false).1;
+        submit |= labeled_input(ui, tr("remote.user"), &mut self.user, "", false).1;
         ui.add_space(4.0);
-        let (password, enter) = input(ui, tr("remote.password"), &mut self.password, "", true);
+        let (password, enter) =
+            labeled_input(ui, tr("remote.password"), &mut self.password, "", true);
         submit |= enter;
         if just_opened {
-            if self.known { &password } else { &host }.request_focus();
+            if self.only_password_missing {
+                &password
+            } else {
+                &host
+            }
+            .request_focus();
         }
         widgets::hint(ui, tr("remote.password_help"));
         ui.add_space(4.0);
@@ -494,8 +514,8 @@ impl Remote {
         if !self.tls {
             widgets::alert(ui, tr("remote.no_tls"));
         }
-        let config = self.config();
-        dialog::buttons(ui, |ui| {
+        let config = self.to_config();
+        dialog::button_row(ui, |ui| {
             let text = match (busy, &self.create) {
                 (true, _) => "remote.connecting",
                 (false, Some(_)) => "remote.create_action",
@@ -503,7 +523,7 @@ impl Remote {
             };
             let go = ui
                 .add_enabled_ui(config.is_ok(), |ui| {
-                    widgets::button(ui, Look::Accent, None, tr(text))
+                    widgets::button(ui, ButtonStyle::Accent, None, tr(text))
                 })
                 .inner;
             match config {
@@ -517,7 +537,7 @@ impl Remote {
                 Ok(_) => {}
                 // Dire ce qui manque plutôt que laisser un bouton grisé sans raison.
                 Err(missing) => {
-                    ui.label(widgets::small(ui, tr(missing)));
+                    ui.label(widgets::small_text(ui, tr(missing)));
                 }
             }
         });
@@ -525,7 +545,7 @@ impl Remote {
 }
 
 /// Champ d'une fenêtre, étiquette au-dessus. Renvoie aussi vrai si Entrée l'a validé.
-fn input(
+fn labeled_input(
     ui: &mut Ui,
     label: &str,
     text: &mut String,
@@ -544,14 +564,14 @@ fn input(
 
 /// Fenêtre « Mettre ce projet à jour ? ». Jamais sans accord : après, les versions plus anciennes
 /// ne peuvent plus l'ouvrir.
-fn upgrade(
+fn upgrade_choices(
     ui: &mut Ui,
     lang: Lang,
     location: &Location,
     JustOpened(just_opened): JustOpened,
     out: &mut Vec<Action>,
 ) {
-    let name = upgrade_name(location);
+    let name = familiar_name(location);
     ui.add(Label::new(lang.tr_with("upgrade.text", &[("name", &name)])).wrap());
     if let Location::Postgres(_) = location {
         ui.add_space(6.0);
@@ -559,37 +579,34 @@ fn upgrade(
     }
     ui.add_space(6.0);
     widgets::hint(ui, lang.tr("upgrade.copy_help"));
-    dialog::buttons(ui, |ui| {
-        let copy = widgets::button(ui, Look::Accent, None, lang.tr("upgrade.with_copy"));
+    dialog::button_row(ui, |ui| {
+        let mut upgrade_button = |look, text, copy| {
+            let button = widgets::button(ui, look, None, lang.tr(text));
+            if button.clicked() {
+                let location = location.clone();
+                out.push(Action::Upgrade { location, copy });
+            }
+            button
+        };
+        let with_copy = upgrade_button(ButtonStyle::Accent, "upgrade.with_copy", true);
         if just_opened {
-            copy.request_focus();
+            with_copy.request_focus();
         }
-        if copy.clicked() {
-            out.push(Action::Upgrade {
-                location: location.clone(),
-                copy: true,
-            });
-        }
-        if widgets::button(ui, Look::Outline, None, lang.tr("upgrade.without_copy")).clicked() {
-            out.push(Action::Upgrade {
-                location: location.clone(),
-                copy: false,
-            });
-        }
+        upgrade_button(ButtonStyle::Outline, "upgrade.without_copy", false);
     });
     // À part : les deux boutons de mise à jour prennent déjà la largeur de la fenêtre.
     ui.add_space(6.0);
-    let row = vec2(ui.available_width(), widgets::CONTROL + 8.0);
+    let row = vec2(ui.available_width(), widgets::CONTROL_HEIGHT + 8.0);
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     ui.allocate_ui_with_layout(row, layout, |ui| {
-        if widgets::button(ui, Look::Quiet, None, lang.tr("upgrade.read_only")).clicked() {
+        if widgets::button(ui, ButtonStyle::Quiet, None, lang.tr("upgrade.read_only")).clicked() {
             out.push(Action::OpenReadOnly(location.clone()));
         }
     });
 }
 
 /// Le nom sous lequel l'utilisateur connaît le projet : son fichier, ou sa base.
-fn upgrade_name(location: &Location) -> String {
+fn familiar_name(location: &Location) -> String {
     match location {
         Location::Sqlite(path) => path.file_stem().map_or_else(
             || path.display().to_string(),
@@ -602,16 +619,16 @@ fn upgrade_name(location: &Location) -> String {
 /// Où proposer de garder la copie d'avant une mise à jour : à côté du fichier, ou dans les
 /// documents pour une base distante. Le nom dit de quand elle date.
 pub fn backup_path(location: &Location, lang: Lang) -> PathBuf {
-    let name = upgrade_name(location);
+    let name = familiar_name(location);
     let stem = file_stem(&lang.tr_with("upgrade.copy_name", &[("name", &name)]));
     let dir = match location {
         Location::Sqlite(path) => path.parent().map(PathBuf::from).unwrap_or_default(),
-        Location::Postgres(_) => projects_dir(),
+        Location::Postgres(_) => default_projects_dir(),
     };
     with_project_extension(dir.join(stem))
 }
 
-pub fn show_failure(ui: &mut Ui, lang: Lang, failure: &Failure, location: Option<&str>) {
+fn show_failure(ui: &mut Ui, lang: Lang, failure: &Failure, location: Option<&str>) {
     ui.add_space(8.0);
     widgets::alert(ui, lang.tr(failure.message_key()));
     let mut details: Vec<&str> = location.into_iter().collect();
@@ -622,9 +639,9 @@ pub fn show_failure(ui: &mut Ui, lang: Lang, failure: &Failure, location: Option
 }
 
 /// Fond quadrillé, comme la table de travail de l'éditeur.
-fn drafting_table(ui: &Ui, rect: Rect, palette: &Palette) {
+fn paint_drafting_table(ui: &Ui, rect: Rect, palette: &Palette) {
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, palette.table);
+    painter.rect_filled(rect, 0.0, palette.canvas_background);
     let stroke = Stroke::new(1.0, palette.grid);
     let step = 32.0;
     let mut x = rect.left() + step;
@@ -643,7 +660,7 @@ fn drafting_table(ui: &Ui, rect: Rect, palette: &Palette) {
 fn empty_recents(ui: &mut Ui, text: &str, palette: &Palette) {
     egui::Frame::new()
         .fill(palette.field)
-        .stroke(Stroke::new(1.0, palette.rule))
+        .stroke(Stroke::new(1.0, palette.separator))
         .corner_radius(theme::RADIUS_CARD)
         .inner_margin(Margin::symmetric(20, 18))
         .show(ui, |ui| {
@@ -651,8 +668,8 @@ fn empty_recents(ui: &mut Ui, text: &str, palette: &Palette) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let (rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                Icon::Folder.paint(ui.painter(), rect, palette.ink_soft);
-                ui.add(Label::new(RichText::new(text).color(palette.ink_soft)).wrap());
+                Icon::Folder.paint(ui.painter(), rect, palette.secondary_text);
+                ui.add(Label::new(RichText::new(text).color(palette.secondary_text)).wrap());
             });
         });
 }
@@ -667,12 +684,15 @@ fn recent_card(
     recent: &Recent,
     out: &mut Vec<Action>,
 ) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD), Sense::hover());
-    let (main, more) = rect.split_left_right_at_x(rect.right() - widgets::CONTROL - 14.0);
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), RECENT_CARD_HEIGHT),
+        Sense::hover(),
+    );
+    let (main, more) = rect.split_left_right_at_x(rect.right() - widgets::CONTROL_HEIGHT - 14.0);
     let response = ui.interact(main, ui.scope_id().with("open"), Sense::click());
     let name = archibald_export::display_name(env.lang, &recent.name);
-    let place = recent.location.display();
-    let when = time_text::ago(env.lang, env.now_ms, recent.opened_at_ms);
+    let place = recent.location.readable_address();
+    let when = time_text::relative_date_text(env.lang, env.now_ms, recent.opened_at_ms);
     let enabled = ui.is_enabled();
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, enabled, format!("{name}, {place}, {when}"))
@@ -683,7 +703,7 @@ fn recent_card(
     let popup: Option<egui::Id> = ui.data(|d| d.get_temp(more_id));
     let menu_open = popup.is_some_and(|popup| Popup::is_id_open(&ctx, popup));
     let hot = enabled && (ui.rect_contains_pointer(rect) || menu_open);
-    let hover = motion::toggle(&ctx, ui.scope_id().with("hover"), hot, QUICK);
+    let hover = motion::toggle_progress(&ctx, ui.scope_id().with("hover"), hot, QUICK_DURATION);
     let press = motion::press_scale(&ctx, response.id, response.is_pointer_button_down_on());
     let arrive = theme::motion::ease_out(arrival);
     let lift = -2.0 * hover + 10.0 * (1.0 - arrive);
@@ -692,7 +712,7 @@ fn recent_card(
 
     ui.scope(|ui| {
         ui.multiply_opacity(arrive);
-        motion::painted(ui, transform, |ui| {
+        motion::paint_transformed(ui, transform, |ui| {
             let painter = ui.painter();
             let radius = theme::RADIUS_CARD;
             painter.add(
@@ -700,8 +720,10 @@ fn recent_card(
                     .soft_shadow(0.35 + 0.9 * hover)
                     .as_shape(rect, radius),
             );
-            let border = palette.rule.lerp_to_gamma(palette.control, 0.6 * hover);
-            let fill = palette.sheet;
+            let border = palette
+                .separator
+                .lerp_to_gamma(palette.control_outline, 0.6 * hover);
+            let fill = palette.card_background;
             painter.rect(
                 rect,
                 radius,
@@ -712,13 +734,15 @@ fn recent_card(
 
             let tile =
                 Rect::from_center_size(pos2(main.left() + 32.0, main.center().y), vec2(36.0, 36.0));
-            let tint = palette.table.lerp_to_gamma(palette.halo(), hover);
+            let tint = palette
+                .canvas_background
+                .lerp_to_gamma(palette.selection_halo(), hover);
             painter.rect_filled(tile, theme::RADIUS_CONTROL, tint);
             let icon = match recent.location {
                 SavedLocation::Sqlite { .. } => Icon::System,
                 SavedLocation::Postgres { .. } => Icon::Database,
             };
-            let icon_color = palette.ink_soft.lerp_to_gamma(palette.ink, hover);
+            let icon_color = palette.secondary_text.lerp_to_gamma(palette.text, hover);
             icon.paint(painter, tile.shrink(9.0), icon_color);
 
             let small = TextStyle::Small.resolve(ui.style());
@@ -729,29 +753,29 @@ fn recent_card(
                 Align2::RIGHT_TOP,
                 &when,
                 small.clone(),
-                palette.ink_soft,
+                palette.secondary_text,
             );
-            let put = |at: Pos2, text: &str, font, width: f32, color| {
+            let paint_text = |at: Pos2, text: &str, font, width: f32, color| {
                 let text = WidgetText::from(text);
                 let galley = text.into_galley(ui, Some(TextWrapMode::Truncate), width, font);
                 ui.painter().galley(at, galley, color);
             };
-            let title = FontId::new(15.0, theme::display());
-            put(
+            let title = FontId::new(15.0, theme::title_font());
+            paint_text(
                 pos2(left, top),
                 &name,
                 title,
                 date.left() - left - 12.0,
-                palette.ink,
+                palette.text,
             );
             let width = main.right() - left - 8.0;
-            let shown = elide_start(ui, &place, &small, width);
-            put(
+            let shown = elide_path_start(ui, &place, &small, width);
+            paint_text(
                 pos2(left, top + 22.0),
                 &shown,
                 small,
                 width,
-                palette.ink_soft,
+                palette.secondary_text,
             );
         });
     });
@@ -759,12 +783,12 @@ fn recent_card(
         widgets::focus_ring(ui, rect, theme::RADIUS_CARD);
     }
     if response.on_hover_text(&place).clicked() {
-        out.push(open_recent(&recent.location));
+        out.push(action_to_open(&recent.location));
     }
 
     let slot = Rect::from_center_size(
         pos2(more.center().x - 4.0, more.center().y + lift),
-        vec2(widgets::CONTROL, widgets::CONTROL),
+        vec2(widgets::CONTROL_HEIGHT, widgets::CONTROL_HEIGHT),
     );
     let builder = UiBuilder::new().id_salt("more").max_rect(slot);
     ui.scope_builder(builder, |ui| {
@@ -781,16 +805,18 @@ fn recent_card(
     });
 }
 
-fn open_recent(location: &SavedLocation) -> Action {
-    match (location, location.postgres_without_password()) {
-        (_, Some(config)) => Action::AskRemote(Some(Location::Postgres(config))),
-        (SavedLocation::Sqlite { path }, None) => Action::Open(Location::Sqlite(path.clone())),
-        (SavedLocation::Postgres { .. }, None) => Action::AskRemote(None),
+fn action_to_open(location: &SavedLocation) -> Action {
+    match location {
+        SavedLocation::Sqlite { path } => Action::Open(Location::Sqlite(path.clone())),
+        SavedLocation::Postgres { .. } => {
+            let config = location.postgres_without_password();
+            Action::AskRemote(config.map(Location::Postgres))
+        }
     }
 }
 
 /// Coupe le début d'un chemin trop long : la fin, avec le nom du fichier, est la partie utile.
-fn elide_start(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
+fn elide_path_start(ui: &Ui, text: &str, font: &FontId, width: f32) -> String {
     let measure = |text: &str| {
         let color = egui::Color32::PLACEHOLDER;
         let galley = ui
@@ -815,7 +841,7 @@ mod tests {
 
     #[test]
     fn a_new_project_path_follows_the_name_until_chosen() {
-        let mut new = NewProject {
+        let mut new = NewProjectForm {
             name: "Ma boutique".into(),
             path: None,
         };
@@ -827,20 +853,20 @@ mod tests {
 
     #[test]
     fn remote_settings_say_what_is_missing() {
-        let mut remote = Remote::default();
+        let mut remote = RemoteForm::default();
         assert!(remote.tls, "encrypted by default");
-        assert_eq!(remote.config().err(), Some("remote.missing_host"));
+        assert_eq!(remote.to_config().err(), Some("remote.missing_host"));
         remote.host = " db ".into();
         remote.database = "specs".into();
-        assert_eq!(remote.config().err(), Some("remote.missing_user"));
+        assert_eq!(remote.to_config().err(), Some("remote.missing_user"));
         remote.user = "alice".into();
         remote.port = "99999".into();
-        assert_eq!(remote.config().err(), Some("remote.bad_port"));
+        assert_eq!(remote.to_config().err(), Some("remote.bad_port"));
         remote.port = "5433".into();
-        let config = remote.config().ok().unwrap();
+        let config = remote.to_config().ok().unwrap();
         assert_eq!((config.host.as_str(), config.port), ("db", 5433));
         remote.create = Some("  ".into());
-        assert_eq!(remote.config().err(), Some("remote.missing_name"));
+        assert_eq!(remote.to_config().err(), Some("remote.missing_name"));
     }
 
     #[test]
@@ -853,7 +879,7 @@ mod tests {
             tls: true,
         };
         assert!(matches!(
-            open_recent(&location),
+            action_to_open(&location),
             Action::AskRemote(Some(Location::Postgres(c))) if c.password.is_empty()
         ));
     }

@@ -4,10 +4,12 @@ mod common;
 
 use archibald_app::{
     action::{Action, PickerPurpose},
-    live::Live,
-    settings::{LiveChanges, Motion, Settings, Speed, ThemeChoice},
+    replay::Replay,
+    settings::{Motion, OutsideChangesDisplay, ReplaySpeed, Settings, ThemeChoice},
 };
-use archibald_canvas::{CanvasInput, CanvasState, Effects, Selection, WheelMode, theme::Palette};
+use archibald_canvas::{
+    CanvasInput, CanvasState, EffectsIntensity, Selection, WheelMode, theme::Palette,
+};
 use archibald_core::*;
 use archibald_i18n::Lang;
 use archibald_sound::Cue;
@@ -33,39 +35,37 @@ fn options() -> Options {
 }
 
 /// L'IA est annoncée, mais on ne la rejoint qu'à la demande.
-fn by_hand() -> Options {
+fn options_without_following() -> Options {
     let mut options = options();
     options.settings.follow_ai = false;
     options
 }
 
 /// L'application connaît la liste des transactions : la suivante sera nouvelle.
-fn listed(app: &mut App) {
+fn wait_until_transactions_are_known(app: &mut App) {
     app.harness.run_steps(20);
     std::thread::sleep(std::time::Duration::from_millis(100));
     app.harness.run_steps(5);
 }
 
-fn live(app: &App) -> &Live {
-    app.harness.state().editor().unwrap().live()
+fn replay(app: &App) -> &Replay {
+    app.harness.state().editor().unwrap().replay()
 }
 
-fn view(app: &App) -> &Project {
-    app.harness.state().editor().unwrap().view()
+fn displayed(app: &App) -> &Project {
+    app.harness.state().editor().unwrap().displayed_project()
 }
 
-fn graph(app: &App) -> SystemId {
+fn open_graph(app: &App) -> SystemId {
     app.harness.state().editor().unwrap().graph
 }
 
-fn act(app: &mut App, action: Action) {
-    let lang = app.harness.state().settings().lang();
-    let editor = app.harness.state_mut().editor_mut().unwrap();
-    assert!(editor.handle(action, lang).is_none());
+fn perform_and_step(app: &mut App, action: Action) {
+    app.perform(action);
     app.harness.run_steps(2);
 }
 
-fn press(app: &mut App, name: &str) {
+fn click_and_step(app: &mut App, name: &str) {
     app.button(name).click();
     app.harness.run_steps(3);
 }
@@ -74,35 +74,35 @@ fn has(project: &Project, name: &str) -> bool {
     project.systems().any(|s| s.name == name)
 }
 
-fn named(parent: SystemId, name: &str, at: (f32, f32)) -> System {
+fn system_named(parent: SystemId, name: &str, at: (f32, f32)) -> System {
     System::new(Some(parent), name, Position::new(at.0, at.1))
 }
 
 /// Ce qu'une suite de commandes change à ce projet, en un seul commit.
-fn all(project: &Project, commands: Vec<Command>) -> ChangeSet {
+fn changes_of(project: &Project, commands: Vec<Command>) -> ChangeSet {
     let mut workspace = Workspace::new(project.clone());
     workspace.execute(Command::Batch(commands)).unwrap()
 }
 
 /// Un autre poste ajoute ces systèmes à la racine.
-fn add(app: &App, names: &[&str]) {
+fn add_elsewhere(app: &App, names: &[&str]) {
     ai::edit_main(app, |p| {
         let systems = (0..).zip(names).map(|(i, name)| {
             let at = (300.0 * i as f32, 620.0);
-            Command::Create(named(p.root(), name, at).into())
+            Command::Create(system_named(p.root(), name, at).into())
         });
-        all(p, systems.collect())
+        changes_of(p, systems.collect())
     });
 }
 
-fn until_playing(app: &mut App) {
-    app.until("a replay starts", |a| {
-        live(a).is_playing() && live(a).has_bar()
+fn wait_until_playing(app: &mut App) {
+    app.wait_until("a replay starts", |a| {
+        replay(a).is_playing() && replay(a).shows_bar()
     });
 }
 
-fn until_result(app: &mut App) {
-    app.until("the replay ends", |a| !live(a).is_playing());
+fn wait_until_result(app: &mut App) {
+    app.wait_until("the replay ends", |a| !replay(a).is_playing());
 }
 
 /// La transaction d'une IA, commit par commit.
@@ -122,7 +122,7 @@ impl AiWork {
             by_ai: true,
             message: "Facturation".into(),
         };
-        let snapshot = store.begin(&by).unwrap();
+        let snapshot = store.begin_transaction(&by).unwrap();
         Self {
             store,
             id: snapshot.transaction.id,
@@ -136,13 +136,13 @@ impl AiWork {
         let changes = self.workspace.execute(command).unwrap();
         let done = self
             .store
-            .commit_to(self.id, self.commits, &changes, &self.by)
+            .commit_to_transaction(self.id, self.commits, &changes, &self.by)
             .unwrap();
         self.commits = done.commits;
     }
 
     fn create(&mut self, name: &str, at: (f32, f32)) -> SystemId {
-        let system = named(self.workspace.project().root(), name, at);
+        let system = system_named(self.workspace.project().root(), name, at);
         let id = system.id;
         self.commit(Command::Create(system.into()));
         id
@@ -152,19 +152,21 @@ impl AiWork {
 #[test]
 fn changes_compose_step_by_step_while_the_project_is_already_there() {
     let mut app = App::shop(options());
-    app.cues();
-    add(&app, &["Un", "Deux", "Trois"]);
-    app.until("held back", |a| live(a).is_playing());
+    app.take_cues();
+    add_elsewhere(&app, &["Un", "Deux", "Trois"]);
+    app.wait_until("held back", |a| replay(a).is_playing());
     assert!(has(app.project(), "Trois"), "the real project never waits");
-    assert!(!has(view(&app), "Un"), "no flash of the result");
+    assert!(!has(displayed(&app), "Un"), "no flash of the result");
     let mut seen = Vec::new();
     for _ in 0..1000 {
         app.harness.step();
-        let now: Vec<_> = ["Un", "Deux", "Trois"].map(|n| has(view(&app), n)).into();
+        let now: Vec<_> = ["Un", "Deux", "Trois"]
+            .map(|n| has(displayed(&app), n))
+            .into();
         if seen.last() != Some(&now) {
             seen.push(now);
         }
-        if live(&app).has_bar() && !live(&app).is_playing() {
+        if replay(&app).shows_bar() && !replay(&app).is_playing() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -180,12 +182,12 @@ fn changes_compose_step_by_step_while_the_project_is_already_there() {
     );
     app.harness.run_steps(2);
     let create = Cue::Create;
-    let heard = app.cues();
+    let heard = app.take_cues();
     // La dernière étape et la fin tombent ensemble : une image ne fait entendre qu'un son.
     assert_eq!(heard, [create, create, Cue::Done]);
     assert!(app.has("Tout est à jour"));
     assert!(!app.has("hors de cette fenêtre"), "the bar says it");
-    app.until("the bar leaves", |a| !live(a).has_bar());
+    app.wait_until("the bar leaves", |a| !replay(a).shows_bar());
     app.harness.run_steps(5);
     assert!(!app.has("Tout est à jour"));
     assert!(!app.has("hors de cette fenêtre"));
@@ -194,31 +196,31 @@ fn changes_compose_step_by_step_while_the_project_is_already_there() {
 #[test]
 fn pausing_changing_speed_and_skipping() {
     let mut app = App::shop(options());
-    add(&app, &["Un", "Deux", "Trois", "Quatre", "Cinq", "Six"]);
-    app.until("first step", |a| live(a).done() == 1);
-    press(&mut app, "Pause");
+    add_elsewhere(&app, &["Un", "Deux", "Trois", "Quatre", "Cinq", "Six"]);
+    app.wait_until("first step", |a| replay(a).played_count() == 1);
+    click_and_step(&mut app, "Pause");
     app.harness.run_steps(200);
-    assert_eq!(live(&app).done(), 1);
+    assert_eq!(replay(&app).played_count(), 1);
     assert!(app.has("1 sur 6 changements · en pause"));
 
     app.harness
         .get_by_role_and_label(Role::RadioButton, "×4")
         .click();
     app.harness.run_steps(3);
-    assert_eq!(live(&app).speed(), Speed::Quadruple);
+    assert_eq!(replay(&app).speed(), ReplaySpeed::Quadruple);
     let saved = Settings::load(&app.dir.path().join("settings.toml"));
-    assert_eq!(saved.live_speed, Speed::Quadruple);
+    assert_eq!(saved.live_speed, ReplaySpeed::Quadruple);
 
     app.harness.key_press_modifiers(CTRL_SHIFT, Key::L);
     app.harness.run_steps(35);
-    let done = live(&app).done();
+    let done = replay(&app).played_count();
     assert!((3..=4).contains(&done), "{done}");
-    app.cues();
-    press(&mut app, "Passer");
-    assert!(!live(&app).is_playing());
-    assert!(has(view(&app), "Six"));
-    assert_eq!(app.cues(), [Cue::Done]);
-    assert_eq!(view(&app), app.project());
+    app.take_cues();
+    click_and_step(&mut app, "Passer");
+    assert!(!replay(&app).is_playing());
+    assert!(has(displayed(&app), "Six"));
+    assert_eq!(app.take_cues(), [Cue::Done]);
+    assert_eq!(displayed(&app), app.project());
 }
 
 #[test]
@@ -226,12 +228,13 @@ fn skipping_brings_everything_that_arrived_into_view() {
     let mut app = App::shop(options());
     ai::edit_main(&app, |p| {
         let far = [("Un", 620.0), ("Deux", 800.0), ("Trois", 980.0)];
-        let systems = far.map(|(name, y)| Command::Create(named(p.root(), name, (0.0, y)).into()));
-        all(p, systems.into())
+        let systems =
+            far.map(|(name, y)| Command::Create(system_named(p.root(), name, (0.0, y)).into()));
+        changes_of(p, systems.into())
     });
-    until_playing(&mut app);
+    wait_until_playing(&mut app);
     app.until_button("Passer");
-    press(&mut app, "Passer");
+    click_and_step(&mut app, "Passer");
     app.harness.run_steps(60);
     let bar = app.harness.get_by_label_contains("Tout est à jour").rect();
     for name in ["Un", "Deux", "Trois"] {
@@ -246,26 +249,26 @@ fn skipping_brings_everything_that_arrived_into_view() {
 #[test]
 fn a_second_batch_joins_the_first() {
     let mut app = App::shop(options());
-    add(&app, &["Un", "Deux", "Trois"]);
-    app.until("first step", |a| live(a).done() == 1);
-    add(&app, &["Quatre", "Cinq"]);
-    app.until("five in all", |a| live(a).lines().len() == 5);
-    assert!(live(&app).is_playing());
-    assert!(!has(view(&app), "Cinq"));
-    until_result(&mut app);
-    assert!(has(view(&app), "Cinq"));
-    assert_eq!(live(&app).done(), 5);
+    add_elsewhere(&app, &["Un", "Deux", "Trois"]);
+    app.wait_until("first step", |a| replay(a).played_count() == 1);
+    add_elsewhere(&app, &["Quatre", "Cinq"]);
+    app.wait_until("five in all", |a| replay(a).changes().len() == 5);
+    assert!(replay(&app).is_playing());
+    assert!(!has(displayed(&app), "Cinq"));
+    wait_until_result(&mut app);
+    assert!(has(displayed(&app), "Cinq"));
+    assert_eq!(replay(&app).played_count(), 5);
 }
 
 #[test]
 fn a_change_made_meanwhile_goes_to_the_result_first_and_nothing_is_lost() {
     let mut app = App::shop(options());
-    add(&app, &["Un", "Deux", "Trois"]);
-    until_playing(&mut app);
-    let mine = named(app.project().root(), "Le mien", (900.0, 0.0));
-    act(&mut app, Action::Execute(Command::Create(mine.into())));
-    assert!(!live(&app).is_playing());
-    app.settle();
+    add_elsewhere(&app, &["Un", "Deux", "Trois"]);
+    wait_until_playing(&mut app);
+    let mine = system_named(app.project().root(), "Le mien", (900.0, 0.0));
+    perform_and_step(&mut app, Action::Execute(Command::Create(mine.into())));
+    assert!(!replay(&app).is_playing());
+    app.wait_until_idle();
     for name in ["Un", "Deux", "Trois", "Le mien"] {
         assert!(has(app.project(), name), "{name}");
         assert!(has(&app.stored("Boutique.archibald"), name), "{name}");
@@ -277,11 +280,11 @@ fn a_command_that_would_overwrite_unseen_changes_is_refused() {
     let mut app = App::shop(options());
     let mut payment = ai::system(app.project(), "Paiement");
     ai::edit_main(&app, |p| ai::rename(p, "Paiement", "Encaissement"));
-    until_playing(&mut app);
+    wait_until_playing(&mut app);
     payment.description = "Préparé sur la scène".into();
-    act(&mut app, Action::Execute(Command::Update(payment.into())));
+    perform_and_step(&mut app, Action::Execute(Command::Update(payment.into())));
     assert!(has(app.project(), "Encaissement"));
-    assert!(!live(&app).is_playing());
+    assert!(!replay(&app).is_playing());
     app.harness.run_steps(2);
     assert!(app.has("Refaites ce geste"));
 }
@@ -297,10 +300,10 @@ fn other_requests_act_on_the_real_project() {
         Action::AskNewTransaction,
     ] {
         let mut app = App::shop(options());
-        add(&app, &["Un", "Deux", "Trois"]);
-        until_playing(&mut app);
-        act(&mut app, action.clone());
-        assert!(!live(&app).is_playing(), "{action:?}");
+        add_elsewhere(&app, &["Un", "Deux", "Trois"]);
+        wait_until_playing(&mut app);
+        perform_and_step(&mut app, action.clone());
+        assert!(!replay(&app).is_playing(), "{action:?}");
         assert!(has(app.project(), "Trois"), "{action:?}");
     }
 }
@@ -308,22 +311,22 @@ fn other_requests_act_on_the_real_project() {
 #[test]
 fn looking_at_a_block_pauses_and_editing_it_goes_to_the_result() {
     let mut app = App::shop(options());
-    add(&app, &["Un", "Deux", "Trois"]);
-    until_playing(&mut app);
+    add_elsewhere(&app, &["Un", "Deux", "Trois"]);
+    wait_until_playing(&mut app);
     app.harness
         .get_by_label_contains("Système Clients")
         .click_accesskit();
     app.harness.run_steps(3);
-    assert!(live(&app).is_playing() && live(&app).is_paused());
+    assert!(replay(&app).is_playing() && replay(&app).is_paused());
     assert_eq!(app.field("Nom").value().as_deref(), Some("Clients"));
 
     app.field("Nom").click();
     app.harness.run_steps(3);
-    assert!(!live(&app).is_playing());
+    assert!(!replay(&app).is_playing());
     app.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
     app.field("Nom").type_text("Comptes");
     app.harness.key_press(Key::Enter);
-    app.settle();
+    app.wait_until_idle();
     assert!(has(app.project(), "Comptes") && has(app.project(), "Trois"));
 }
 
@@ -331,69 +334,68 @@ fn looking_at_a_block_pauses_and_editing_it_goes_to_the_result() {
 fn the_view_turns_to_the_graph_that_changes_unless_the_user_leads() {
     let mut app = App::shop(options());
     let root = app.project().root();
-    let outer = named(root, "Facturation", (0.0, 620.0));
+    let outer = system_named(root, "Facturation", (0.0, 620.0));
     let inside = outer.id;
     ai::edit_main(&app, |p| {
-        let inner = ["A", "B", "C"].map(|n| Command::Create(named(inside, n, (0.0, 0.0)).into()));
+        let inner =
+            ["A", "B", "C"].map(|n| Command::Create(system_named(inside, n, (0.0, 0.0)).into()));
         let mut commands = vec![Command::Create(outer.into())];
         commands.extend(inner);
-        all(p, commands)
+        changes_of(p, commands)
     });
-    until_playing(&mut app);
-    assert_eq!(graph(&app), root);
-    app.until("it turns", |a| graph(a) == inside);
-    assert!(!has(view(&app), "A"), "opened before A arrives");
+    wait_until_playing(&mut app);
+    assert_eq!(open_graph(&app), root);
+    app.wait_until("it turns", |a| open_graph(a) == inside);
+    assert!(!has(displayed(&app), "A"), "opened before A arrives");
     assert!(app.harness.query_by_label("Suivre").is_none());
 
-    act(&mut app, Action::OpenGraph(root));
+    perform_and_step(&mut app, Action::OpenGraph(root));
     app.harness.run_steps(100);
-    assert_eq!(graph(&app), root, "no longer follows");
-    assert!(live(&app).is_playing());
-    press(&mut app, "Suivre");
-    assert_eq!(graph(&app), inside);
+    assert_eq!(open_graph(&app), root, "no longer follows");
+    assert!(replay(&app).is_playing());
+    click_and_step(&mut app, "Suivre");
+    assert_eq!(open_graph(&app), inside);
 }
 
 #[test]
 fn a_deleted_open_graph_is_left_without_a_fuss() {
     let mut app = App::shop(options());
     let gone = ai::system(app.project(), "Paiement").id;
-    act(&mut app, Action::OpenGraph(gone));
+    perform_and_step(&mut app, Action::OpenGraph(gone));
     ai::edit_main(&app, |p| ai::delete(p, "Paiement"));
-    until_playing(&mut app);
-    until_result(&mut app);
+    wait_until_playing(&mut app);
+    wait_until_result(&mut app);
     app.harness.run_steps(3);
-    assert_eq!(graph(&app), app.project().root());
-    assert!(!has(view(&app), "Paiement"));
+    assert_eq!(open_graph(&app), app.project().root());
+    assert!(!has(displayed(&app), "Paiement"));
 }
 
 #[test]
 fn watching_an_ai_starts_from_the_base_and_goes_on() {
-    let mut app = App::shop(by_hand());
-    app.harness.run_steps(20);
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    app.harness.run_steps(5);
+    let mut app = App::shop(options_without_following());
+    wait_until_transactions_are_known(&mut app);
     let mut work = AiWork::begin(&app);
     work.create("Facturation", (0.0, 620.0));
-    app.until("announced", |a| a.has("L'IA travaille sur « Facturation »"));
+    app.wait_until("announced", |a| a.has("L'IA travaille sur « Facturation »"));
     assert!(!app.in_transaction());
     work.create("Relances", (300.0, 620.0));
     work.commit(Command::Delete(vec![EntityId::System(
         ai::system(work.workspace.project(), "Notifications").id,
     )]));
-    press(&mut app, "Regarder en direct");
-    app.until("inside", App::in_transaction);
-    until_playing(&mut app);
-    assert!(!has(view(&app), "Facturation"), "from the very start");
-    assert!(has(view(&app), "Notifications"));
-    assert!(app.has("0 sur 3 changements") || live(&app).lines().len() > 3);
-    app.until("played", |a| has(view(a), "Facturation"));
+    click_and_step(&mut app, "Regarder en direct");
+    app.wait_until("inside", App::in_transaction);
+    wait_until_playing(&mut app);
+    assert!(!has(displayed(&app), "Facturation"), "from the very start");
+    assert!(has(displayed(&app), "Notifications"));
+    assert!(app.has("0 sur 3 changements") || replay(&app).changes().len() > 3);
+    app.wait_until("played", |a| has(displayed(a), "Facturation"));
 
     work.create("Avoirs", (600.0, 620.0));
-    app.until("goes on", |a| has(view(a), "Avoirs"));
-    until_result(&mut app);
-    app.settle();
+    app.wait_until("goes on", |a| has(displayed(a), "Avoirs"));
+    wait_until_result(&mut app);
+    app.wait_until_idle();
     assert!(!has(app.project(), "Notifications"));
-    assert!(has(view(&app), "Notifications"), "shown as removed");
+    assert!(has(displayed(&app), "Notifications"), "shown as removed");
     assert_eq!(
         app.harness
             .query_all_by_label_contains("travaille sur")
@@ -404,12 +406,12 @@ fn watching_an_ai_starts_from_the_base_and_goes_on() {
 
 #[test]
 fn the_ai_is_announced_once_per_transaction() {
-    let mut app = App::shop(by_hand());
+    let mut app = App::shop(options_without_following());
     std::thread::sleep(std::time::Duration::from_millis(100));
     app.harness.run_steps(5);
     let mut work = AiWork::begin(&app);
     work.create("Facturation", (0.0, 620.0));
-    app.until("announced", |a| a.has("travaille sur"));
+    app.wait_until("announced", |a| a.has("travaille sur"));
     // Un message à action reste quatorze secondes.
     app.harness.run_steps(1500);
     assert!(!app.has("travaille sur"));
@@ -424,7 +426,7 @@ fn the_ai_is_announced_once_per_transaction() {
 #[test]
 fn direct_or_reduced_shows_the_result_at_once_and_keeps_the_list() {
     let direct = Settings {
-        live: LiveChanges::Direct,
+        live: OutsideChangesDisplay::Direct,
         ..Settings::default()
     };
     let reduced = Settings {
@@ -436,16 +438,16 @@ fn direct_or_reduced_shows_the_result_at_once_and_keeps_the_list() {
             settings,
             ..Options::default()
         });
-        app.cues();
-        add(&app, &["Un", "Deux"]);
-        app.until("reloaded", |a| has(view(a), "Deux"));
-        assert!(!live(&app).is_playing());
-        app.until("announced", |a| a.has("hors de cette fenêtre"));
-        assert!(!live(&app).has_bar());
-        assert_eq!(app.cues(), []);
+        app.take_cues();
+        add_elsewhere(&app, &["Un", "Deux"]);
+        app.wait_until("reloaded", |a| has(displayed(a), "Deux"));
+        assert!(!replay(&app).is_playing());
+        app.wait_until("announced", |a| a.has("hors de cette fenêtre"));
+        assert!(!replay(&app).shows_bar());
+        assert_eq!(app.take_cues(), []);
         app.menu("Plus d'actions", "Derniers changements reçus");
         assert!(app.has("Deux, ajouté, fait"));
-        press(&mut app, "Fermer la liste des changements");
+        click_and_step(&mut app, "Fermer la liste des changements");
         assert!(!app.has("Deux, ajouté, fait"));
     }
 }
@@ -453,12 +455,12 @@ fn direct_or_reduced_shows_the_result_at_once_and_keeps_the_list() {
 #[test]
 fn the_list_leads_to_what_is_done() {
     let mut app = App::shop(options());
-    add(&app, &["Un", "Deux", "Trois"]);
-    app.until("first step", |a| live(a).done() == 1);
-    press(&mut app, "Liste");
+    add_elsewhere(&app, &["Un", "Deux", "Trois"]);
+    app.wait_until("first step", |a| replay(a).played_count() == 1);
+    click_and_step(&mut app, "Liste");
     assert!(app.has("Deux, ajouté, en cours") && app.has("Trois, ajouté, à venir"));
-    press(&mut app, "Un, ajouté, fait");
-    assert!(live(&app).is_paused());
+    click_and_step(&mut app, "Un, ajouté, fait");
+    assert!(replay(&app).is_paused());
     assert_eq!(app.field("Nom").value().as_deref(), Some("Un"));
     assert!(app.has("Suivre"));
 }
@@ -466,17 +468,17 @@ fn the_list_leads_to_what_is_done() {
 #[test]
 fn searching_finds_only_what_is_there_and_holds_the_rest() {
     let mut app = App::shop(options());
-    add(&app, &["Un", "Deux", "Trois"]);
-    app.until("first step", |a| live(a).done() == 1);
-    act(&mut app, Action::Pick(PickerPurpose::Search));
+    add_elsewhere(&app, &["Un", "Deux", "Trois"]);
+    app.wait_until("first step", |a| replay(a).played_count() == 1);
+    perform_and_step(&mut app, Action::Pick(PickerPurpose::Search));
     app.harness.run_steps(200);
-    assert_eq!(live(&app).done(), 1);
+    assert_eq!(replay(&app).played_count(), 1);
     // Un point à revoir peut mener à ce qui n'est pas encore arrivé : le résultat d'abord.
     app.harness.key_press(Key::Escape);
     app.harness.run_steps(3);
     let three = ai::system(app.project(), "Trois").id;
-    act(&mut app, Action::Reveal(EntityId::System(three)));
-    assert!(!live(&app).is_playing());
+    perform_and_step(&mut app, Action::Reveal(EntityId::System(three)));
+    assert!(!replay(&app).is_playing());
     let node = NodeId::System(three);
     let editor = app.harness.state().editor().unwrap();
     assert!(editor.canvas.selection.nodes.contains(&node));
@@ -485,54 +487,54 @@ fn searching_finds_only_what_is_there_and_holds_the_rest() {
 #[test]
 fn the_ai_is_followed_without_a_click() {
     let mut app = App::shop(options());
-    listed(&mut app);
+    wait_until_transactions_are_known(&mut app);
     let mut work = AiWork::begin(&app);
     work.create("Facturation", (0.0, 620.0));
-    app.until("inside", App::in_transaction);
-    until_playing(&mut app);
-    assert!(!has(view(&app), "Facturation"), "from the very start");
+    app.wait_until("inside", App::in_transaction);
+    wait_until_playing(&mut app);
+    assert!(!has(displayed(&app), "Facturation"), "from the very start");
     assert!(!app.has("travaille sur"));
-    until_result(&mut app);
-    assert!(has(view(&app), "Facturation"));
+    wait_until_result(&mut app);
+    assert!(has(displayed(&app), "Facturation"));
 
     // Partir, c'est refuser : la suite de cette transaction ne ramène pas.
-    act(&mut app, Action::GoTo(None));
-    app.until("back", |a| !a.in_transaction());
+    perform_and_step(&mut app, Action::SwitchVersion(None));
+    app.wait_until("back", |a| !a.in_transaction());
     work.create("Relances", (300.0, 620.0));
     app.harness.run_steps(400);
-    listed(&mut app);
+    wait_until_transactions_are_known(&mut app);
     assert!(!app.in_transaction());
 
     // Une autre transaction, si.
     AiWork::begin(&app).create("Stock", (600.0, 620.0));
-    app.until("inside again", App::in_transaction);
+    app.wait_until("inside again", App::in_transaction);
 }
 
 #[test]
 fn the_next_transaction_of_the_ai_is_followed_too() {
     let mut app = App::shop(options());
-    listed(&mut app);
+    wait_until_transactions_are_known(&mut app);
     AiWork::begin(&app).create("Facturation", (0.0, 620.0));
-    app.until("first", |a| has(view(a), "Facturation"));
+    app.wait_until("first", |a| has(displayed(a), "Facturation"));
     AiWork::begin(&app).create("Stock", (600.0, 620.0));
-    app.until("second", |a| has(view(a), "Stock"));
+    app.wait_until("second", |a| has(displayed(a), "Stock"));
 }
 
 #[test]
 fn a_transaction_ready_for_review_waits_for_the_end_of_the_replay() {
     let mut app = App::shop(options());
-    listed(&mut app);
+    wait_until_transactions_are_known(&mut app);
     let mut work = AiWork::begin(&app);
     work.create("Facturation", (0.0, 620.0));
     work.create("Relances", (300.0, 620.0));
-    work.store.submit(work.id).unwrap();
-    app.until("inside", App::in_transaction);
-    until_playing(&mut app);
-    while live(&app).has_bar() {
+    work.store.submit_transaction(work.id).unwrap();
+    app.wait_until("inside", App::in_transaction);
+    wait_until_playing(&mut app);
+    while replay(&app).shows_bar() {
         assert!(!app.has("prête à relire"));
         app.harness.step();
     }
-    app.until("announced", |a| a.has("prête à relire"));
+    app.wait_until("announced", |a| a.has("prête à relire"));
 }
 
 #[test]
@@ -540,38 +542,38 @@ fn with_reduced_motion_the_ai_is_followed_to_its_result() {
     let mut options = Options::default();
     options.settings.follow_ai = true;
     let mut app = App::shop(options);
-    listed(&mut app);
+    wait_until_transactions_are_known(&mut app);
     AiWork::begin(&app).create("Facturation", (0.0, 620.0));
-    app.until("inside", App::in_transaction);
+    app.wait_until("inside", App::in_transaction);
     app.harness.run_steps(3);
-    assert!(!live(&app).is_playing());
-    assert!(has(view(&app), "Facturation"));
+    assert!(!replay(&app).is_playing());
+    assert!(has(displayed(&app), "Facturation"));
     assert!(app.has("Vous suivez l'IA : « Facturation »"));
 }
 
 #[test]
 fn a_busy_user_is_not_taken_away() {
     let mut app = App::shop(options());
-    listed(&mut app);
-    act(&mut app, Action::ShowExport);
+    wait_until_transactions_are_known(&mut app);
+    perform_and_step(&mut app, Action::ShowExport);
     AiWork::begin(&app).create("Facturation", (0.0, 620.0));
-    app.until("announced", |a| a.has("travaille sur"));
+    app.wait_until("announced", |a| a.has("travaille sur"));
     app.harness.run_steps(300);
     assert!(!app.in_transaction());
     app.harness.key_press(Key::Escape);
     app.harness.run_steps(30);
     assert!(!app.in_transaction(), "not right under the hands");
-    app.until("then followed", App::in_transaction);
+    app.wait_until("then followed", App::in_transaction);
 }
 
 #[test]
 fn a_transaction_of_ones_own_is_not_left() {
     let mut app = App::shop(options());
-    listed(&mut app);
-    act(&mut app, Action::BeginTransaction("À moi".into()));
-    app.until("inside", App::in_transaction);
+    wait_until_transactions_are_known(&mut app);
+    perform_and_step(&mut app, Action::BeginTransaction("À moi".into()));
+    app.wait_until("inside", App::in_transaction);
     AiWork::begin(&app).create("Facturation", (0.0, 620.0));
-    app.until("announced", |a| a.has("travaille sur"));
+    app.wait_until("announced", |a| a.has("travaille sur"));
     app.harness.run_steps(600);
     assert!(!has(app.project(), "Facturation"));
 }
@@ -580,7 +582,7 @@ fn a_transaction_of_ones_own_is_not_left() {
 fn without_replay_the_ai_is_joined_where_it_is() {
     let mut app = App::shop(Options {
         settings: Settings {
-            live: LiveChanges::Direct,
+            live: OutsideChangesDisplay::Direct,
             motion: Motion::Full,
             follow_ai: false,
             ..Settings::default()
@@ -592,10 +594,10 @@ fn without_replay_the_ai_is_joined_where_it_is() {
     AiWork::begin(&app).create("Facturation", (0.0, 620.0));
     app.until_button("Ouvrir");
     app.harness.run_steps(80);
-    press(&mut app, "Ouvrir");
-    app.until("inside", App::in_transaction);
-    assert!(has(view(&app), "Facturation"));
-    assert!(!live(&app).is_playing());
+    click_and_step(&mut app, "Ouvrir");
+    app.wait_until("inside", App::in_transaction);
+    assert!(has(displayed(&app), "Facturation"));
+    assert!(!replay(&app).is_playing());
 }
 
 #[test]
@@ -604,11 +606,11 @@ fn a_roomy_graph_opens_the_list_by_itself() {
         size: [1600.0, 900.0],
         ..options()
     });
-    add(&app, &["Un", "Deux", "Trois"]);
-    until_playing(&mut app);
+    add_elsewhere(&app, &["Un", "Deux", "Trois"]);
+    wait_until_playing(&mut app);
     app.harness.run_steps(2);
     assert!(app.has("Trois, ajouté, à venir"));
-    press(&mut app, "Fermer la liste des changements");
+    click_and_step(&mut app, "Fermer la liste des changements");
     assert!(!app.has("Trois, ajouté, à venir"));
 }
 
@@ -636,11 +638,11 @@ fn putting_a_block_down_is_heard_once_wherever_it_lands() {
     let mut app = App::shop(options());
     let at = |app: &App, name: &str| app.harness.get_by_label_contains(name).rect().center();
     let block = at(&app, "Système Clients");
-    app.cues();
+    app.take_cues();
     let before = app.project().clone();
     drag(&mut app, block, block + vec2(3.0, 40.0));
     assert_ne!(*app.project(), before);
-    assert_eq!(app.cues(), [Cue::Drop]);
+    assert_eq!(app.take_cues(), [Cue::Drop]);
 
     // Un aller-retour : rien ne change, mais le bloc se repose.
     let before = app.project().clone();
@@ -653,13 +655,13 @@ fn putting_a_block_down_is_heard_once_wherever_it_lands() {
     app.harness.run_steps(3);
     drag_end(&mut app, block);
     assert_eq!(*app.project(), before);
-    assert_eq!(app.cues(), [Cue::Drop]);
+    assert_eq!(app.take_cues(), [Cue::Drop]);
 
     let (block, into) = (at(&app, "Système Clients"), at(&app, "Système Paiement"));
     drag(&mut app, block, into);
     let parent = ai::system(app.project(), "Clients").parent;
     assert_eq!(parent, Some(ai::system(app.project(), "Paiement").id));
-    assert_eq!(app.cues(), [Cue::Drop]);
+    assert_eq!(app.take_cues(), [Cue::Drop]);
 }
 
 fn drag_end(app: &mut App, at: Pos2) {
@@ -675,22 +677,25 @@ fn drag_end(app: &mut App, at: Pos2) {
 }
 
 /// Un projet où tout ce que le modèle sait dire est présent.
-fn rich() -> Project {
+fn project_with_everything() -> Project {
     let mut workspace = Workspace::new(Project::new("Tout"));
     let root = workspace.project().root();
     let mut add = |entity: Entity| {
         workspace.execute(Command::Create(entity)).unwrap();
     };
-    let shop = named(root, "Boutique", (0.0, 0.0));
-    let office = named(root, "Bureau", (400.0, 0.0));
+    let shop = system_named(root, "Boutique", (0.0, 0.0));
+    let office = system_named(root, "Bureau", (400.0, 0.0));
     add(shop.clone().into());
     add(office.clone().into());
     let mut leaves = Vec::new();
-    for (i, kind) in archibald_app::kinds::ALL.into_iter().enumerate() {
+    for (i, kind) in archibald_app::kinds::ALL_SYSTEM_KINDS
+        .into_iter()
+        .enumerate()
+    {
         if kind == SystemKind::Reference {
             continue;
         }
-        let mut node = named(shop.id, &format!("{kind:?}"), (300.0 * i as f32, 0.0));
+        let mut node = system_named(shop.id, &format!("{kind:?}"), (300.0 * i as f32, 0.0));
         node.kind = kind;
         node.route = "/x/{id}".into();
         node.schedule = "0 2 * * *".into();
@@ -698,7 +703,7 @@ fn rich() -> Project {
         leaves.push(node.id);
         add(node.into());
     }
-    let mut reference = named(office.id, "Renvoi", (0.0, 0.0));
+    let mut reference = system_named(office.id, "Renvoi", (0.0, 0.0));
     reference.kind = SystemKind::Reference;
     reference.target = Some(leaves[3]);
     add(reference.into());
@@ -831,7 +836,7 @@ fn render_every_step(before: &Project, after: &Project) {
     };
     let mut harness = Harness::builder()
         .with_size(vec2(900.0, 600.0))
-        .with_context_setup(archibald_canvas::theme::install)
+        .with_context_setup(archibald_canvas::theme::install_theme)
         .build_ui_state(
             |ui, host: &mut Host| {
                 let input = CanvasInput {
@@ -842,21 +847,21 @@ fn render_every_step(before: &Project, after: &Project) {
                     flagged: &HashSet::new(),
                     marks: &HashMap::new(),
                     motion: true,
-                    effects: Effects::Generous,
+                    effects: EffectsIntensity::Generous,
                     wheel: WheelMode::Auto,
                 };
                 host.canvas.show(ui, &input);
             },
             host,
         );
-    let steps = story(before, after);
+    let steps = steps_between(before, after);
     assert!(steps.len() > 15);
     for step in steps {
         let host = harness.state_mut();
         host.project.apply(&step.changes);
         assert!(host.project.is_valid(), "{:?}", step.subject);
         host.graph = step.graph;
-        host.canvas.follow(step.graph, []);
+        host.canvas.follow_nodes(step.graph, []);
         harness.run_steps(2);
     }
     assert!(harness.state().project == *after);
@@ -864,7 +869,7 @@ fn render_every_step(before: &Project, after: &Project) {
 
 #[test]
 fn every_step_of_a_rich_project_can_be_drawn() {
-    let full = rich();
+    let full = project_with_everything();
     let entities = full.entities();
     let root = entities
         .into_iter()
@@ -876,36 +881,34 @@ fn every_step_of_a_rich_project_can_be_drawn() {
 
 #[test]
 fn a_rich_project_is_composed_by_the_whole_application() {
-    let full = rich();
+    let full = project_with_everything();
     let root = full.system(full.root()).unwrap().clone();
     let empty = Project::from_entities([Entity::System(root)]).unwrap();
     let mut app = App::open(options(), empty);
     ai::edit_main(&app, |p| {
-        let steps = story(p, &full);
+        let steps = steps_between(p, &full);
         ChangeSet(steps.into_iter().flat_map(|s| s.changes.0).collect())
     });
-    until_playing(&mut app);
+    wait_until_playing(&mut app);
     let root = app.project().root();
-    act(&mut app, Action::Select(root, Selection::default()));
+    perform_and_step(&mut app, Action::Select(root, Selection::default()));
     app.harness.key_press_modifiers(CTRL_SHIFT, Key::L);
     app.harness.run_steps(2);
     // Vingt secondes au plus.
     app.harness.run_steps(2000);
-    app.until("composed", |a| !live(a).is_playing());
-    assert_eq!(*view(&app), full);
+    app.wait_until("composed", |a| !replay(a).is_playing());
+    assert_eq!(*displayed(&app), full);
 }
 
 /// Une IA a composé une facturation ; la lecture est en pause au milieu.
-fn halfway(options: Options) -> App {
+fn app_paused_halfway(options: Options) -> App {
     let mut options = options;
     options.settings.follow_ai = false;
     let mut app = App::shop(options);
-    app.harness.run_steps(20);
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    app.harness.run_steps(5);
+    wait_until_transactions_are_known(&mut app);
     let mut work = AiWork::begin(&app);
-    let billing = named(work.workspace.project().root(), "Facturation", (0.0, 260.0));
-    let reminders = named(work.workspace.project().root(), "Relances", (320.0, 260.0));
+    let billing = system_named(work.workspace.project().root(), "Facturation", (0.0, 260.0));
+    let reminders = system_named(work.workspace.project().root(), "Relances", (320.0, 260.0));
     let (from, to) = (billing.id, reminders.id);
     let payment = ai::system(work.workspace.project(), "Paiement");
     let mut renamed = payment.clone();
@@ -916,23 +919,23 @@ fn halfway(options: Options) -> App {
         Command::Create(link(payment.id, from).into()),
         Command::Create(link(from, to).into()),
         Command::Update(renamed.into()),
-        Command::Create(named(from, "Écrire la facture", (0.0, 0.0)).into()),
-        Command::Create(named(from, "Archiver", (320.0, 0.0)).into()),
+        Command::Create(system_named(from, "Écrire la facture", (0.0, 0.0)).into()),
+        Command::Create(system_named(from, "Archiver", (320.0, 0.0)).into()),
         Command::Delete(vec![EntityId::System(
             ai::system(work.workspace.project(), "Notifications").id,
         )]),
     ]));
     let watch = app.harness.state().settings().lang().tr("live.watch");
     app.until_button(watch);
-    press(&mut app, watch);
-    app.until("halfway", |a| live(a).done() == 3);
-    act(&mut app, Action::PauseLive);
+    click_and_step(&mut app, watch);
+    app.wait_until("halfway", |a| replay(a).played_count() == 3);
+    perform_and_step(&mut app, Action::ToggleReplayPause);
     // Le temps que tout se pose, et que le message d'accueil s'efface.
     app.harness.run_steps(200);
     app
 }
 
-fn capture(app: &mut App, shots: &mut SnapshotResults, name: &str) {
+fn snapshot_mid_replay(app: &mut App, shots: &mut SnapshotResults, name: &str) {
     app.harness.remove_cursor();
     app.harness.run_steps(100);
     let options = SnapshotOptions::new().threshold(1.5).max_failed_pixels(16);
@@ -966,7 +969,7 @@ fn the_bar_and_the_list_look_right() {
             true,
         ),
     ] {
-        let mut app = halfway(Options {
+        let mut app = app_paused_halfway(Options {
             lang,
             theme,
             size,
@@ -979,24 +982,24 @@ fn the_bar_and_the_list_look_right() {
         };
         assert!(!open(&app), "it would cover what is being composed");
         if name == "live_small" {
-            capture(&mut app, &mut shots, "live_small_bar");
+            snapshot_mid_replay(&mut app, &mut shots, "live_small_bar");
         }
         if list {
-            press(&mut app, lang.tr("live.list"));
+            click_and_step(&mut app, lang.tr("live.list"));
             assert!(open(&app));
         }
-        capture(&mut app, &mut shots, name);
+        snapshot_mid_replay(&mut app, &mut shots, name);
     }
 }
 
 #[test]
 fn messages_stay_clear_of_the_bar() {
     let mut app = App::shop(options());
-    add(&app, &["Un", "Deux", "Trois"]);
-    until_playing(&mut app);
+    add_elsewhere(&app, &["Un", "Deux", "Trois"]);
+    wait_until_playing(&mut app);
     app.harness.run_steps(60);
-    act(&mut app, Action::PauseLive);
-    press(&mut app, "Liste");
+    perform_and_step(&mut app, Action::ToggleReplayPause);
+    click_and_step(&mut app, "Liste");
     app.harness.key_press_modifiers(CTRL_SHIFT, Key::M);
     app.harness.run_steps(80);
     let message = app.harness.get_by_label("Son coupé").rect();

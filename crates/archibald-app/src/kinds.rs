@@ -1,9 +1,9 @@
-//! Noms des genres de nœuds. Ce qu'on peut créer, et où, vient du graphe : `archibald_canvas::creatable`.
+//! Noms des genres de nœuds. Ce qu'on peut créer, et où, vient du graphe : `archibald_canvas::creatable_nodes`.
 
-use archibald_core::{HttpMethod, SystemKind};
+use archibald_core::SystemKind;
 
 /// Tous les genres de nœuds.
-pub const ALL: [SystemKind; 11] = [
+pub const ALL_SYSTEM_KINDS: [SystemKind; 11] = [
     SystemKind::Standard,
     SystemKind::Application,
     SystemKind::External,
@@ -31,19 +31,5 @@ pub fn label_key(kind: SystemKind) -> &'static str {
         SystemKind::Message => "nodes.message",
         SystemKind::Notification => "nodes.notification",
         SystemKind::Reference => "nodes.reference",
-    }
-}
-
-/// Méthode HTTP telle qu'on l'écrit ; rien si elle n'est pas précisée.
-pub fn method_text(method: HttpMethod) -> &'static str {
-    match method {
-        HttpMethod::Unspecified => "",
-        HttpMethod::Get => "GET",
-        HttpMethod::Post => "POST",
-        HttpMethod::Put => "PUT",
-        HttpMethod::Patch => "PATCH",
-        HttpMethod::Delete => "DELETE",
-        HttpMethod::Head => "HEAD",
-        HttpMethod::Options => "OPTIONS",
     }
 }

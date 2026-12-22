@@ -101,27 +101,25 @@ impl ClassLabels {
         if let Some(class) = self.by_label.get(text) {
             return Some(TypeRef::Class(*class));
         }
-        if let Some(inner) = collection(text, LIST) {
-            let item = self.parse_nested(non_empty(inner)?, from, depth + 1)?;
+        if let Some(inner) = collection_content(text, LIST) {
+            let item = self.parse_nested(trimmed_non_empty(inner)?, from, depth + 1)?;
             return Some(TypeRef::List(Box::new(item)));
         }
-        if let Some(inner) = collection(text, MAP) {
-            let (key, value) = split_top_level(inner)?;
-            let key = self.parse_nested(non_empty(key)?, from, depth + 1)?;
-            let value = self.parse_nested(non_empty(value)?, from, depth + 1)?;
+        if let Some(inner) = collection_content(text, MAP) {
+            let (key, value) = split_key_and_value(inner)?;
+            let key = self.parse_nested(trimmed_non_empty(key)?, from, depth + 1)?;
+            let value = self.parse_nested(trimmed_non_empty(value)?, from, depth + 1)?;
             return Some(TypeRef::Map(Box::new(key), Box::new(value)));
         }
-        if text.contains(['<', '>', ',']) && collection_like(text) {
+        if text.contains(['<', '>', ',']) && starts_like_collection(text) {
             // `List<A` ou `Map<A>` : à moitié écrit, mieux vaut ne rien deviner.
             return None;
         }
-        Some(self.parse_simple(text, from))
+        Some(self.parse_class_name(text, from))
     }
 
-    fn parse_simple(&self, text: &str, from: SystemId) -> TypeRef {
-        if let Some(class) = self.by_label.get(text) {
-            return TypeRef::Class(*class);
-        }
+    /// Classe désignée par son seul nom, ou type externe si ce nom laisse un doute.
+    fn parse_class_name(&self, text: &str, from: SystemId) -> TypeRef {
         let candidates = self.by_name.get(text).map_or(&[][..], Vec::as_slice);
         let mut local = candidates.iter().filter(|(system, _)| *system == from);
         match (local.next(), local.next(), candidates) {
@@ -153,27 +151,27 @@ const LIST: &str = "List";
 const MAP: &str = "Map";
 
 /// Contenu de `Nom<…>`, si le texte est exactement cela.
-fn collection<'t>(text: &'t str, name: &str) -> Option<&'t str> {
+fn collection_content<'t>(text: &'t str, name: &str) -> Option<&'t str> {
     let inner = text.strip_prefix(name)?.trim_start().strip_prefix('<')?;
     let inner = inner.strip_suffix('>')?;
     // `List<A> > B<C>` : le dernier chevron doit fermer le premier.
-    balanced(inner).then_some(inner)
+    has_balanced_brackets(inner).then_some(inner)
 }
 
-fn collection_like(text: &str) -> bool {
+fn starts_like_collection(text: &str) -> bool {
     [LIST, MAP].iter().any(|name| {
         text.strip_prefix(name)
             .is_some_and(|rest| rest.trim_start().starts_with('<'))
     })
 }
 
-fn non_empty(text: &str) -> Option<&str> {
+fn trimmed_non_empty(text: &str) -> Option<&str> {
     let text = text.trim();
     (!text.is_empty()).then_some(text)
 }
 
 /// Chevrons équilibrés, sans jamais en fermer plus qu'on n'en a ouvert.
-fn balanced(text: &str) -> bool {
+fn has_balanced_brackets(text: &str) -> bool {
     let mut depth = 0usize;
     for c in text.chars() {
         match c {
@@ -189,7 +187,7 @@ fn balanced(text: &str) -> bool {
 }
 
 /// Coupe `K, V` à son unique virgule de premier niveau : `Map<A, B, C>` n'est pas un dictionnaire.
-fn split_top_level(text: &str) -> Option<(&str, &str)> {
+fn split_key_and_value(text: &str) -> Option<(&str, &str)> {
     let mut depth = 0usize;
     let mut commas = text.char_indices().filter(|(_, c)| {
         match c {
@@ -207,7 +205,7 @@ fn split_top_level(text: &str) -> Option<(&str, &str)> {
 
 /// Le texte, avec les chevrons encore ouverts refermés : choisir une classe dans `List<Comm`
 /// donne un type complet.
-pub fn closed(text: &str) -> String {
+pub fn close_brackets(text: &str) -> String {
     let mut depth = 0usize;
     for c in text.chars() {
         match c {
@@ -223,7 +221,7 @@ pub fn closed(text: &str) -> String {
 
 /// Partie du texte en cours d'écriture dans un type : ce qui suit le dernier `<` ou `,`.
 /// Renvoie l'octet où elle commence, espaces de tête exclus, et elle-même.
-pub fn current_part(text: &str) -> (usize, &str) {
+pub fn type_being_typed(text: &str) -> (usize, &str) {
     let start = text.rfind(['<', ',']).map_or(0, |i| i + 1);
     let part = &text[start..];
     let trimmed = part.trim_start();
@@ -387,13 +385,13 @@ mod tests {
 
     #[test]
     fn the_part_being_typed_is_after_the_last_opening() {
-        assert_eq!(current_part("Comm"), (0, "Comm"));
-        assert_eq!(current_part("List<Comm"), (5, "Comm"));
-        assert_eq!(current_part("Map<String, Comm"), (12, "Comm"));
+        assert_eq!(type_being_typed("Comm"), (0, "Comm"));
+        assert_eq!(type_being_typed("List<Comm"), (5, "Comm"));
+        assert_eq!(type_being_typed("Map<String, Comm"), (12, "Comm"));
         assert_eq!(
-            closed("Map<String, List<Commande"),
+            close_brackets("Map<String, List<Commande"),
             "Map<String, List<Commande>>"
         );
-        assert_eq!(closed("List<A>"), "List<A>");
+        assert_eq!(close_brackets("List<A>"), "List<A>");
     }
 }

@@ -1,12 +1,12 @@
 //! Liens de contexte d'un nœud (« prises de références ») : des URL et, dans un projet SQLite,
 //! des chemins relatifs à son dossier.
 
-use super::View;
+use super::{InspectorView, ListEdit};
 use crate::{
-    draft::{FieldKey, Slot, with_links},
+    draft::{EditedProperty, FieldKey, with_links},
     icons::Icon,
     text_field::{Field, Label},
-    widgets::{self, CONTROL, Look},
+    widgets::{self, ButtonStyle, CONTROL_HEIGHT},
 };
 use archibald_canvas::theme::Palette;
 use archibald_core::{ContextLink, EntityId, LinkKind};
@@ -24,7 +24,7 @@ fn folder_id() -> Id {
 
 /// Le seul endroit qui sait quel moteur admet les chemins locaux : un fichier SQLite a un
 /// dossier, une base PostgreSQL partagée n'en a pas (chacun la lit depuis sa machine).
-pub fn local_paths_folder(location: &Location) -> Option<PathBuf> {
+fn local_paths_folder(location: &Location) -> Option<PathBuf> {
     if !location.supports_local_paths() {
         return None;
     }
@@ -35,7 +35,7 @@ pub fn local_paths_folder(location: &Location) -> Option<PathBuf> {
 }
 
 /// À appeler par l'écran qui ouvre un projet : dit à l'inspecteur où mènent les chemins locaux.
-pub fn set_location(ctx: &egui::Context, location: &Location) {
+pub fn set_project_location(ctx: &egui::Context, location: &Location) {
     let folder = ProjectFolder(local_paths_folder(location));
     ctx.data_mut(|d| d.insert_temp(folder_id(), folder));
 }
@@ -45,8 +45,8 @@ fn project_folder(ctx: &egui::Context) -> Option<PathBuf> {
         .and_then(|f| f.0)
 }
 
-/// Adresse à ouvrir pour ce lien ; `None` si elle n'a pas de sens ici.
-fn address(link: &ContextLink, folder: Option<&Path>) -> Option<String> {
+/// URL à ouvrir pour ce lien ; `None` si elle n'a pas de sens ici.
+fn url_to_open(link: &ContextLink, folder: Option<&Path>) -> Option<String> {
     let target = link.target.trim();
     match link.kind {
         LinkKind::Url if target.is_empty() => None,
@@ -60,22 +60,27 @@ fn address(link: &ContextLink, folder: Option<&Path>) -> Option<String> {
     }
 }
 
-impl View<'_> {
+impl InspectorView<'_> {
     /// Section « Liens de contexte » d'un système ou d'une classe.
-    pub(super) fn context_links(&mut self, ui: &mut Ui, target: EntityId, links: &[ContextLink]) {
+    pub(super) fn context_links_section(
+        &mut self,
+        ui: &mut Ui,
+        target: EntityId,
+        links: &[ContextLink],
+    ) {
         widgets::section(ui, self.tr("inspecting.links"));
         widgets::hint(ui, self.tr("inspecting.links_help"));
         ui.add_space(6.0);
         let folder = project_folder(ui.ctx());
         for (index, link) in links.iter().enumerate() {
             ui.push_id(link.id, |ui| {
-                self.context_link(ui, target, links, index, folder.as_deref());
+                self.context_link_row(ui, target, links, index, folder.as_deref());
             });
         }
         let adding_id = Id::unique(("adding_link", target));
         let mut adding: Option<LinkKind> = ui.data(|d| d.get_temp(adding_id)).flatten();
         if let Some(kind) = adding {
-            let key = FieldKey::new(target, Slot::NewLink(kind));
+            let key = FieldKey::new(target, EditedProperty::NewLink(kind));
             let (name, hint) = match kind {
                 LinkKind::Url => ("inspecting.new_url", "inspecting.url_hint"),
                 LinkKind::LocalPath => ("inspecting.new_path", "inspecting.path_hint"),
@@ -89,19 +94,18 @@ impl View<'_> {
             }
         }
         ui.add_space(4.0);
+        let lang = self.lang;
         ui.horizontal_wrapped(|ui| {
-            let url = self.tr("inspecting.add_url");
-            if widgets::button(ui, Look::Outline, Some(Icon::Plus), url).clicked() {
-                adding = Some(LinkKind::Url);
-                *self.fields.focus = Some(FieldKey::new(target, Slot::NewLink(LinkKind::Url)));
-            }
-            if folder.is_some() {
-                let path = self.tr("inspecting.add_path");
-                if widgets::button(ui, Look::Outline, Some(Icon::Plus), path).clicked() {
-                    adding = Some(LinkKind::LocalPath);
-                    let key = FieldKey::new(target, Slot::NewLink(LinkKind::LocalPath));
-                    *self.fields.focus = Some(key);
+            let mut add = |ui: &mut Ui, text, kind| {
+                let text = lang.tr(text);
+                if widgets::button(ui, ButtonStyle::Outline, Some(Icon::Plus), text).clicked() {
+                    adding = Some(kind);
+                    *self.fields.focus = Some(FieldKey::new(target, EditedProperty::NewLink(kind)));
                 }
+            };
+            add(ui, "inspecting.add_url", LinkKind::Url);
+            if folder.is_some() {
+                add(ui, "inspecting.add_path", LinkKind::LocalPath);
             }
         });
         let note = match folder {
@@ -112,7 +116,7 @@ impl View<'_> {
         ui.data_mut(|d| d.insert_temp(adding_id, adding));
     }
 
-    fn context_link(
+    fn context_link_row(
         &mut self,
         ui: &mut Ui,
         target: EntityId,
@@ -127,31 +131,20 @@ impl View<'_> {
         };
         let open_id = ui.scope_id().with("open");
         let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
-        let more = self
-            .lang
-            .tr_with("inspector.more_about", &[("name", &shown)]);
-        let address = address(link, folder);
+        let more = self.tr_about("inspector.more_about", &shown);
+        let url = url_to_open(link, folder);
         let palette = self.palette;
-        let row = widgets::row(
+        let followed = widgets::row_with_trailing_control(
             ui,
             self,
-            CONTROL,
+            CONTROL_HEIGHT,
             |view, ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let key = if open {
-                    "inspector.collapse"
-                } else {
-                    "inspector.expand"
-                };
-                let name = view.lang.tr_with(key, &[("name", &shown)]);
-                let disclosure = widgets::disclosure(ui, open, &name);
-                ui.ctx()
-                    .accesskit_node_builder(disclosure.id, |node| node.set_expanded(open));
-                if disclosure.clicked() {
+                if view.unfold_button(ui, open, &shown) {
                     open = !open;
                 }
                 let (icon, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                paint_kind(ui, icon, link.kind, palette);
+                paint_link_kind(ui, icon, link.kind, palette);
                 let kind = match link.kind {
                     LinkKind::Url => view.tr("inspecting.web_link"),
                     LinkKind::LocalPath => view.tr("inspecting.local_path"),
@@ -159,25 +152,25 @@ impl View<'_> {
                 let name = view
                     .lang
                     .tr_with("inspecting.open_link", &[("kind", kind), ("name", &shown)]);
-                let text = egui::RichText::new(&shown).color(palette.pencil);
+                let text = egui::RichText::new(&shown).color(palette.project_type);
                 let response = ui.add_enabled(
-                    address.is_some(),
+                    url.is_some(),
                     egui::Label::new(text).truncate().sense(Sense::click()),
                 );
                 let response = response.on_hover_text(&link.target);
                 response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::accesskit::Role::Link, address.is_some(), &name)
+                    egui::WidgetInfo::labeled(egui::accesskit::Role::Link, url.is_some(), &name)
                 });
                 response.clicked()
             },
             |view, ui| {
                 widgets::more_menu(ui, &more, |ui| {
-                    view.link_menu(ui, target, links, index, address.as_deref());
+                    view.context_link_menu(ui, target, links, index, url.as_deref());
                 });
             },
         );
-        if row && let Some(address) = &address {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(address));
+        if followed && let Some(url) = &url {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         }
         if open {
             self.indented(ui, |view, ui| {
@@ -186,80 +179,50 @@ impl View<'_> {
                     LinkKind::LocalPath => ("inspecting.path", "inspecting.path_hint"),
                 };
                 widgets::field_label(ui, view.tr(field));
-                let name = view
-                    .lang
-                    .tr_with("inspecting.target_of_link", &[("name", &shown)]);
-                Field::new(
-                    FieldKey::new(target, Slot::LinkTarget(link.id)),
-                    &link.target,
-                    Label::Named(&name),
-                )
-                .hint(view.tr(hint))
-                .show(ui, &mut view.fields);
+                let name = view.tr_about("inspecting.target_of_link", &shown);
+                let slot = EditedProperty::LinkTarget(link.id);
+                view.line_field(ui, target, slot, &link.target, (&name, hint));
                 ui.add_space(4.0);
                 widgets::field_label(ui, view.tr("inspecting.link_label"));
-                let name = view
-                    .lang
-                    .tr_with("inspecting.label_of_link", &[("name", &shown)]);
-                Field::new(
-                    FieldKey::new(target, Slot::LinkLabel(link.id)),
-                    &link.label,
-                    Label::Named(&name),
-                )
-                .hint(view.tr("inspecting.link_label_hint"))
-                .show(ui, &mut view.fields);
+                let name = view.tr_about("inspecting.label_of_link", &shown);
+                let (slot, hint) = (
+                    EditedProperty::LinkLabel(link.id),
+                    "inspecting.link_label_hint",
+                );
+                view.line_field(ui, target, slot, &link.label, (&name, hint));
             });
         }
         ui.data_mut(|d| d.insert_temp(open_id, open));
     }
 
-    fn link_menu(
+    fn context_link_menu(
         &mut self,
         ui: &mut Ui,
         target: EntityId,
         links: &[ContextLink],
         index: usize,
-        address: Option<&str>,
+        url: Option<&str>,
     ) {
-        if widgets::menu_item(ui, self.tr("inspecting.open"), None, address.is_some())
-            && let Some(address) = address
+        if widgets::menu_item(ui, self.tr("inspecting.open"), None, url.is_some())
+            && let Some(url) = url
         {
-            ui.ctx().open_url(egui::OpenUrl::new_tab(address));
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
         }
         ui.separator();
-        let last = links.len().saturating_sub(1);
-        let moved = |to: usize| {
-            move |links: &mut Vec<ContextLink>| {
-                if index < links.len() {
-                    let link = links.remove(index);
-                    links.insert(to.min(links.len()), link);
+        if let Some(edit) = self.list_edit_menu(ui, index, links.len()) {
+            self.execute(with_links(self.project, target, |links| {
+                let link = links.remove(index);
+                if let ListEdit::MoveTo(to) = edit {
+                    links.insert(to, link);
                 }
-            }
-        };
-        if widgets::menu_item(ui, self.tr("inspector.move_up"), None, index > 0)
-            && let Some(command) = with_links(self.project, target, moved(index - 1))
-        {
-            self.execute(command);
-        }
-        if widgets::menu_item(ui, self.tr("inspector.move_down"), None, index < last)
-            && let Some(command) = with_links(self.project, target, moved(index + 1))
-        {
-            self.execute(command);
-        }
-        ui.separator();
-        let id = links[index].id;
-        if widgets::menu_item(ui, self.tr("inspector.delete"), None, true)
-            && let Some(command) =
-                with_links(self.project, target, |links| links.retain(|l| l.id != id))
-        {
-            self.execute(command);
+            }));
         }
     }
 }
 
 /// Globe pour une URL, dossier pour un chemin : le genre se lit sans la couleur.
-fn paint_kind(ui: &Ui, rect: Rect, kind: LinkKind, palette: &Palette) {
-    let color = palette.ink_soft;
+fn paint_link_kind(ui: &Ui, rect: Rect, kind: LinkKind, palette: &Palette) {
+    let color = palette.secondary_text;
     match kind {
         LinkKind::LocalPath => Icon::Folder.paint(ui.painter(), rect, color),
         LinkKind::Url => paint_globe(ui, rect, color),
@@ -321,11 +284,14 @@ mod tests {
     #[test]
     fn links_open_as_urls_and_local_paths_need_a_folder() {
         let web = link(LinkKind::Url, " https://exemple.fr ");
-        assert_eq!(address(&web, None).as_deref(), Some("https://exemple.fr"));
+        assert_eq!(
+            url_to_open(&web, None).as_deref(),
+            Some("https://exemple.fr")
+        );
         let path = link(LinkKind::LocalPath, "docs/a.md");
-        assert_eq!(address(&path, None), None);
+        assert_eq!(url_to_open(&path, None), None);
         let folder = Path::new("/projets");
-        let opened = address(&path, Some(folder)).unwrap();
+        let opened = url_to_open(&path, Some(folder)).unwrap();
         assert!(opened.starts_with("file:///projets"), "{opened}");
         assert!(opened.ends_with("docs/a.md"), "{opened}");
     }

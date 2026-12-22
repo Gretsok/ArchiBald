@@ -102,5 +102,5 @@ pub fn merge(
     changes: &ChangeSet,
     resolutions: &Resolutions,
 ) -> Result<ChangeSet, Vec<Conflict>> {
-    engine::run(target, changes, resolutions)
+    engine::compute_merge(target, changes, resolutions)
 }

@@ -566,7 +566,7 @@ fn submit_podcasts(app: &App, lang: Lang) {
         by_ai: true,
         message: t("Ajouter les podcasts", "Add podcasts").into(),
     };
-    let snapshot = store.begin(&by).unwrap();
+    let snapshot = store.begin_transaction(&by).unwrap();
     let id = snapshot.transaction.id;
     let project = &snapshot.project;
     let root = project.root();
@@ -620,15 +620,17 @@ fn submit_podcasts(app: &App, lang: Lang) {
     let mut workspace = Workspace::new(snapshot.project.clone());
     for (count, command) in (0..).zip(commands) {
         let changes = workspace.execute(command).unwrap();
-        store.commit_to(id, count, &changes, &by).unwrap();
+        store
+            .commit_to_transaction(id, count, &changes, &by)
+            .unwrap();
     }
-    store.submit(id).unwrap();
+    store.submit_transaction(id).unwrap();
 }
 
 /// Une modification faite sur le poste d'un collègue, signée de son nom.
 fn elsewhere(app: &App, author: &str, command: impl FnOnce(&Project) -> Command) {
     let mut store = ai::store(app);
-    let project = store.load().unwrap().project;
+    let project = store.read_project().unwrap().project;
     let mut workspace = Workspace::new(project.clone());
     let changes = workspace.execute(command(&project)).unwrap();
     let by = Signature {
@@ -645,19 +647,19 @@ fn team(lang: Lang) -> App {
     let t = |fr, en| tr(lang, fr, en);
     let mut app = App::open(options(lang, ThemeChoice::Light), music(lang));
     submit_podcasts(&app, lang);
-    app.until("announced", |a| {
+    app.wait_until("announced", |a| {
         let editor = a.harness.state().editor().unwrap();
         !editor.session.transactions().is_empty()
     });
-    app.settle();
+    app.wait_until_idle();
     app.click(lang.tr("notice.review"));
     app.until_button(lang.tr("review.apply"));
     app.click(lang.tr("review.apply"));
     let podcasts = t("Podcasts", "Podcasts");
-    app.until("applied", |a| {
+    app.wait_until("applied", |a| {
         a.project().systems().any(|s| s.name == podcasts)
     });
-    app.settle();
+    app.wait_until_idle();
 
     elsewhere(&app, "Léa", |project| {
         let mut payments = ai::system(project, t("Paiement", "Payments"));
@@ -683,17 +685,17 @@ fn team(lang: Lang) -> App {
         Command::Create(invoice.into())
     });
     let invoice = t("Facture", "Invoice");
-    app.until("reloaded", |a| {
+    app.wait_until("reloaded", |a| {
         a.project().classes().any(|c| c.name == invoice)
     });
-    app.settle();
+    app.wait_until_idle();
 
     app.menu(lang.tr("bar.more"), lang.tr("version.history"));
-    app.until("history read", |a| a.has("Malik"));
+    app.wait_until("history read", |a| a.has("Malik"));
     // Le bandeau « appliquée » s'efface ; celui qui annonce le travail de Malik, plus durable,
     // reste dans l'image : c'est ce qu'on voit quand un collègue modifie le projet.
     let applied = lang.tr("notice.applied");
-    app.until("notice gone", |a| !a.has(applied));
+    app.wait_until("notice gone", |a| !a.has(applied));
     app
 }
 
@@ -715,7 +717,7 @@ fn folder(lang: Lang) -> PathBuf {
 }
 
 fn picture(app: &mut App, shots: &mut SnapshotResults, lang: Lang, name: &str) {
-    app.settle();
+    app.wait_until_idle();
     app.harness.remove_cursor();
     app.harness.run();
     let options = SnapshotOptions::new()
@@ -752,11 +754,11 @@ fn readme_images() {
         submit_podcasts(&app, lang);
         // Le bandeau qui annonce la transaction ne paraît qu'une fois la liste relue par le fil
         // de la base.
-        app.until("announced", |a| {
+        app.wait_until("announced", |a| {
             let editor = a.harness.state().editor().unwrap();
             !editor.session.transactions().is_empty()
         });
-        app.settle();
+        app.wait_until_idle();
         app.until_button(lang.tr("notice.review"));
         app.click(lang.tr("notice.review"));
         app.until_button(lang.tr("review.apply"));

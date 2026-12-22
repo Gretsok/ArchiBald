@@ -29,7 +29,7 @@ impl Kind {
         Self::IoValue,
     ];
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::System => "system",
             Self::Class => "class",
@@ -42,27 +42,50 @@ impl Kind {
         }
     }
 
-    /// `None` : valeurs et retours, désignés par leur propriétaire.
-    fn of(id: EntityId) -> Option<Self> {
-        Some(match id {
-            EntityId::System(_) => Self::System,
-            EntityId::Class(_) => Self::Class,
-            EntityId::Attribute(_) => Self::Attribute,
-            EntityId::Method(_) => Self::Method,
-            EntityId::Parameter(_) => Self::Parameter,
-            EntityId::MetadataField(_) => Self::MetadataField,
-            EntityId::Dependency(_) => Self::Dependency,
-            EntityId::IoValue(_) => Self::IoValue,
-            EntityId::MetadataValue(..) | EntityId::ReturnValue(_) => return None,
-        })
+    /// L'identifiant d'une entité de ce genre qui porterait cet UUID.
+    pub fn entity_id(self, uuid: Uuid) -> EntityId {
+        match self {
+            Self::System => EntityId::System(SystemId(uuid)),
+            Self::Class => EntityId::Class(ClassId(uuid)),
+            Self::Attribute => EntityId::Attribute(AttributeId(uuid)),
+            Self::Method => EntityId::Method(MethodId(uuid)),
+            Self::Parameter => EntityId::Parameter(ParameterId(uuid)),
+            Self::MetadataField => EntityId::MetadataField(MetadataFieldId(uuid)),
+            Self::Dependency => EntityId::Dependency(DependencyId(uuid)),
+            Self::IoValue => EntityId::IoValue(IoValueId(uuid)),
+        }
     }
+}
+
+/// `None` : valeurs et retours, sans identifiant propre, désignés par leur propriétaire.
+fn kind_and_uuid(id: EntityId) -> Option<(Kind, Uuid)> {
+    Some(match id {
+        EntityId::System(i) => (Kind::System, i.0),
+        EntityId::Class(i) => (Kind::Class, i.0),
+        EntityId::Attribute(i) => (Kind::Attribute, i.0),
+        EntityId::Method(i) => (Kind::Method, i.0),
+        EntityId::Parameter(i) => (Kind::Parameter, i.0),
+        EntityId::MetadataField(i) => (Kind::MetadataField, i.0),
+        EntityId::Dependency(i) => (Kind::Dependency, i.0),
+        EntityId::IoValue(i) => (Kind::IoValue, i.0),
+        EntityId::MetadataValue(..) | EntityId::ReturnValue(_) => return None,
+    })
+}
+
+fn is_one_of(id: EntityId, kinds: &[Kind]) -> bool {
+    kind_and_uuid(id).is_some_and(|(kind, _)| kinds.contains(&kind))
+}
+
+/// Identifiant à redonner à l'IA. Une valeur ou un retour n'en a pas en propre.
+pub fn uuid_of(id: EntityId) -> Option<Uuid> {
+    kind_and_uuid(id).map(|(_, uuid)| uuid)
 }
 
 pub fn kind_label(id: EntityId) -> &'static str {
     match id {
         EntityId::MetadataValue(..) => "metadata value",
         EntityId::ReturnValue(_) => "return value",
-        _ => Kind::of(id).map_or("element", Kind::label),
+        _ => kind_and_uuid(id).map_or("element", |(kind, _)| kind.label()),
     }
 }
 
@@ -116,21 +139,6 @@ pub fn precise_label(project: &Project, id: EntityId) -> &'static str {
     }
 }
 
-/// Identifiant à redonner à l'IA. Une valeur ou un retour n'en a pas en propre.
-pub fn uuid_of(id: EntityId) -> Option<Uuid> {
-    Some(match id {
-        EntityId::System(i) => i.0,
-        EntityId::Class(i) => i.0,
-        EntityId::Attribute(i) => i.0,
-        EntityId::Method(i) => i.0,
-        EntityId::Parameter(i) => i.0,
-        EntityId::MetadataField(i) => i.0,
-        EntityId::Dependency(i) => i.0,
-        EntityId::IoValue(i) => i.0,
-        EntityId::MetadataValue(..) | EntityId::ReturnValue(_) => return None,
-    })
-}
-
 fn name_of(project: &Project, id: EntityId) -> Option<&str> {
     Some(match id {
         EntityId::System(i) => &project.system(i)?.name,
@@ -174,14 +182,14 @@ pub fn system_of(project: &Project, id: EntityId) -> Option<SystemId> {
 }
 
 /// Nom tel qu'il apparaît dans un chemin : sur une ligne, et sans pouvoir sortir des guillemets.
-fn segment(name: &str) -> String {
+fn path_segment(name: &str) -> String {
     one_line(name, SHORT)
         .replace('\\', "\\\\")
         .replace('/', "\\/")
         .replace('"', "\\\"")
 }
 
-/// Chemin lisible, accepté en retour par [`resolve`] sauf pour les valeurs et les retours.
+/// Chemin lisible, accepté en retour par [`resolve_reference`] sauf pour les valeurs et les retours.
 pub fn path_of(project: &Project, id: EntityId) -> String {
     match id {
         EntityId::System(s) if s == project.root() => return "/".into(),
@@ -194,7 +202,7 @@ pub fn path_of(project: &Project, id: EntityId) -> String {
         EntityId::MetadataValue(s, f) => {
             let field = project
                 .metadata_field(f)
-                .map_or("?".into(), |f| segment(&f.name));
+                .map_or("?".into(), |f| path_segment(&f.name));
             return format!("{} [{field}]", path_of(project, EntityId::System(s)));
         }
         EntityId::ReturnValue(m) => {
@@ -205,7 +213,7 @@ pub fn path_of(project: &Project, id: EntityId) -> String {
     let mut names = Vec::new();
     let mut current = Some(id);
     while let Some(id) = current.filter(|&id| id != EntityId::System(project.root())) {
-        names.push(segment(name_of(project, id).unwrap_or("?")));
+        names.push(path_segment(name_of(project, id).unwrap_or("?")));
         current = owner_of(project, id);
     }
     names.reverse();
@@ -223,7 +231,7 @@ pub fn describe_entity(project: &Project, id: EntityId) -> String {
 pub type Aliases = BTreeMap<String, EntityId>;
 
 /// Trouve l'unique entité d'un des genres attendus. L'erreur dit quoi faire.
-pub fn resolve(
+pub fn resolve_reference(
     project: &Project,
     aliases: &Aliases,
     reference: &str,
@@ -235,13 +243,12 @@ pub fn resolve(
         .map(|k| k.label())
         .collect::<Vec<_>>()
         .join(" or ");
-    let fits = |id: EntityId| Kind::of(id).is_some_and(|k| expected.contains(&k));
-    let checked = |id: EntityId| {
-        if project.get(id).is_none() {
+    let accept = |id: EntityId| {
+        if project.entity(id).is_none() {
             Err(format!(
                 "\"{text}\" was removed by an earlier operation of this call."
             ))
-        } else if !fits(id) {
+        } else if !is_one_of(id, expected) {
             let found = describe_entity(project, id);
             Err(format!("\"{text}\" is the {found}; expected a {wanted}."))
         } else {
@@ -251,7 +258,7 @@ pub fn resolve(
 
     if let Some(alias) = text.strip_prefix('$') {
         return match aliases.get(alias) {
-            Some(&id) => checked(id),
+            Some(&id) => accept(id),
             None => Err(format!(
                 "no alias \"${alias}\" here. An alias is declared with \"ref\" by an earlier \
                  operation of the same call and does not survive it; use an id or a path instead."
@@ -259,8 +266,8 @@ pub fn resolve(
         };
     }
     if let Ok(uuid) = Uuid::parse_str(text) {
-        return match by_uuid(project, uuid) {
-            Some(id) => checked(id),
+        return match find_by_uuid(project, uuid) {
+            Some(id) => accept(id),
             None => Err(format!(
                 "no element has the id {uuid}; it may have been deleted. Call get_overview or \
                  search for current ids."
@@ -268,44 +275,46 @@ pub fn resolve(
         };
     }
 
-    let mut found = by_path(project, aliases, text, expected);
+    let mut found = find_by_path(project, aliases, text, expected);
     if let Some(&id) = aliases.get(text)
-        && fits(id)
-        && project.get(id).is_some()
+        && is_one_of(id, expected)
+        && project.entity(id).is_some()
         && !found.contains(&id)
     {
         found.push(id);
     }
     match found[..] {
         [id] => Ok(id),
-        [] if let Some(other) = of_another_kind(project, aliases, text, expected) => checked(other),
+        [] if let Some(other) = find_of_another_kind(project, aliases, text, expected) => {
+            accept(other)
+        }
         [] => Err(format!(
             "no {wanted} matches \"{text}\".{} Paths look like \"System/Subsystem/Class\" and are \
              case-sensitive.",
-            suggestions(project, text, expected)
+            suggest_similar_names(project, text, expected)
         )),
         _ => Err(format!(
             "\"{text}\" is ambiguous: {}. Use an id or a longer path.",
-            list(project, &found)
+            describe_entities(project, &found)
         )),
     }
 }
 
 /// L'unique élément ainsi désigné, mais d'un autre genre : le dire évite une recherche.
-fn of_another_kind(
+fn find_of_another_kind(
     project: &Project,
     aliases: &Aliases,
     text: &str,
     expected: &[Kind],
 ) -> Option<EntityId> {
     let others = Kind::ALL.into_iter().filter(|k| !expected.contains(k));
-    match by_path(project, aliases, text, &others.collect::<Vec<_>>())[..] {
+    match find_by_path(project, aliases, text, &others.collect::<Vec<_>>())[..] {
         [id] => Some(id),
         _ => None,
     }
 }
 
-fn list(project: &Project, ids: &[EntityId]) -> String {
+fn describe_entities(project: &Project, ids: &[EntityId]) -> String {
     const SHOWN: usize = 8;
     let mut out = ids
         .iter()
@@ -319,30 +328,23 @@ fn list(project: &Project, ids: &[EntityId]) -> String {
     out
 }
 
-fn by_uuid(project: &Project, uuid: Uuid) -> Option<EntityId> {
-    [
-        EntityId::System(SystemId(uuid)),
-        EntityId::Class(ClassId(uuid)),
-        EntityId::Attribute(AttributeId(uuid)),
-        EntityId::Method(MethodId(uuid)),
-        EntityId::Parameter(ParameterId(uuid)),
-        EntityId::MetadataField(MetadataFieldId(uuid)),
-        EntityId::Dependency(DependencyId(uuid)),
-        EntityId::IoValue(IoValueId(uuid)),
-    ]
-    .into_iter()
-    .find(|&id| project.get(id).is_some())
+fn find_by_uuid(project: &Project, uuid: Uuid) -> Option<EntityId> {
+    let ids = Kind::ALL.map(|kind| kind.entity_id(uuid));
+    ids.into_iter().find(|&id| project.entity(id).is_some())
 }
 
-fn by_path(project: &Project, aliases: &Aliases, text: &str, kinds: &[Kind]) -> Vec<EntityId> {
+fn find_by_path(project: &Project, aliases: &Aliases, text: &str, kinds: &[Kind]) -> Vec<EntityId> {
     let mut found = Vec::new();
     if kinds.contains(&Kind::Dependency)
         && let Some((from, to)) = text.split_once("->")
     {
-        let system = |t: &str| resolve(project, aliases, t, &[Kind::System]);
+        let system = |t: &str| resolve_reference(project, aliases, t, &[Kind::System]);
         if let (Ok(EntityId::System(from)), Ok(EntityId::System(to))) = (system(from), system(to)) {
             // Une référence n'est qu'un renvoi : la dépendance relie sa cible.
-            let (from, to) = (project.resolve(from), project.resolve(to));
+            let (from, to) = (
+                project.reference_target_or_self(from),
+                project.reference_target_or_self(to),
+            );
             found.extend(
                 project
                     .dependencies()
@@ -384,71 +386,66 @@ fn split_path(text: &str) -> Option<Vec<String>> {
     (!segments.is_empty() || !text.contains('/')).then_some(segments)
 }
 
+/// Ce qui se cherche par son seul nom dans tout le projet.
+fn systems_classes_and_fields(project: &Project) -> impl Iterator<Item = EntityId> {
+    let systems = project.systems().map(|s| EntityId::System(s.id));
+    let classes = project.classes().map(|c| EntityId::Class(c.id));
+    let fields = project.metadata_fields();
+    systems
+        .chain(classes)
+        .chain(fields.map(|f| EntityId::MetadataField(f.id)))
+}
+
+/// Membres d'une classe, paramètres d'une méthode, entrées puis sorties d'un système.
+fn members_of(project: &Project, owner: EntityId) -> Vec<EntityId> {
+    match owner {
+        EntityId::Class(class) => {
+            let attributes = project.attributes_of(class).into_iter();
+            let methods = project.methods_of(class).into_iter();
+            attributes
+                .map(|a| EntityId::Attribute(a.id))
+                .chain(methods.map(|m| EntityId::Method(m.id)))
+                .collect()
+        }
+        EntityId::Method(method) => {
+            let parameters = project.parameters_of(method).into_iter();
+            parameters.map(|p| EntityId::Parameter(p.id)).collect()
+        }
+        EntityId::System(system) => [IoDirection::Input, IoDirection::Output]
+            .into_iter()
+            .flat_map(|direction| project.io_values(system, direction))
+            .map(|v| EntityId::IoValue(v.id))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Entités dont le chemin finit par `segments` ; vrai si c'est le chemin complet.
 fn path_matches(project: &Project, segments: &[String], kinds: &[Kind]) -> Vec<(EntityId, bool)> {
     let Some((last, owners)) = segments.split_last() else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    let mut check = |id: EntityId| {
-        if name_of(project, id).is_some_and(|n| is_named(n, last))
-            && let Some(complete) = owners_match(project, id, owners)
-        {
-            out.push((id, complete));
-        }
+    let matches = |id: &EntityId| {
+        is_one_of(*id, kinds) && name_of(project, *id).is_some_and(|n| is_named(n, last))
     };
-    if kinds.contains(&Kind::System) {
-        project
-            .systems()
-            .for_each(|s| check(EntityId::System(s.id)));
-    }
-    if kinds.contains(&Kind::Class) {
-        project.classes().for_each(|c| check(EntityId::Class(c.id)));
-    }
-    if kinds.contains(&Kind::MetadataField) {
-        project
-            .metadata_fields()
-            .for_each(|f| check(EntityId::MetadataField(f.id)));
-    }
-    // Un membre se cherche dans sa classe : son nom seul n'est presque jamais unique, et
+    let mut out: Vec<_> = systems_classes_and_fields(project)
+        .filter(matches)
+        .filter_map(|id| Some((id, owners_match(project, id, owners)?)))
+        .collect();
+    // Un membre se cherche dans son propriétaire : son nom seul n'est presque jamais unique, et
     // parcourir toutes les classes serait lent.
-    if kinds.contains(&Kind::Attribute) || kinds.contains(&Kind::Method) {
-        for (class, complete) in path_matches(project, owners, &[Kind::Class]) {
-            let EntityId::Class(class) = class else {
-                continue;
-            };
-            let attributes = project.attributes_of(class).into_iter();
-            let methods = project.methods_of(class).into_iter();
-            if kinds.contains(&Kind::Attribute) {
-                let same = attributes.filter(|a| is_named(&a.name, last));
-                out.extend(same.map(|a| (EntityId::Attribute(a.id), complete)));
-            }
-            if kinds.contains(&Kind::Method) {
-                let same = methods.filter(|m| is_named(&m.name, last));
-                out.extend(same.map(|m| (EntityId::Method(m.id), complete)));
-            }
+    let members: [(Kind, &[Kind]); 3] = [
+        (Kind::Class, &[Kind::Attribute, Kind::Method]),
+        (Kind::Method, &[Kind::Parameter]),
+        (Kind::System, &[Kind::IoValue]),
+    ];
+    for (owner_kind, member_kinds) in members {
+        if !member_kinds.iter().any(|k| kinds.contains(k)) {
+            continue;
         }
-    }
-    if kinds.contains(&Kind::Parameter) {
-        for (method, complete) in path_matches(project, owners, &[Kind::Method]) {
-            let EntityId::Method(method) = method else {
-                continue;
-            };
-            let same = project.parameters_of(method).into_iter();
-            let same = same.filter(|p| is_named(&p.name, last));
-            out.extend(same.map(|p| (EntityId::Parameter(p.id), complete)));
-        }
-    }
-    if kinds.contains(&Kind::IoValue) {
-        for (owner, complete) in path_matches(project, owners, &[Kind::System]) {
-            let EntityId::System(owner) = owner else {
-                continue;
-            };
-            for direction in [IoDirection::Input, IoDirection::Output] {
-                let same = project.io_values(owner, direction).into_iter();
-                let same = same.filter(|v| is_named(&v.name, last));
-                out.extend(same.map(|v| (EntityId::IoValue(v.id), complete)));
-            }
+        for (owner, complete) in path_matches(project, owners, &[owner_kind]) {
+            let found = members_of(project, owner).into_iter().filter(matches);
+            out.extend(found.map(|id| (id, complete)));
         }
     }
     out
@@ -468,19 +465,12 @@ fn owners_match(project: &Project, id: EntityId, owners: &[String]) -> Option<bo
     Some(current == root || owner_of(project, current) == Some(root))
 }
 
-fn suggestions(project: &Project, text: &str, kinds: &[Kind]) -> String {
+fn suggest_similar_names(project: &Project, text: &str, kinds: &[Kind]) -> String {
     let Some(last) = split_path(text).and_then(|s| s.last().map(|s| s.to_lowercase())) else {
         return String::new();
     };
-    let systems = project.systems().map(|s| EntityId::System(s.id));
-    let classes = project.classes().map(|c| EntityId::Class(c.id));
-    let fields = project
-        .metadata_fields()
-        .map(|f| EntityId::MetadataField(f.id));
-    let close: Vec<_> = systems
-        .chain(classes)
-        .chain(fields)
-        .filter(|&id| Kind::of(id).is_some_and(|k| kinds.contains(&k)))
+    let close: Vec<_> = systems_classes_and_fields(project)
+        .filter(|&id| is_one_of(id, kinds))
         .filter(|&id| {
             let name = name_of(project, id).unwrap_or("").to_lowercase();
             !name.is_empty() && (name.contains(&last) || last.contains(&name))
@@ -490,7 +480,7 @@ fn suggestions(project: &Project, text: &str, kinds: &[Kind]) -> String {
     if close.is_empty() {
         " Call get_overview or search to find it.".into()
     } else {
-        format!(" Did you mean {}?", list(project, &close))
+        format!(" Did you mean {}?", describe_entities(project, &close))
     }
 }
 
@@ -577,7 +567,7 @@ pub mod tests {
     }
 
     fn find(project: &Project, text: &str) -> Result<EntityId, String> {
-        resolve(project, &Aliases::new(), text, &Kind::ALL)
+        resolve_reference(project, &Aliases::new(), text, &Kind::ALL)
     }
 
     #[test]
@@ -629,7 +619,7 @@ pub mod tests {
         let p = shop();
         let id = find(&p, "Catalog").unwrap();
         let aliases = Aliases::from([("cat".into(), id), ("Billing".into(), id)]);
-        let get = |t| resolve(&p, &aliases, t, &[Kind::System]);
+        let get = |t| resolve_reference(&p, &aliases, t, &[Kind::System]);
         assert_eq!(get("$cat"), Ok(id));
         assert_eq!(get("cat"), Ok(id));
         assert_eq!(get("$Billing"), Ok(id));
@@ -640,14 +630,15 @@ pub mod tests {
     #[test]
     fn errors_help() {
         let p = shop();
-        let class = |t: &str| resolve(&p, &Aliases::new(), t, &[Kind::Class]).unwrap_err();
+        let class =
+            |t: &str| resolve_reference(&p, &Aliases::new(), t, &[Kind::Class]).unwrap_err();
         assert!(class("invoice").contains("Did you mean class \"Billing/Invoice\""));
         let billing = uuid_of(find(&p, "Billing").unwrap()).unwrap().to_string();
         assert!(class(&billing).contains("expected a class"));
         assert!(class(&Uuid::nil().to_string()).contains("no element has the id"));
         for odd in ["", " ", "/", "//", "\\", "->", "a -> ", "$", "é/\\", "\0"] {
             assert!(
-                resolve(&p, &Aliases::new(), odd, &[Kind::Class]).is_err(),
+                resolve_reference(&p, &Aliases::new(), odd, &[Kind::Class]).is_err(),
                 "{odd:?}"
             );
         }

@@ -20,11 +20,11 @@ impl Position {
     /// Non fini → 0 ; borné à ±1 000 000.
     #[must_use]
     pub fn sanitized(self) -> Self {
-        let fix = |v: f32| match v.is_finite() {
+        let bounded = |v: f32| match v.is_finite() {
             true => v.clamp(-1.0e6, 1.0e6),
             false => 0.0,
         };
-        Self::new(fix(self.x), fix(self.y))
+        Self::new(bounded(self.x), bounded(self.y))
     }
 }
 
@@ -147,6 +147,22 @@ pub enum HttpMethod {
     Options,
 }
 
+impl HttpMethod {
+    /// Telle qu'elle s'écrit dans une requête ; `None` si elle n'est pas précisée.
+    pub fn verb(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Unspecified => return None,
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+            Self::Delete => "DELETE",
+            Self::Head => "HEAD",
+            Self::Options => "OPTIONS",
+        })
+    }
+}
+
 /// Lien de contexte (« prise de référence ») : de quoi en savoir plus sur un nœud.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextLink {
@@ -243,7 +259,7 @@ impl System {
 
     /// Vide les champs propres à un autre genre que le sien. `target` est gardée : une cible
     /// hors d'une référence est une erreur, pas un oubli.
-    pub fn clear_foreign_fields(&mut self) {
+    pub fn clear_fields_of_other_kinds(&mut self) {
         if !self.kind.accepts_io(IoDirection::Input) {
             self.input.clear();
         }
@@ -339,7 +355,9 @@ pub struct Dependency {
 }
 
 /// Genre d'une structure de données.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum ClassKind {
     #[default]
     Class,
@@ -437,13 +455,13 @@ impl TypeRef {
     /// Le même type où `class`, à toute profondeur, devient `External(name)` : ce qu'il reste
     /// d'une classe supprimée.
     #[must_use]
-    pub fn without_class(&self, class: ClassId, name: &str) -> TypeRef {
+    pub fn with_class_as_external(&self, class: ClassId, name: &str) -> TypeRef {
         match self {
             Self::Class(id) if *id == class => Self::External(name.to_owned()),
-            Self::List(item) => Self::List(Box::new(item.without_class(class, name))),
+            Self::List(item) => Self::List(Box::new(item.with_class_as_external(class, name))),
             Self::Map(key, value) => Self::Map(
-                Box::new(key.without_class(class, name)),
-                Box::new(value.without_class(class, name)),
+                Box::new(key.with_class_as_external(class, name)),
+                Box::new(value.with_class_as_external(class, name)),
             ),
             other => other.clone(),
         }
@@ -575,6 +593,64 @@ impl Entity {
             Self::ReturnValue(e) => EntityId::ReturnValue(e.method),
             Self::IoValue(e) => EntityId::IoValue(e.id),
         }
+    }
+
+    /// Nom saisi ; `None` pour une entité qui n'en porte pas (valeur, dépendance, retour).
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::System(e) => Some(&e.name),
+            Self::MetadataField(e) => Some(&e.name),
+            Self::Class(e) => Some(&e.name),
+            Self::Attribute(e) => Some(&e.name),
+            Self::Method(e) => Some(&e.name),
+            Self::Parameter(e) => Some(&e.name),
+            Self::IoValue(e) => Some(&e.name),
+            Self::MetadataValue(_) | Self::Dependency(_) | Self::ReturnValue(_) => None,
+        }
+    }
+
+    /// Place dans le graphe ; `None` pour ce qui n'est pas un nœud.
+    pub fn position(&self) -> Option<Position> {
+        match self {
+            Self::System(e) => Some(e.position),
+            Self::Class(e) => Some(e.position),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn position_mut(&mut self) -> Option<&mut Position> {
+        match self {
+            Self::System(e) => Some(&mut e.position),
+            Self::Class(e) => Some(&mut e.position),
+            _ => None,
+        }
+    }
+
+    /// Ce sans quoi l'entité ne peut pas exister : ce qui la contient, les deux bouts d'une
+    /// dépendance, la cible d'une référence. Les classes visées par un type n'en font pas partie :
+    /// supprimées, elles y laissent leur nom.
+    pub(crate) fn required_entities(&self) -> Vec<EntityId> {
+        match self {
+            Self::System(e) => (e.parent.into_iter().chain(e.target))
+                .map(EntityId::System)
+                .collect(),
+            Self::MetadataField(e) => vec![EntityId::System(e.owner)],
+            Self::MetadataValue(e) => {
+                vec![EntityId::System(e.system), EntityId::MetadataField(e.field)]
+            }
+            Self::Dependency(e) => vec![EntityId::System(e.from), EntityId::System(e.to)],
+            Self::Class(e) => vec![EntityId::System(e.system)],
+            Self::Attribute(e) => vec![EntityId::Class(e.class)],
+            Self::Method(e) => vec![EntityId::Class(e.class)],
+            Self::Parameter(e) => vec![EntityId::Method(e.method)],
+            Self::ReturnValue(e) => vec![EntityId::Method(e.method)],
+            Self::IoValue(e) => vec![EntityId::System(e.owner)],
+        }
+    }
+
+    /// Classes du projet visées par le type de l'entité ; vide si elle n'en porte pas.
+    pub(crate) fn typed_classes(&self) -> Vec<ClassId> {
+        self.type_spec().map(TypeSpec::classes).unwrap_or_default()
     }
 
     /// Le type porté par un attribut, un paramètre, un retour ou une entrée / sortie.

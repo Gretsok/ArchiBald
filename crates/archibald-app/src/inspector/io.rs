@@ -1,16 +1,16 @@
 //! Actions, points d'entrée et de sortie : méthode et route, quand et répétition, destination,
 //! entrée et sortie.
 
-use super::View;
+use super::InspectorView;
 use crate::{
-    draft::{FieldKey, Slot},
+    draft::{EditedProperty, FieldKey},
     text_field::{Field, Label},
     widgets,
 };
 use archibald_core::{EntityId, HttpMethod, IoDirection, System, SystemKind};
-use egui::{FontSelection, TextStyle, Ui};
+use egui::{FontSelection, Id, TextStyle, Ui};
 
-pub(super) const METHODS: [HttpMethod; 8] = [
+const METHODS: [HttpMethod; 8] = [
     HttpMethod::Unspecified,
     HttpMethod::Get,
     HttpMethod::Post,
@@ -21,25 +21,11 @@ pub(super) const METHODS: [HttpMethod; 8] = [
     HttpMethod::Options,
 ];
 
-/// Les méthodes s'écrivent comme dans le protocole : rien à traduire.
-pub(super) fn method_text(method: HttpMethod) -> Option<&'static str> {
-    Some(match method {
-        HttpMethod::Unspecified => return None,
-        HttpMethod::Get => "GET",
-        HttpMethod::Post => "POST",
-        HttpMethod::Put => "PUT",
-        HttpMethod::Patch => "PATCH",
-        HttpMethod::Delete => "DELETE",
-        HttpMethod::Head => "HEAD",
-        HttpMethod::Options => "OPTIONS",
-    })
-}
-
 /// Les mots d'une section d'entrée ou de sortie : un point de sortie envoie, il ne reçoit pas.
 struct IoWords {
     title: &'static str,
     /// Nom du champ de texte libre.
-    free: &'static str,
+    free_text: &'static str,
     hint: &'static str,
     /// Nom du champ d'ajout d'une valeur typée.
     add: &'static str,
@@ -47,7 +33,7 @@ struct IoWords {
 
 impl IoWords {
     fn of(kind: SystemKind, direction: IoDirection) -> Self {
-        let (title, free, hint, add) = match (kind, direction) {
+        let (title, free_text, hint, add) = match (kind, direction) {
             (SystemKind::HttpCall, IoDirection::Input) => (
                 "inspecting.sent",
                 "inspecting.sent_text",
@@ -81,86 +67,79 @@ impl IoWords {
         };
         Self {
             title,
-            free,
+            free_text,
             hint,
             add,
         }
     }
 }
 
-impl View<'_> {
+impl InspectorView<'_> {
     fn method_choice(&mut self, ui: &mut Ui, system: &System, label: &str) {
-        let none = self.tr("inspecting.no_method");
-        let text = |m| method_text(m).unwrap_or(none);
-        let mut chosen = system.http_method;
+        // Les méthodes s'écrivent comme dans le protocole : rien à traduire.
+        let methods = METHODS.map(|method| {
+            let text = match method {
+                HttpMethod::Unspecified => self.tr("inspecting.no_method"),
+                method => method.verb().unwrap_or_default(),
+            };
+            (method, text)
+        });
+        let current = methods.iter().find(|(m, _)| *m == system.http_method);
+        let current = egui::RichText::new(current.map_or("", |(_, text)| text));
         let combo = widgets::combo(("http_method", system.id))
-            .selected_text(egui::RichText::new(text(chosen)).monospace())
+            .selected_text(current.monospace())
             .width(96.0)
-            .height(f32::INFINITY)
-            .show_ui(ui, |ui| {
-                for method in METHODS {
-                    if widgets::menu_choice(ui, text(method), chosen == method) {
-                        chosen = method;
-                    }
-                }
-            });
-        combo.response.accessible_name(label);
-        if chosen != system.http_method {
-            let mut changed = system.clone();
-            changed.http_method = chosen;
-            self.update(changed);
+            .height(f32::INFINITY);
+        let (response, changed) = widgets::combo_choice(ui, combo, system.http_method, &methods);
+        response.accessible_name(label);
+        if let Some(method) = changed {
+            self.update(system, |s| s.http_method = method);
         }
     }
 
-    fn route_field(&mut self, ui: &mut Ui, system: &System, label: egui::Id, hint: &str) {
-        let key = FieldKey::new(EntityId::System(system.id), Slot::Route);
-        Field::new(key, &system.route, Label::Visible(label))
-            .hint(hint)
-            .font(FontSelection::Style(TextStyle::Monospace))
-            .show(ui, &mut self.fields);
+    /// Champ d'une ligne sous son étiquette. `code` : ce qu'on y tape s'écrit à chasse fixe.
+    fn labelled_field(
+        &mut self,
+        ui: &mut Ui,
+        key: FieldKey,
+        text: &str,
+        (label, hint): (Id, &'static str),
+        code: bool,
+    ) {
+        let mut field = Field::new(key, text, Label::Visible(label)).hint(self.tr(hint));
+        if code {
+            field = field.font(FontSelection::Style(TextStyle::Monospace));
+        }
+        field.show(ui, &mut self.fields);
     }
 
     /// Ce qui situe un point d'entrée ou de sortie : méthode et route ou adresse, quand et
     /// répétition, ou destination.
     pub(super) fn boundary_details(&mut self, ui: &mut Ui, system: &System) {
-        let target = EntityId::System(system.id);
-        match system.kind {
-            SystemKind::HttpEndpoint | SystemKind::HttpCall => {
-                let (label, hint) = match system.kind {
-                    SystemKind::HttpCall => ("inspecting.address", "inspecting.address_hint"),
-                    _ => ("inspecting.route", "inspecting.route_hint"),
-                };
+        let key = |slot| FieldKey::new(EntityId::System(system.id), slot);
+        let method_label = self.tr("inspecting.http_method");
+        let (slot, text, label, hint) = match system.kind {
+            SystemKind::HttpEndpoint => {
                 ui.add_space(8.0);
-                let method_label = self.tr("inspecting.http_method");
-                let route_label = widgets::field_label(ui, self.tr(label));
-                let hint = self.tr(hint);
-                match system.kind {
-                    // Une adresse complète ne tient pas à côté de la méthode : elle a sa ligne.
-                    SystemKind::HttpCall => {
-                        self.route_field(ui, system, route_label, hint);
-                        ui.add_space(8.0);
-                        widgets::field_label(ui, method_label);
-                        self.method_choice(ui, system, method_label);
-                    }
-                    _ => {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            self.method_choice(ui, system, method_label);
-                            self.route_field(ui, system, route_label, hint);
-                        });
-                    }
-                }
+                let label = widgets::field_label(ui, self.tr("inspecting.route"));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    self.method_choice(ui, system, method_label);
+                    let texts = (label, "inspecting.route_hint");
+                    self.labelled_field(ui, key(EditedProperty::Route), &system.route, texts, true);
+                });
+                return;
             }
             SystemKind::Task => {
                 for (slot, text, label, hint) in [
                     (
-                        Slot::Schedule,
+                        EditedProperty::Schedule,
                         &system.schedule,
                         "inspecting.schedule",
                         "inspecting.schedule_hint",
                     ),
                     (
-                        Slot::Recurrence,
+                        EditedProperty::Recurrence,
                         &system.recurrence,
                         "inspecting.recurrence",
                         "inspecting.recurrence_hint",
@@ -168,37 +147,50 @@ impl View<'_> {
                 ] {
                     ui.add_space(8.0);
                     let label = widgets::field_label(ui, self.tr(label));
-                    Field::new(FieldKey::new(target, slot), text, Label::Visible(label))
-                        .hint(self.tr(hint))
-                        .show(ui, &mut self.fields);
+                    self.labelled_field(ui, key(slot), text, (label, hint), false);
                 }
+                return;
             }
-            SystemKind::File | SystemKind::Message | SystemKind::Notification => {
-                let (label, hint) = match system.kind {
-                    SystemKind::File => ("inspecting.file_path", "inspecting.file_path_hint"),
-                    SystemKind::Message => ("inspecting.channel", "inspecting.channel_hint"),
-                    _ => ("inspecting.recipient", "inspecting.recipient_hint"),
-                };
-                ui.add_space(8.0);
-                let label = widgets::field_label(ui, self.tr(label));
-                let field = Field::new(
-                    FieldKey::new(target, Slot::Destination),
-                    &system.destination,
-                    Label::Visible(label),
-                )
-                .hint(self.tr(hint));
-                // Un chemin et un canal s'écrivent comme du code ; un destinataire, en mots.
-                let field = match system.kind {
-                    SystemKind::Notification => field,
-                    _ => field.font(FontSelection::Style(TextStyle::Monospace)),
-                };
-                field.show(ui, &mut self.fields);
-            }
+            SystemKind::HttpCall => (
+                EditedProperty::Route,
+                &system.route,
+                "inspecting.address",
+                "inspecting.address_hint",
+            ),
+            SystemKind::File => (
+                EditedProperty::Destination,
+                &system.destination,
+                "inspecting.file_path",
+                "inspecting.file_path_hint",
+            ),
+            SystemKind::Message => (
+                EditedProperty::Destination,
+                &system.destination,
+                "inspecting.channel",
+                "inspecting.channel_hint",
+            ),
+            SystemKind::Notification => (
+                EditedProperty::Destination,
+                &system.destination,
+                "inspecting.recipient",
+                "inspecting.recipient_hint",
+            ),
             SystemKind::Standard
             | SystemKind::Application
             | SystemKind::External
             | SystemKind::Action
-            | SystemKind::Reference => {}
+            | SystemKind::Reference => return,
+        };
+        ui.add_space(8.0);
+        let label = widgets::field_label(ui, self.tr(label));
+        // Une adresse, un chemin et un canal s'écrivent comme du code ; un destinataire, en mots.
+        let code = system.kind != SystemKind::Notification;
+        self.labelled_field(ui, key(slot), text, (label, hint), code);
+        if system.kind == SystemKind::HttpCall {
+            // Une adresse complète ne tient pas à côté de la méthode : chacune a sa ligne.
+            ui.add_space(8.0);
+            widgets::field_label(ui, method_label);
+            self.method_choice(ui, system, method_label);
         }
     }
 
@@ -206,33 +198,18 @@ impl View<'_> {
     pub(super) fn io_section(&mut self, ui: &mut Ui, system: &System, direction: IoDirection) {
         let target = EntityId::System(system.id);
         let (text, slot) = match direction {
-            IoDirection::Input => (&system.input, Slot::Input),
-            IoDirection::Output => (&system.output, Slot::Output),
+            IoDirection::Input => (&system.input, EditedProperty::Input),
+            IoDirection::Output => (&system.output, EditedProperty::Output),
         };
         let words = IoWords::of(system.kind, direction);
         widgets::section(ui, self.tr(words.title));
-        Field::new(
-            FieldKey::new(target, slot),
-            text,
-            Label::Named(self.tr(words.free)),
-        )
-        .hint(self.tr(words.hint))
-        .multiline()
-        .show(ui, &mut self.fields);
+        let label = Label::Named(self.tr(words.free_text));
+        self.paragraph_field(ui, FieldKey::new(target, slot), text, label, words.hint);
         ui.add_space(6.0);
         let values = self.project.io_values(system.id, direction);
         let ids: Vec<_> = values.iter().map(|v| EntityId::IoValue(v.id)).collect();
-        for index in 0..ids.len() {
-            self.typed_member(ui, &ids, index);
-        }
-        let name = self.tr(words.add);
-        Field::new(
-            FieldKey::new(target, Slot::NewIoValue(direction)),
-            "",
-            Label::Named(name),
-        )
-        .hint(self.tr("inspector.add_parameter"))
-        .repeat()
-        .show(ui, &mut self.fields);
+        self.typed_member_list(ui, &ids);
+        let slot = EditedProperty::NewIoValue(direction);
+        self.quick_add(ui, target, slot, words.add, "inspector.add_parameter");
     }
 }

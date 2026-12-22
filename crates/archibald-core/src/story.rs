@@ -1,18 +1,18 @@
 //! Raconte une différence : de quoi montrer un projet se transformer sous les yeux de quelqu'un.
 //!
-//! [`story`] découpe ce qui sépare deux versions en étapes compréhensibles (un nœud avec son
+//! [`steps_between`] découpe ce qui sépare deux versions en étapes compréhensibles (un nœud avec son
 //! contenu, une dépendance, un rangement) dans l'ordre où l'on aimerait les voir : graphe par
 //! graphe, de haut en bas, chaque lien dès que ses deux bouts existent, les suppressions à la fin.
 //! Entre deux étapes, le projet peut être parcouru sans risque : rien n'y vise une entité absente.
 
 use crate::{
-    Change, ChangeSet, DependencyId, Entity, EntityId, NodeId, Project, SystemId, TypeSpec,
-    change::arrange,
+    Change, ChangeSet, DependencyId, Entity, EntityId, NodeId, Project, SystemId,
+    change::in_applicable_order,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StepKind {
+pub enum StoryStepKind {
     Added,
     Modified,
     /// Seules des places dans le graphe ont changé.
@@ -22,24 +22,24 @@ pub enum StepKind {
 
 /// Une étape, à appliquer d'un coup.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Step {
+pub struct StoryStep {
     /// Graphe où elle se voit.
     pub graph: SystemId,
-    /// Ce dont elle parle : un système, une classe ou une dépendance. Pour [`StepKind::Moved`], le
+    /// Ce dont elle parle : un système, une classe ou une dépendance. Pour [`StoryStepKind::Moved`], le
     /// premier des nœuds déplacés.
     pub subject: EntityId,
-    pub kind: StepKind,
+    pub kind: StoryStepKind,
     pub changes: ChangeSet,
 }
 
 /// Étapes qui mènent de `before` à `after`, dans l'ordre. Appliquées toutes, elles donnent
 /// exactement `after`. Vide si rien ne change, ou si ce ne sont pas deux versions du même projet.
-pub fn story(before: &Project, after: &Project) -> Vec<Step> {
+pub fn steps_between(before: &Project, after: &Project) -> Vec<StoryStep> {
     if before.root() != after.root() {
         return Vec::new();
     }
-    let changes = difference(before, after);
-    let mut teller = Teller {
+    let changes = changes_between(before, after);
+    let mut builder = StoryBuilder {
         before,
         after,
         present: (before.entities().iter()).map(Entity::id).collect(),
@@ -54,17 +54,19 @@ pub fn story(before: &Project, after: &Project) -> Vec<Step> {
         match (&change.after, change.entity_id()) {
             (Some(_), _) => built.push(change),
             (None, Some(EntityId::Dependency(_) | EntityId::MetadataValue(..))) => {
-                teller.remove(change);
+                builder.add_removal(change);
             }
             (None, _) => removed.push(change),
         }
     }
-    teller.build(built);
-    removed.into_iter().for_each(|change| teller.remove(change));
-    teller.steps
+    builder.add_creations_and_updates(built);
+    removed
+        .into_iter()
+        .for_each(|change| builder.add_removal(change));
+    builder.steps
 }
 
-fn difference(before: &Project, after: &Project) -> Vec<Change> {
+fn changes_between(before: &Project, after: &Project) -> Vec<Change> {
     let mut old: BTreeMap<EntityId, Entity> =
         (before.entities().into_iter().map(|e| (e.id(), e))).collect();
     let mut changes = Vec::new();
@@ -78,45 +80,54 @@ fn difference(before: &Project, after: &Project) -> Vec<Change> {
         }
     }
     changes.extend(old.into_values().map(Change::deleted));
-    arrange(changes, |id| after.ancestors_or_self(id).count(), false)
+    in_applicable_order(changes, |id| after.ancestors_or_self(id).count(), false)
 }
 
-struct Teller<'a> {
+/// Construit le récit en sachant à chaque instant ce qui est déjà en place : c'est ce qui permet de
+/// retarder un changement jusqu'à ce que tout ce qu'il vise existe.
+struct StoryBuilder<'a> {
     before: &'a Project,
     after: &'a Project,
     /// Entités en place à ce point du récit.
     present: HashSet<EntityId>,
     /// Changements retenus par une entité pas encore arrivée.
     waiting: HashMap<EntityId, Vec<Change>>,
-    steps: Vec<Step>,
+    steps: Vec<StoryStep>,
 }
 
-impl Teller<'_> {
+impl StoryBuilder<'_> {
     /// Créations et modifications, graphe par graphe.
-    fn build(&mut self, changes: Vec<Change>) {
+    fn add_creations_and_updates(&mut self, changes: Vec<Change>) {
         let mut own: HashMap<NodeId, Vec<Change>> = HashMap::new();
         let mut links: Vec<Change> = Vec::new();
         for change in changes {
-            let node = change.entity_id().and_then(|id| node_of(self.after, id));
+            let node = change
+                .entity_id()
+                .and_then(|id| node_holding(self.after, id));
             match node {
                 Some(node) => own.entry(node).or_default().push(change),
                 None => links.push(change),
             }
         }
         // Les liens attendent d'abord leurs deux bouts ; ceux qui n'attendent rien passent en tête.
-        let ready: Vec<Change> = links.into_iter().filter_map(|c| self.hold(c)).collect();
+        let ready: Vec<Change> = links
+            .into_iter()
+            .filter_map(|c| self.ready_or_postponed(c))
+            .collect();
         let root = self.after.root();
         if let Some(changes) = own.remove(&NodeId::System(root)) {
-            self.tell(root, EntityId::System(root), changes);
+            self.add_node_step(root, EntityId::System(root), changes);
         }
-        ready.into_iter().for_each(|change| self.link(change));
+        for change in ready {
+            self.add_dependency_step(change);
+        }
         let mut graphs = vec![root];
         while let Some(graph) = graphs.pop() {
-            let nodes = nodes_of(self.after, graph);
-            self.tidy(graph, &nodes, &mut own);
+            let nodes = nodes_in_reading_order(self.after, graph);
+            self.add_moves_step(graph, &nodes, &mut own);
             for node in &nodes {
                 if let Some(changes) = own.remove(node) {
-                    self.tell(graph, entity_of(*node), changes);
+                    self.add_node_step(graph, (*node).into(), changes);
                 }
             }
             // Le premier nœud d'un graphe est raconté le premier.
@@ -130,36 +141,46 @@ impl Teller<'_> {
         let left: Vec<Change> = self.waiting.drain().flat_map(|(_, held)| held).collect();
         for change in left {
             if let Some(subject) = change.entity_id() {
-                self.push(self.after.root(), subject, StepKind::Modified, vec![change]);
+                self.add_step(
+                    self.after.root(),
+                    subject,
+                    StoryStepKind::Modified,
+                    vec![change],
+                );
             }
         }
     }
 
     /// Les nœuds seulement déplacés d'un graphe bougent ensemble, avant que d'autres n'arrivent.
-    fn tidy(&mut self, graph: SystemId, nodes: &[NodeId], own: &mut HashMap<NodeId, Vec<Change>>) {
+    fn add_moves_step(
+        &mut self,
+        graph: SystemId,
+        nodes: &[NodeId],
+        own: &mut HashMap<NodeId, Vec<Change>>,
+    ) {
         let mut moves = Vec::new();
         for node in nodes {
-            if (own.get(node)).is_some_and(|c| c.iter().all(only_moves)) {
+            if (own.get(node)).is_some_and(|c| c.iter().all(only_moves_node)) {
                 moves.extend(own.remove(node).unwrap_or_default());
             }
         }
         if let Some(subject) = moves.first().and_then(Change::entity_id) {
-            self.push(graph, subject, StepKind::Moved, moves);
+            self.add_step(graph, subject, StoryStepKind::Moved, moves);
         }
     }
 
     /// Un nœud et tout ce qui peut déjà y prendre place.
-    fn tell(&mut self, graph: SystemId, subject: EntityId, changes: Vec<Change>) {
+    fn add_node_step(&mut self, graph: SystemId, subject: EntityId, changes: Vec<Change>) {
         let kind = match self.present.contains(&subject) {
-            true => StepKind::Modified,
-            false => StepKind::Added,
+            true => StoryStepKind::Modified,
+            false => StoryStepKind::Added,
         };
-        let mut told = Vec::new();
+        let mut placed = Vec::new();
         let mut links = Vec::new();
         // Pile à l'envers : l'ordre d'arrivée est gardé, et ce qu'un élément libère le suit.
         let mut pending: Vec<Change> = changes.into_iter().rev().collect();
         while let Some(change) = pending.pop() {
-            let Some(change) = self.hold(change) else {
+            let Some(change) = self.ready_or_postponed(change) else {
                 continue;
             };
             let Some(id) = change.entity_id() else {
@@ -171,31 +192,41 @@ impl Teller<'_> {
             }
             self.present.insert(id);
             pending.extend(self.waiting.remove(&id).into_iter().flatten().rev());
-            told.push(change);
+            placed.push(change);
         }
-        if !told.is_empty() {
-            self.push(graph, subject, kind, told);
+        if !placed.is_empty() {
+            self.add_step(graph, subject, kind, placed);
         }
-        links.into_iter().for_each(|change| self.link(change));
+        for change in links {
+            self.add_dependency_step(change);
+        }
     }
 
-    fn link(&mut self, change: Change) {
+    fn add_dependency_step(&mut self, change: Change) {
         let Some(id @ EntityId::Dependency(link)) = change.entity_id() else {
             return;
         };
         let kind = match change.before {
-            Some(_) => StepKind::Modified,
-            None => StepKind::Added,
+            Some(_) => StoryStepKind::Modified,
+            None => StoryStepKind::Added,
         };
         self.present.insert(id);
-        self.push(link_graph(self.after, link), id, kind, vec![change]);
+        self.add_step(
+            graph_showing_dependency(self.after, link),
+            id,
+            kind,
+            vec![change],
+        );
     }
 
     /// Rend le changement s'il peut avoir lieu ; sinon le met de côté jusqu'à l'arrivée de ce qui
     /// lui manque.
-    fn hold(&mut self, change: Change) -> Option<Change> {
-        let missing = (change.after.as_ref())
-            .and_then(|e| needs(e).into_iter().find(|id| !self.present.contains(id)));
+    fn ready_or_postponed(&mut self, change: Change) -> Option<Change> {
+        let missing = change.after.as_ref().and_then(|entity| {
+            let classes = entity.typed_classes().into_iter().map(EntityId::Class);
+            let mut needed = entity.required_entities().into_iter().chain(classes);
+            needed.find(|id| !self.present.contains(id))
+        });
         match missing {
             Some(id) => {
                 self.waiting.entry(id).or_default().push(change);
@@ -206,22 +237,25 @@ impl Teller<'_> {
     }
 
     /// Le contenu supprimé part dans la même étape que ce qui le contenait.
-    fn remove(&mut self, change: Change) {
+    fn add_removal(&mut self, change: Change) {
         let Some(id) = change.entity_id() else {
             return;
         };
         self.present.remove(&id);
         let (graph, subject) = match id {
-            EntityId::Dependency(link) => (link_graph(self.before, link), id),
-            _ => match node_of(self.before, id) {
-                Some(node) => (graph_of(self.before, node), entity_of(node)),
+            EntityId::Dependency(link) => (graph_showing_dependency(self.before, link), id),
+            _ => match node_holding(self.before, id) {
+                Some(node) => {
+                    let graph = self.before.graph_of_node(node);
+                    (graph.unwrap_or(self.before.root()), node.into())
+                }
                 None => (self.before.root(), id),
             },
         };
-        let gone = self.after.get(subject).is_none();
+        let gone = self.after.entity(subject).is_none();
         let kind = match gone {
-            true => StepKind::Removed,
-            false => StepKind::Modified,
+            true => StoryStepKind::Removed,
+            false => StoryStepKind::Modified,
         };
         if let Some(last) = self.steps.last_mut()
             && (last.subject, last.kind) == (subject, kind)
@@ -229,11 +263,17 @@ impl Teller<'_> {
             last.changes.0.push(change);
             return;
         }
-        self.push(graph, subject, kind, vec![change]);
+        self.add_step(graph, subject, kind, vec![change]);
     }
 
-    fn push(&mut self, graph: SystemId, subject: EntityId, kind: StepKind, changes: Vec<Change>) {
-        self.steps.push(Step {
+    fn add_step(
+        &mut self,
+        graph: SystemId,
+        subject: EntityId,
+        kind: StoryStepKind,
+        changes: Vec<Change>,
+    ) {
+        self.steps.push(StoryStep {
             graph,
             subject,
             kind,
@@ -242,50 +282,20 @@ impl Teller<'_> {
     }
 }
 
-fn only_moves(change: &Change) -> bool {
-    match (&change.before, &change.after) {
-        (Some(Entity::System(a)), Some(Entity::System(b))) => {
-            let mut there = a.clone();
-            there.position = b.position;
-            a.position != b.position && there == *b
-        }
-        (Some(Entity::Class(a)), Some(Entity::Class(b))) => {
-            let mut there = a.clone();
-            there.position = b.position;
-            a.position != b.position && there == *b
-        }
-        _ => false,
-    }
-}
-
-/// Ce qui doit exister pour que cette entité ait un sens.
-fn needs(entity: &Entity) -> Vec<EntityId> {
-    let mut out = match entity {
-        Entity::System(e) => (e.parent.into_iter().chain(e.target))
-            .map(EntityId::System)
-            .collect(),
-        Entity::MetadataField(e) => vec![EntityId::System(e.owner)],
-        Entity::MetadataValue(e) => {
-            vec![EntityId::System(e.system), EntityId::MetadataField(e.field)]
-        }
-        Entity::Dependency(e) => vec![EntityId::System(e.from), EntityId::System(e.to)],
-        Entity::Class(e) => vec![EntityId::System(e.system)],
-        Entity::Attribute(e) => vec![EntityId::Class(e.class)],
-        Entity::Method(e) => vec![EntityId::Class(e.class)],
-        Entity::Parameter(e) => vec![EntityId::Method(e.method)],
-        Entity::ReturnValue(e) => vec![EntityId::Method(e.method)],
-        Entity::IoValue(e) => vec![EntityId::System(e.owner)],
+fn only_moves_node(change: &Change) -> bool {
+    let (Some(before), Some(after)) = (&change.before, &change.after) else {
+        return false;
     };
-    let classes = entity
-        .type_spec()
-        .map(TypeSpec::classes)
-        .unwrap_or_default();
-    out.extend(classes.into_iter().map(EntityId::Class));
-    out
+    let (mut before, mut after) = (before.clone(), after.clone());
+    match (before.position_mut(), after.position_mut()) {
+        (Some(old), Some(new)) if old != new => *old = *new,
+        _ => return false,
+    }
+    before == after
 }
 
 /// Nœud qui porte cette entité. `None` pour une dépendance, qui relie des nœuds.
-fn node_of(project: &Project, id: EntityId) -> Option<NodeId> {
+fn node_holding(project: &Project, id: EntityId) -> Option<NodeId> {
     Some(match id {
         EntityId::System(id) | EntityId::MetadataValue(id, _) => NodeId::System(id),
         EntityId::MetadataField(id) => NodeId::System(project.metadata_field(id)?.owner),
@@ -295,23 +305,8 @@ fn node_of(project: &Project, id: EntityId) -> Option<NodeId> {
     })
 }
 
-fn entity_of(node: NodeId) -> EntityId {
-    match node {
-        NodeId::System(id) => EntityId::System(id),
-        NodeId::Class(id) => EntityId::Class(id),
-    }
-}
-
-fn graph_of(project: &Project, node: NodeId) -> SystemId {
-    let graph = match node {
-        NodeId::System(id) => project.system(id).and_then(|s| s.parent),
-        NodeId::Class(id) => project.class(id).map(|c| c.system),
-    };
-    graph.unwrap_or(project.root())
-}
-
 /// Le graphe le plus profond où l'on voit les deux bouts du lien.
-fn link_graph(project: &Project, id: DependencyId) -> SystemId {
+fn graph_showing_dependency(project: &Project, id: DependencyId) -> SystemId {
     let Some(link) = project.dependency(id) else {
         return project.root();
     };
@@ -321,7 +316,7 @@ fn link_graph(project: &Project, id: DependencyId) -> SystemId {
 }
 
 /// Nœuds d'un graphe, comme on les lit : par rangées, puis de gauche à droite.
-fn nodes_of(project: &Project, graph: SystemId) -> Vec<NodeId> {
+fn nodes_in_reading_order(project: &Project, graph: SystemId) -> Vec<NodeId> {
     /// Des nœuds à peine décalés sont de la même rangée.
     const ROW: f32 = 80.0;
     let systems = (project.child_systems(graph)).map(|s| (s.position, NodeId::System(s.id)));

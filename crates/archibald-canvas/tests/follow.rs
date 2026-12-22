@@ -29,7 +29,7 @@ fn arrive(h: &mut TestApp, root: SystemId, name: &str, at: (f32, f32)) {
     let created = archibald_core::Change::created(system);
     host.project
         .apply(&archibald_core::ChangeSet(vec![created]));
-    host.canvas.follow(root, [id]);
+    host.canvas.follow_nodes(root, [id]);
 }
 
 fn rect(h: &TestApp, name: &str) -> Rect {
@@ -62,7 +62,10 @@ fn the_view_glides_to_what_arrives_out_of_sight() {
     assert_ne!(rect(&h, "Système A"), moving, "it glides, it does not jump");
     assert!(view().contains_rect(rect(&h, "Système B")));
     assert!(h.state().canvas.selection.nodes.is_empty());
-    assert!(!h.state_mut().canvas.take_steered(), "nobody touched it");
+    assert!(
+        !h.state_mut().canvas.take_view_moved_by_user(),
+        "nobody touched it"
+    );
 }
 
 #[test]
@@ -105,8 +108,8 @@ fn moving_the_view_is_told_and_stops_the_glide() {
         modifiers: Modifiers::SHIFT,
     });
     h.run_steps(60);
-    assert!(h.state_mut().canvas.take_steered());
-    assert!(!h.state_mut().canvas.take_steered(), "told once");
+    assert!(h.state_mut().canvas.take_view_moved_by_user());
+    assert!(!h.state_mut().canvas.take_view_moved_by_user(), "told once");
     let still = rect(&h, "Système A");
     h.run_steps(60);
     assert_eq!(rect(&h, "Système A"), still);
@@ -118,8 +121,11 @@ fn framing_by_key_counts_as_moving_the_view() {
     h.state_mut().canvas.set_zoom(root, 2.0);
     h.state_mut().canvas.request_focus();
     h.run();
-    assert!(!h.state_mut().canvas.take_steered(), "the application did");
+    assert!(
+        !h.state_mut().canvas.take_view_moved_by_user(),
+        "the application did"
+    );
     h.key_press(Key::F);
     h.run();
-    assert!(h.state_mut().canvas.take_steered());
+    assert!(h.state_mut().canvas.take_view_moved_by_user());
 }

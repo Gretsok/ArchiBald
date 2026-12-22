@@ -3,10 +3,12 @@
 
 mod common;
 
-use archibald_app::versions::{CURRENT, Versions};
+use archibald_app::versions::{CURRENT_VERSION, VersionSource};
 use archibald_i18n::Lang;
 use archibald_store::FORMAT;
-use archibald_versions::{Error, Family, Installed, Release, Settings, Version};
+use archibald_versions::{
+    InstalledVersion, LauncherSettings, Release, ReleaseFamily, Version, VersionError,
+};
 use common::{App, Options};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
@@ -34,8 +36,8 @@ fn an_old_project_is_updated_only_on_request_with_a_copy() {
     *app.files.0.lock().unwrap() = Some(copy.clone());
     // L'ouverture tourne en fond, avec son indicateur : attendre l'éditeur, pas le repos.
     app.button("Garder une copie et mettre à jour…").click();
-    app.until("project opened", |a| a.harness.state().editor().is_some());
-    app.settle();
+    app.wait_until("project opened", |a| a.harness.state().editor().is_some());
+    app.wait_until_idle();
     assert_eq!(app.format("Boutique.archibald"), FORMAT);
     assert_eq!(app.format("copie.archibald"), 3);
     let editor = app.harness.state().editor().unwrap();
@@ -52,8 +54,8 @@ fn an_old_project_can_be_read_then_updated_later() {
     });
     app.until_button("Open read-only");
     app.button("Open read-only").click();
-    app.until("project opened", |a| a.harness.state().editor().is_some());
-    app.settle();
+    app.wait_until("project opened", |a| a.harness.state().editor().is_some());
+    app.wait_until_idle();
     assert!(app.has("Read-only: this project comes from an older version of ArchiBald"));
     app.snapshot(&mut shots, "read_only_en_dark");
 
@@ -66,7 +68,7 @@ fn an_old_project_can_be_read_then_updated_later() {
     app.click("Update…");
     app.until_button("Update without a copy");
     app.button("Update without a copy").click();
-    app.until("project reopened", |a| {
+    app.wait_until("project reopened", |a| {
         a.harness
             .state()
             .editor()
@@ -80,13 +82,13 @@ fn a_project_updated_by_a_newer_version_turns_read_only() {
     let mut shots = SnapshotResults::new();
     let mut app = App::shop(Options::default());
     app.set_format(FORMAT + 1);
-    app.until("read-only", |a| {
+    app.wait_until("read-only", |a| {
         a.harness
             .state()
             .editor()
             .is_some_and(|e| e.session.read_only().is_some())
     });
-    app.settle();
+    app.wait_until_idle();
     assert!(app.has("Ce projet a été mis à jour par une version plus récente d'ArchiBald"));
     // Sans lanceur, rien pour rouvrir : il faut le faire à la main.
     assert!(!app.has("Rouvrir avec la bonne version"));
@@ -120,14 +122,14 @@ fn a_shared_project_is_offered_a_pin_once() {
     app.snapshot(&mut shots, "pin_fr_light");
     app.click(&accept);
     let location = archibald_store::Location::Sqlite(app.dir.path().join("Boutique.archibald"));
-    app.until("pinned", |_| {
-        archibald_store::Store::inspect(&location)
+    app.wait_until("pinned", |_| {
+        archibald_store::Store::read_info_without_opening(&location)
             .unwrap()
             .pin
             .is_some()
     });
     assert!(app.has(&format!("Projet figé sur ArchiBald {line}")));
-    let info = archibald_store::Store::inspect(&location).unwrap();
+    let info = archibald_store::Store::read_info_without_opening(&location).unwrap();
     assert_eq!(info.pin.unwrap().to_string(), line);
     assert!(info.pin_offered);
 }
@@ -135,33 +137,33 @@ fn a_shared_project_is_offered_a_pin_once() {
 /// Un lanceur imité : ses versions installées, ses réglages, et ce que GitHub publierait.
 #[derive(Default)]
 struct FakeLauncher {
-    installed: Mutex<Vec<Installed>>,
-    settings: Mutex<Settings>,
+    installed: Mutex<Vec<InstalledVersion>>,
+    settings: Mutex<LauncherSettings>,
     published: Vec<Release>,
 }
 
-impl Versions for FakeLauncher {
-    fn installed(&self) -> Result<Vec<Installed>, Error> {
+impl VersionSource for FakeLauncher {
+    fn installed(&self) -> Result<Vec<InstalledVersion>, VersionError> {
         Ok(self.installed.lock().unwrap().clone())
     }
-    fn settings(&self) -> Settings {
+    fn settings(&self) -> LauncherSettings {
         self.settings.lock().unwrap().clone()
     }
-    fn save_settings(&self, settings: &Settings) -> Result<(), Error> {
+    fn save_settings(&self, settings: &LauncherSettings) -> Result<(), VersionError> {
         *self.settings.lock().unwrap() = settings.clone();
         Ok(())
     }
-    fn published(&self) -> Result<Vec<Release>, Error> {
+    fn published(&self) -> Result<Vec<Release>, VersionError> {
         Ok(self.published.clone())
     }
-    fn install(&self, release: &Release) -> Result<Version, Error> {
-        self.installed.lock().unwrap().push(Installed {
+    fn install(&self, release: &Release) -> Result<Version, VersionError> {
+        self.installed.lock().unwrap().push(InstalledVersion {
             version: release.version.clone(),
             format: archibald_store::FORMAT,
         });
         Ok(release.version.clone())
     }
-    fn uninstall(&self, version: &Version) -> Result<(), Error> {
+    fn uninstall(&self, version: &Version) -> Result<(), VersionError> {
         self.installed
             .lock()
             .unwrap()
@@ -172,7 +174,7 @@ impl Versions for FakeLauncher {
 
 fn release(version: &str, prerelease: bool) -> Release {
     Release {
-        family: Family::App,
+        family: ReleaseFamily::App,
         version: Version::parse(version).unwrap(),
         prerelease,
         notes: String::new(),
@@ -186,28 +188,28 @@ fn release(version: &str, prerelease: bool) -> Release {
 #[test]
 fn a_new_version_is_announced_installed_and_managed() {
     let mut shots = SnapshotResults::new();
-    let current = Version::parse(CURRENT).unwrap();
+    let current = Version::parse(CURRENT_VERSION).unwrap();
     let next = format!("{}.{}.0", current.major, current.minor + 1);
     let older = format!("{}.{}.0", current.major + 9, 0);
     let launcher = Arc::new(FakeLauncher {
         published: vec![
             release(&format!("{older}-rc.1"), true),
             release(&next, false),
-            release(CURRENT, false),
+            release(CURRENT_VERSION, false),
         ],
         ..FakeLauncher::default()
     });
     launcher.installed.lock().unwrap().extend([
-        Installed {
+        InstalledVersion {
             version: current.clone(),
             format: archibald_store::FORMAT,
         },
-        Installed {
+        InstalledVersion {
             version: Version::new(0, 0, 9),
             format: 3,
         },
     ]);
-    let source: Arc<dyn Versions> = launcher.clone();
+    let source: Arc<dyn VersionSource> = launcher.clone();
     let mut app = App::home(Options {
         versions: Some(source),
         ..Options::default()
@@ -218,7 +220,7 @@ fn a_new_version_is_announced_installed_and_managed() {
     app.snapshot(&mut shots, "update_offer_fr_light");
     app.click(&install);
     let done = format!("ArchiBald {next} est installée : elle servira à la prochaine ouverture.");
-    app.until("installed", |app| app.has(&done));
+    app.wait_until("installed", |app| app.has(&done));
     assert_eq!(launcher.installed.lock().unwrap().len(), 3);
     assert!(launcher.settings().last_check_ms.is_some());
 
@@ -227,13 +229,13 @@ fn a_new_version_is_announced_installed_and_managed() {
     app.snapshot(&mut shots, "versions_fr_light");
 
     app.click("Retirer la 0.0.9");
-    app.until("removed", |app| app.has("ArchiBald 0.0.9 est retirée."));
+    app.wait_until("removed", |app| app.has("ArchiBald 0.0.9 est retirée."));
     assert_eq!(launcher.installed.lock().unwrap().len(), 2);
 
     app.harness
         .get_by_role_and_label(Role::CheckBox, "Ouvrir avec la plus récente installée")
         .click();
-    app.settle();
-    app.until("default", |_| launcher.settings().default.is_some());
+    app.wait_until_idle();
+    app.wait_until("default", |_| launcher.settings().default.is_some());
     assert_eq!(launcher.settings().default, Some(current));
 }

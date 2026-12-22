@@ -36,7 +36,7 @@ fn shop_dark() {
 #[test]
 fn selected_class_lights_its_type_arrows() {
     let (mut host, ids) = shop_host();
-    host.canvas.reveal(ids.root, NodeId::Class(ids.order));
+    host.canvas.reveal_node(ids.root, NodeId::Class(ids.order));
     host.canvas.set_zoom(ids.root, 1.5);
     let mut h = harness(host, (1100.0, 800.0), Theme::Light);
     h.run();
@@ -46,7 +46,8 @@ fn selected_class_lights_its_type_arrows() {
 #[test]
 fn selected_and_hovered_system_shows_its_handles() {
     let (mut host, ids) = shop_host();
-    host.canvas.reveal(ids.root, NodeId::System(ids.orders));
+    host.canvas
+        .reveal_node(ids.root, NodeId::System(ids.orders));
     host.canvas.set_zoom(ids.root, 1.0);
     let mut h = harness(host, (900.0, 520.0), Theme::Dark);
     h.run();
@@ -156,7 +157,7 @@ fn review_is_spoken() {
 fn linking_with_the_keyboard_shows_the_target() {
     let (mut host, ids) = shop_host();
     host.canvas.request_focus();
-    host.canvas.reveal(ids.root, NodeId::System(ids.stock));
+    host.canvas.reveal_node(ids.root, NodeId::System(ids.stock));
     let mut h = harness(host, (900.0, 620.0), Theme::Light);
     h.run();
     h.key_press(Key::D);
@@ -309,7 +310,7 @@ fn long_texts_take_two_lines() {
     h.snapshot_options("two_lines", &snapshot_options());
     let root = h.state().graph;
     let canvas = &mut h.state_mut().canvas;
-    canvas.reveal(root, NodeId::System(caisse));
+    canvas.reveal_node(root, NodeId::System(caisse));
     canvas.set_zoom(root, 1.5);
     h.run();
     h.snapshot_options("two_lines_zoomed", &snapshot_options());
@@ -318,7 +319,7 @@ fn long_texts_take_two_lines() {
 /// De près, sur un écran dense : cartes, ombres, pastilles et pointes de flèche.
 fn close_up(theme: Theme, name: &str, node: impl Fn(&common::ShopIds) -> NodeId) {
     let (mut host, ids) = shop_host();
-    host.canvas.reveal(ids.root, node(&ids));
+    host.canvas.reveal_node(ids.root, node(&ids));
     host.canvas.set_zoom(ids.root, 1.0);
     let mut h = harness_at(host, (620.0, 400.0), theme, 2.0);
     h.run();
@@ -373,7 +374,8 @@ fn entry_point_selected_and_reference_hovered() {
     let (project, ids) = gallery();
     let mut host = Host::new(project);
     host.canvas.set_zoom(ids.root, 1.0);
-    host.canvas.reveal(ids.root, NodeId::System(ids.endpoint));
+    host.canvas
+        .reveal_node(ids.root, NodeId::System(ids.endpoint));
     let mut h = harness_at(host, (900.0, 300.0), Theme::Dark, 2.0);
     h.run();
     let reference = h.get_by_label_contains("Renvoi vers").rect().center();
@@ -425,7 +427,7 @@ fn exit_points_selected_and_reviewed() {
     ]);
     host.canvas.set_zoom(ids.root, 1.0);
     host.canvas.request_focus();
-    host.canvas.reveal(ids.root, NodeId::System(ids.file));
+    host.canvas.reveal_node(ids.root, NodeId::System(ids.file));
     let mut h = harness_at(host, (620.0, 760.0), Theme::Light, 2.0);
     h.run();
     let file = h.get_by_label_contains("Fichier Écrire").rect();
@@ -448,7 +450,8 @@ fn linking_to_an_exit_point() {
     let project = Project::from_entities(entities).expect("une racine");
     let mut host = Host::new(project);
     host.canvas.request_focus();
-    host.canvas.reveal(ids.root, NodeId::System(ids.action));
+    host.canvas
+        .reveal_node(ids.root, NodeId::System(ids.action));
     let mut h = harness(host, (1000.0, 700.0), Theme::Dark);
     h.run();
     h.key_press(Key::D);
@@ -466,7 +469,8 @@ fn creation_menu() {
     let (project, ids) = exits();
     let mut host = Host::new(project);
     host.canvas.request_focus();
-    host.canvas.reveal(ids.root, NodeId::System(ids.action));
+    host.canvas
+        .reveal_node(ids.root, NodeId::System(ids.action));
     let mut h = harness(host, (900.0, 720.0), Theme::Light);
     h.run();
     h.key_press(Key::N);

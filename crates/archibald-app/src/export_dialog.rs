@@ -6,9 +6,9 @@ use crate::{
     icons::Icon,
     session::{
         Session,
-        analysis::{ExportSpec, Format},
+        analysis::{ExportFormat, ExportSpec},
     },
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_core::SystemId;
 use archibald_export::display_name;
@@ -16,13 +16,13 @@ use archibald_i18n::Lang;
 use egui::{Context, ScrollArea, TextEdit, TextStyle, Ui};
 
 /// Octets montrés dans l'aperçu : au-delà, afficher le texte bloquerait l'interface à chaque image.
-const SHOWN: usize = 60_000;
+const PREVIEW_BYTES: usize = 60_000;
 
 pub struct ExportDialog {
     /// Système ouvert quand la fenêtre a été demandée.
     open: SystemId,
-    whole: bool,
-    format: Format,
+    whole_project: bool,
+    format: ExportFormat,
     /// Dernier export demandé, et pour quelle époque du projet : il n'est redemandé que si l'un
     /// des deux change.
     asked: Option<(ExportSpec, u64)>,
@@ -32,8 +32,8 @@ impl ExportDialog {
     pub fn new(open: SystemId) -> Self {
         Self {
             open,
-            whole: true,
-            format: Format::Markdown,
+            whole_project: true,
+            format: ExportFormat::Markdown,
             asked: None,
         }
     }
@@ -48,13 +48,13 @@ impl ExportDialog {
     ) -> bool {
         let title = lang.tr("export_dialog.title");
         let close = lang.tr("app.close");
-        let ((), closed) = dialog::show(ctx, "export", title, close, 760.0, |ui, opened| {
-            self.content(ui, session, lang, opened, out);
+        let ((), closed) = dialog::show_dialog(ctx, "export", title, close, 760.0, |ui, opened| {
+            self.show_content(ui, session, lang, opened, out);
         });
         !closed
     }
 
-    fn content(
+    fn show_content(
         &mut self,
         ui: &mut Ui,
         session: &mut Session,
@@ -65,7 +65,7 @@ impl ExportDialog {
         let project = session.project();
         let can_scope = self.open != project.root() && project.system(self.open).is_some();
         if !can_scope {
-            self.whole = true;
+            self.whole_project = true;
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(24.0, 12.0);
@@ -79,21 +79,24 @@ impl ExportDialog {
                     options.push((false, name.as_str()));
                 }
                 let id = ui.scope_id().with("scope");
-                let (_, chosen) = widgets::segmented(ui, id, &mut self.whole, &options);
+                let (_, chosen) = widgets::segmented(ui, id, &mut self.whole_project, &options);
                 if just_opened {
                     chosen.request_focus();
                 }
             });
             ui.vertical(|ui| {
                 widgets::field_label(ui, lang.tr("export_dialog.format"));
-                let options = [(Format::Markdown, "Markdown"), (Format::Json, "JSON")];
+                let options = [
+                    (ExportFormat::Markdown, "Markdown"),
+                    (ExportFormat::Json, "JSON"),
+                ];
                 let id = ui.scope_id().with("format");
                 widgets::segmented(ui, id, &mut self.format, &options);
             });
         });
         ui.add_space(14.0);
 
-        let scope = if self.whole {
+        let scope = if self.whole_project {
             project.root()
         } else {
             self.open
@@ -103,8 +106,8 @@ impl ExportDialog {
             "{}.{}",
             file_stem(&display_name(lang, name)),
             match self.format {
-                Format::Markdown => "md",
-                Format::Json => "json",
+                ExportFormat::Markdown => "md",
+                ExportFormat::Json => "json",
             }
         );
         let spec = ExportSpec {
@@ -129,7 +132,7 @@ impl ExportDialog {
         let palette = archibald_canvas::theme::Palette::of(ui.ctx());
         egui::Frame::new()
             .fill(palette.field)
-            .stroke(egui::Stroke::new(1.0, palette.rule))
+            .stroke(egui::Stroke::new(1.0, palette.separator))
             .corner_radius(archibald_canvas::theme::RADIUS_CARD)
             .inner_margin(4)
             .show(ui, |ui| {
@@ -147,7 +150,7 @@ impl ExportDialog {
                             return;
                         }
                         // Lecture seule, mais sélectionnable et parcourable au clavier.
-                        let mut text = beginning(text);
+                        let mut text = preview_text(text);
                         let edit = TextEdit::multiline(&mut text)
                             .font(TextStyle::Monospace)
                             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 10)))
@@ -157,18 +160,18 @@ impl ExportDialog {
                     });
             });
 
-        if beginning(text).len() < text.len() {
+        if preview_text(text).len() < text.len() {
             ui.add_space(6.0);
             widgets::hint(ui, lang.tr("export_dialog.partial"));
         }
-        dialog::buttons(ui, |ui| {
+        dialog::button_row(ui, |ui| {
             ui.add_enabled_ui(ready.is_some(), |ui| {
                 let copy = lang.tr("app.copy");
-                if widgets::button(ui, Look::Accent, None, copy).clicked() {
+                if widgets::button(ui, ButtonStyle::Accent, None, copy).clicked() {
                     out.push(Action::Copy(text.to_owned()));
                 }
                 let save = lang.tr("export_dialog.save");
-                if widgets::button(ui, Look::Outline, Some(Icon::Folder), save).clicked() {
+                if widgets::button(ui, ButtonStyle::Outline, Some(Icon::Folder), save).clicked() {
                     out.push(Action::SaveText {
                         file_name,
                         text: text.to_owned(),
@@ -180,11 +183,11 @@ impl ExportDialog {
 }
 
 /// Le début du texte, jusqu'à une fin de ligne si possible.
-fn beginning(text: &str) -> &str {
-    if text.len() <= SHOWN {
+fn preview_text(text: &str) -> &str {
+    if text.len() <= PREVIEW_BYTES {
         return text;
     }
-    let cut = text.floor_char_boundary(SHOWN);
+    let cut = text.floor_char_boundary(PREVIEW_BYTES);
     let line = text[..cut].rfind('\n');
     &text[..line.unwrap_or(cut)]
 }
@@ -212,11 +215,11 @@ mod tests {
 
     #[test]
     fn a_long_preview_stops_at_the_end_of_a_line() {
-        assert_eq!(beginning("a\nb"), "a\nb");
-        let long = "é\n".repeat(SHOWN);
-        let shown = beginning(&long);
-        assert!(shown.len() <= SHOWN && shown.ends_with('é'));
-        assert!(beginning(&"é".repeat(SHOWN)).len() <= SHOWN);
+        assert_eq!(preview_text("a\nb"), "a\nb");
+        let long = "é\n".repeat(PREVIEW_BYTES);
+        let shown = preview_text(&long);
+        assert!(shown.len() <= PREVIEW_BYTES && shown.ends_with('é'));
+        assert!(preview_text(&"é".repeat(PREVIEW_BYTES)).len() <= PREVIEW_BYTES);
     }
 
     #[test]

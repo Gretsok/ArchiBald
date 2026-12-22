@@ -34,7 +34,7 @@ depuis la première version et toutes la savent lire. On ajoute une migration à
 schéma **et** à chaque changement de sens sans changement de schéma ; elle ne fait alors que monter
 le numéro. Un projet d'un format plus ancien s'ouvre en lecture seule, ou en écriture après mise à
 jour acceptée ; d'un format plus récent, il ne s'ouvre pas, mais ses paramètres se lisent
-(`Store::inspect`) pour dire quelle version l'ouvrira.
+(`Store::read_info_without_opening`) pour dire quelle version l'ouvrira.
 
 ## La table des paramètres du projet
 

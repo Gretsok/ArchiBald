@@ -92,7 +92,9 @@ impl Project {
             return None;
         }
         let mut project = Self::with_root(root);
-        entities.into_iter().for_each(|e| project.put(e));
+        entities
+            .into_iter()
+            .for_each(|e| project.insert_or_replace(e));
         project.is_valid().then_some(project)
     }
 
@@ -130,29 +132,30 @@ impl Project {
         let system = |id| self.systems.contains_key(&id);
         let class = |id| self.classes.contains_key(&id);
         let method = |id| self.methods.contains_key(&id);
-        let typed = |spec: &TypeSpec| spec.classes().into_iter().all(class);
         // Une cible ne mène nulle part plus loin : `resolve` ne fait qu'un pas.
-        let target = |id| {
-            self.system(id)
-                .is_some_and(|s| s.kind != SystemKind::Reference)
-        };
+        let target = |id| system(id) && !self.is_reference(id);
         (self.systems.values()).all(|s| s.target.is_none_or(target))
             && self.metadata_fields.values().all(|f| system(f.owner))
             && (self.dependencies.values()).all(|d| system(d.from) && system(d.to))
             && self.classes.values().all(|c| system(c.system))
-            && (self.attributes.values()).all(|a| class(a.class) && typed(&a.spec))
+            && self.attributes.values().all(|a| class(a.class))
             && self.methods.values().all(|m| class(m.class))
-            && (self.parameters.values()).all(|p| method(p.method) && typed(&p.spec))
-            && (self.return_values.values()).all(|r| method(r.method) && typed(&r.spec))
-            && (self.io_values.values()).all(|v| system(v.owner) && typed(&v.spec))
+            && self.parameters.values().all(|p| method(p.method))
+            && self.return_values.values().all(|r| method(r.method))
+            && self.io_values.values().all(|v| system(v.owner))
+            && (self.type_specs()).all(|spec| spec.classes().into_iter().all(class))
     }
 
     fn types_are_bounded(&self) -> bool {
-        let bounded = |spec: &TypeSpec| spec.ty.depth() <= MAX_TYPE_DEPTH;
-        self.attributes.values().all(|a| bounded(&a.spec))
-            && self.parameters.values().all(|p| bounded(&p.spec))
-            && self.return_values.values().all(|r| bounded(&r.spec))
-            && self.io_values.values().all(|v| bounded(&v.spec))
+        (self.type_specs()).all(|spec| spec.ty.depth() <= MAX_TYPE_DEPTH)
+    }
+
+    fn type_specs(&self) -> impl Iterator<Item = &TypeSpec> {
+        let attributes = self.attributes.values().map(|a| &a.spec);
+        let parameters = self.parameters.values().map(|p| &p.spec);
+        let returns = self.return_values.values().map(|r| &r.spec);
+        let io_values = self.io_values.values().map(|v| &v.spec);
+        attributes.chain(parameters).chain(returns).chain(io_values)
     }
 
     /// Suppose la hiérarchie valide.
@@ -205,13 +208,13 @@ impl Project {
 
     pub(crate) fn apply_change(&mut self, change: &Change) {
         match (&change.before, &change.after) {
-            (_, Some(entity)) => self.put(entity.clone()),
+            (_, Some(entity)) => self.insert_or_replace(entity.clone()),
             (Some(entity), None) => drop(self.remove(entity.id())),
             (None, None) => {}
         }
     }
 
-    fn put(&mut self, entity: Entity) {
+    fn insert_or_replace(&mut self, entity: Entity) {
         // Retirer d'abord : l'index oublie les liens de l'ancienne version.
         self.remove(entity.id());
         self.index.add(&entity);
@@ -257,7 +260,7 @@ impl Project {
         self.systems.get(&self.root).map_or("", |s| &s.name)
     }
 
-    pub fn get(&self, id: EntityId) -> Option<Entity> {
+    pub fn entity(&self, id: EntityId) -> Option<Entity> {
         match id {
             EntityId::System(id) => self.system(id).cloned().map(Entity::from),
             EntityId::MetadataField(id) => self.metadata_field(id).cloned().map(Entity::from),
@@ -383,7 +386,7 @@ impl Project {
     }
 
     /// Cible d'une référence ; tout autre système (ou un identifiant inconnu) est rendu tel quel.
-    pub fn resolve(&self, system: SystemId) -> SystemId {
+    pub fn reference_target_or_self(&self, system: SystemId) -> SystemId {
         match self.system(system) {
             Some(System {
                 kind: SystemKind::Reference,
@@ -415,7 +418,7 @@ impl Project {
             }
             let mut children: Vec<_> = self
                 .child_systems(id)
-                .map(|s| (crate::fold(&s.name), s.id))
+                .map(|s| (crate::fold_case_and_accents(&s.name), s.id))
                 .collect();
             children.sort();
             // À l'envers : le premier nom sort le premier de la pile.
@@ -426,7 +429,7 @@ impl Project {
 
     /// Système qui utilise le type porté par `id` : celui de la classe d'un attribut, paramètre ou
     /// retour, ou le propriétaire d'une entrée / sortie.
-    pub fn type_user(&self, id: EntityId) -> Option<SystemId> {
+    pub fn system_using_type(&self, id: EntityId) -> Option<SystemId> {
         match id {
             EntityId::IoValue(id) => self.io_value(id).map(|v| v.owner),
             _ => self
@@ -448,7 +451,7 @@ impl Project {
     }
 
     /// Champs de `owner` d'une portée donnée, dans l'ordre de leur liste.
-    pub fn fields_of(&self, owner: SystemId, scope: MetadataScope) -> Vec<&MetadataField> {
+    pub fn fields_with_scope(&self, owner: SystemId, scope: MetadataScope) -> Vec<&MetadataField> {
         let ids = self.index.fields.of(owner);
         let fields = ids.filter_map(|id| self.metadata_field(id));
         let mut v: Vec<_> = fields.filter(|f| f.scope == scope).collect();
@@ -457,16 +460,16 @@ impl Project {
     }
 
     /// Champs définis par `owner` pour ses descendants : ceux qu'il leur transmet.
-    pub fn fields_defined_by(&self, owner: SystemId) -> Vec<&MetadataField> {
-        self.fields_of(owner, MetadataScope::Descendants)
+    pub fn fields_transmitted_by(&self, owner: SystemId) -> Vec<&MetadataField> {
+        self.fields_with_scope(owner, MetadataScope::Descendants)
     }
 
     /// Champs propres à `system` : lui seul les renseigne, ils ne se transmettent pas.
     pub fn own_fields(&self, system: SystemId) -> Vec<&MetadataField> {
-        self.fields_of(system, MetadataScope::Own)
+        self.fields_with_scope(system, MetadataScope::Own)
     }
 
-    fn is_reference(&self, system: SystemId) -> bool {
+    pub fn is_reference(&self, system: SystemId) -> bool {
         self.system(system)
             .is_some_and(|s| s.kind == SystemKind::Reference)
     }
@@ -485,7 +488,7 @@ impl Project {
         owners.reverse();
         owners
             .into_iter()
-            .flat_map(|o| self.fields_defined_by(o))
+            .flat_map(|o| self.fields_transmitted_by(o))
             .collect()
     }
 
@@ -512,7 +515,7 @@ impl Project {
 
     /// Le nœud visible dans le graphe de `graph` qui représente `system` (lui-même ou son
     /// ancêtre enfant direct de `graph`). `None` si `system` est hors de `graph` ou est `graph`.
-    pub fn visible_in(&self, graph: SystemId, system: SystemId) -> Option<SystemId> {
+    pub fn node_representing(&self, graph: SystemId, system: SystemId) -> Option<SystemId> {
         self.ancestors_or_self(system)
             .find(|s| s.parent == Some(graph))
             .map(|s| s.id)
@@ -536,7 +539,9 @@ impl Project {
     /// paramètre ou retour ; classe qui le possède ; classe visée). Une collection donne une ligne
     /// par classe visée. Les entrées et sorties, qui n'appartiennent à aucune classe :
     /// [`Project::type_uses`].
-    pub fn type_references(&self) -> impl Iterator<Item = (EntityId, ClassId, ClassId)> + '_ {
+    pub fn class_member_type_uses(
+        &self,
+    ) -> impl Iterator<Item = (EntityId, ClassId, ClassId)> + '_ {
         let each = |id, owner: Option<ClassId>, spec: &TypeSpec| {
             let targets = owner.map(|_| spec.classes()).unwrap_or_default();
             targets
@@ -560,7 +565,7 @@ impl Project {
     /// (élément typé ; système qui l'utilise ; classe visée).
     pub fn type_uses(&self) -> impl Iterator<Item = (EntityId, SystemId, ClassId)> + '_ {
         let classes = self
-            .type_references()
+            .class_member_type_uses()
             .filter_map(move |(id, owner, target)| Some((id, self.class(owner)?.system, target)));
         let io = self.io_values.values().flat_map(|v| {
             let targets = v.spec.classes().into_iter();
@@ -571,7 +576,7 @@ impl Project {
 
     /// Vrai si `from` a le droit d'utiliser un type de `to` : même système, l'un contient l'autre,
     /// ou une dépendance relie `from` (ou un ancêtre) à `to` (ou un ancêtre).
-    pub fn dependency_satisfied(&self, from: SystemId, to: SystemId) -> bool {
+    pub fn can_use_types_of(&self, from: SystemId, to: SystemId) -> bool {
         if self.is_ancestor_or_self(from, to) || self.is_ancestor_or_self(to, from) {
             return true;
         }
@@ -582,6 +587,14 @@ impl Project {
     }
 
     // --- Parcours internes, pour les commandes ---
+
+    /// Système dont le graphe montre ce nœud ; `None` pour la racine ou un nœud absent.
+    pub(crate) fn graph_of_node(&self, node: NodeId) -> Option<SystemId> {
+        match node {
+            NodeId::System(id) => self.system(id)?.parent,
+            NodeId::Class(id) => Some(self.class(id)?.system),
+        }
+    }
 
     pub(crate) fn system_count(&self) -> usize {
         self.systems.len()

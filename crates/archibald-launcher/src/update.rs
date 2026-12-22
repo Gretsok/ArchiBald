@@ -3,40 +3,42 @@
 //! renommé : l'ancien devient `….old`, retiré au démarrage suivant.
 
 use crate::{VERSION, launcher_dir};
-use archibald_versions::{Client, Error, Family, Platform, Version, extract_archive};
+use archibald_versions::{
+    Platform, Release, ReleaseClient, ReleaseFamily, Version, VersionError, extract_archive,
+};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 const OLD_SUFFIX: &str = ".old";
 
-fn own_binary() -> String {
+fn own_binary_name() -> String {
     format!("archibald-launcher{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// Installe la dernière version stable du lanceur si elle est plus récente que celle-ci. Rend la
 /// version installée, ou `None` s'il était à jour.
-pub fn self_update() -> Result<Option<Version>, Error> {
-    let current = Version::parse(VERSION).map_err(|e| Error::Manifest(e.to_string()))?;
-    let client = Client::new();
-    let releases = client.releases()?;
-    let Some(release) = releases
-        .iter()
-        .filter(|r| r.family == Family::Launcher && r.is_stable() && r.version > current)
-        .max_by(|a, b| a.version.cmp(&b.version))
-    else {
+pub fn self_update() -> Result<Option<Version>, VersionError> {
+    let current = Version::parse(VERSION).map_err(|e| VersionError::Manifest(e.to_string()))?;
+    let client = ReleaseClient::new();
+    let releases = client.fetch_releases()?;
+    let is_newer_launcher =
+        |r: &Release| r.family == ReleaseFamily::Launcher && r.version > current;
+    let Some(release) = Release::latest_stable(&releases, is_newer_launcher) else {
         return Ok(None);
     };
-    let platform = Platform::current().ok_or_else(|| Error::NoArchive(release.version.clone()))?;
+    let platform =
+        Platform::current().ok_or_else(|| VersionError::NoArchive(release.version.clone()))?;
     let (bytes, kind) = client.download_verified(release, platform)?;
-    let dir = launcher_dir().ok_or_else(|| Error::Io(io::Error::other("no launcher folder")))?;
+    let dir =
+        launcher_dir().ok_or_else(|| VersionError::Io(io::Error::other("no launcher folder")))?;
     // Sur le même disque que le lanceur, pour que les renommages soient instantanés.
     let staging = dir.join(format!(".update-{}", std::process::id()));
     let result = (|| {
         fs::create_dir(&staging)?;
         extract_archive(&bytes, kind, &staging)?;
-        let source = launcher_files(&staging)
-            .ok_or_else(|| Error::Archive(format!("no {} in archive", own_binary())))?;
+        let source = find_launcher_files(&staging)
+            .ok_or_else(|| VersionError::Archive(format!("no {} in archive", own_binary_name())))?;
         replace_files(&source, &dir)?;
         Ok(Some(release.version.clone()))
     })();
@@ -45,14 +47,14 @@ pub fn self_update() -> Result<Option<Version>, Error> {
 }
 
 /// Le dossier de l'archive qui contient le lanceur : à la racine, ou dans l'application macOS.
-fn launcher_files(extracted: &Path) -> Option<PathBuf> {
+fn find_launcher_files(extracted: &Path) -> Option<PathBuf> {
     let root = extracted.join("ArchiBald");
     [
         root.clone(),
         root.join("ArchiBald.app").join("Contents").join("MacOS"),
     ]
     .into_iter()
-    .find(|dir| dir.join(own_binary()).is_file())
+    .find(|dir| dir.join(own_binary_name()).is_file())
 }
 
 /// Met chaque fichier de `from` à sa place dans `to`. Un fichier remplacé est d'abord renommé en
@@ -86,13 +88,13 @@ pub fn replace_files(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Retire les `….old` laissés par une mise à jour, maintenant qu'ils ne tournent plus. Un échec
 /// n'est pas grave : on réessaiera au prochain démarrage.
-pub fn clean_leftovers() {
+pub fn remove_old_files() {
     if let Some(dir) = launcher_dir() {
-        clean_leftovers_in(&dir);
+        remove_old_files_in(&dir);
     }
 }
 
-pub fn clean_leftovers_in(dir: &Path) {
+pub fn remove_old_files_in(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };

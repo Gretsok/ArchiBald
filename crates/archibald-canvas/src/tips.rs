@@ -2,11 +2,10 @@
 
 use crate::{
     CanvasInput, CanvasState,
-    accessibility::{exchanges, inner_changes, pair},
-    content::{Body, EdgeKind},
-    interaction::handle_under,
-    layout::method_text,
-    paint::{DETAIL_ZOOM, Pencil},
+    accessibility::{exchange_sentences, inner_changes, name_and_value},
+    content::{EdgeKind, NodeBody},
+    interaction::link_handle_under,
+    paint::DETAIL_ZOOM,
     scene::Scene,
 };
 use egui::{PopupAnchor, Rect, Response, RichText, Tooltip};
@@ -55,7 +54,7 @@ impl CanvasState {
             ui.ctx().request_repaint_after_secs(left);
             return;
         }
-        let Some((title, lines)) = text(zone, input, scene) else {
+        let Some((title, lines)) = zone_text(zone, input, scene) else {
             return;
         };
         let id = surface.id.with("tip");
@@ -85,44 +84,38 @@ impl CanvasState {
         let pointer = ui.input(|i| i.pointer.hover_pos())?;
         let camera = self.camera(input.graph);
         let at = camera.to_world(view, pointer);
-        let pencil = Pencil {
-            painter: ui.painter().clone(),
-            view,
-            camera,
-            palette: input.palette,
-            flagged: input.flagged,
-        };
+        let painter = self.graph_painter(ui.painter().clone(), view, input);
         // L'infobulle cacherait le lien qu'on s'apprête à tirer.
-        let owner = self.handle_owner(scene, camera.zoom);
-        if owner.is_some_and(|i| handle_under(&pencil, scene, i, pointer).is_some()) {
+        let owner = self.link_handles_owner(scene, camera.zoom);
+        if owner.is_some_and(|i| link_handle_under(&painter, scene, i, pointer).is_some()) {
             return None;
         }
-        let on_top = |id| self.selection.nodes.contains(&id);
-        let Some(i) = scene.node_at(at, on_top) else {
+        let Some(i) = self.node_at(scene, at) else {
             return scene.edge_at(at, 6.0 / camera.zoom).map(Zone::Edge);
         };
         // Une référence dit toujours où elle mène.
-        if camera.zoom < DETAIL_ZOOM || is_reference(scene, i) {
+        if camera.zoom < DETAIL_ZOOM || scene.content.nodes[i].is_reference() {
             return Some(Zone::Node(i));
         }
         let rect = scene.rects[i];
         if let Some(body) = scene.content.nodes[i].system() {
             let band = body.kind == archibald_core::SystemKind::External;
-            let badge: Rect = pencil.badge(pencil.rect(rect), band);
+            let badge: Rect = painter.padlock_rect(painter.rect(rect), band);
             if body.strict && badge.expand(4.0).contains(pointer) {
                 return Some(Zone::Padlock(i));
             }
-            if !body.externals.is_empty() && at.y - rect.top() >= scene.layouts[i].footer {
+            if !body.outside_dependencies.is_empty() && at.y - rect.top() >= scene.layouts[i].footer
+            {
                 return Some(Zone::Externals(i));
             }
         }
         let id = scene.content.nodes[i].id;
-        let changed = scene.marks.of_node(id).is_some() || scene.marks.inside(id) > 0;
+        let changed = scene.marks.of_node(id).is_some() || scene.marks.inner_change_count(id) > 0;
         (changed || scene.layouts[i].elided).then_some(Zone::Node(i))
     }
 }
 
-fn text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, Vec<String>)> {
+fn zone_text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, Vec<String>)> {
     let lang = input.lang;
     let node = |i: usize| &scene.content.nodes[i];
     Some(match zone {
@@ -134,7 +127,7 @@ fn text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, V
             let body = node(i).system()?;
             let line = |outgoing, key| {
                 let found = body
-                    .externals
+                    .outside_dependencies
                     .iter()
                     .filter(move |e| e.outgoing == outgoing);
                 found.map(move |e| match &e.inner {
@@ -147,14 +140,13 @@ fn text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, V
                 .collect();
             (lang.tr("canvas.external_title").to_owned(), lines)
         }
-        Zone::Node(i) if is_reference(scene, i) => {
-            let aim = node(i).system().and_then(|b| b.reference.as_ref());
-            let aim = aim.filter(|a| a.target.is_some());
-            let Some(aim) = aim else {
+        Zone::Node(i) if node(i).is_reference() => {
+            let target = node(i).system().and_then(|b| b.reference.as_ref());
+            let Some(target) = target.filter(|r| r.id.is_some()) else {
                 return Some((lang.tr("node.reference_missing").to_owned(), Vec::new()));
             };
-            let title = lang.tr_with("node.reference_tip", &[("name", &aim.name)]);
-            let path = (!aim.path.is_empty()).then(|| aim.path.join(" › "));
+            let title = lang.tr_with("node.reference_tip", &[("name", &target.name)]);
+            let path = (!target.path.is_empty()).then(|| target.path.join(" › "));
             (title, path.into_iter().collect())
         }
         Zone::Node(i) => {
@@ -163,18 +155,22 @@ fn text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, V
             if !node.description.is_empty() {
                 lines.push(node.description.clone());
             }
-            if let Body::System(body) = &node.body {
+            if let NodeBody::System(body) = &node.body {
                 // La carte d'un point de sortie abrège une longue adresse et ce qu'il envoie.
                 if body.kind.is_exit_point() {
-                    let method = method_text(body.method).filter(|_| body.kind.has_route());
-                    let place = method.into_iter().chain([body.place()]);
+                    let method = body.method.verb().filter(|_| body.kind.has_route());
+                    let place = method.into_iter().chain([body.address_or_destination()]);
                     let place: Vec<&str> = place.filter(|p| !p.is_empty()).collect();
                     if !place.is_empty() {
                         lines.insert(0, place.join(" "));
                     }
-                    lines.extend(exchanges(body, lang));
+                    lines.extend(exchange_sentences(body, lang));
                 }
-                lines.extend(body.metadata.iter().map(|(k, v)| pair(lang, k, v)));
+                lines.extend(
+                    body.metadata
+                        .iter()
+                        .map(|(k, v)| name_and_value(lang, k, v)),
+                );
             }
             let mark = scene.marks.of_node(node.id);
             lines.extend(mark.map(|m| lang.tr(m.key()).to_owned()));
@@ -199,9 +195,4 @@ fn text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, V
             (title, lines)
         }
     })
-}
-
-fn is_reference(scene: &Scene, i: usize) -> bool {
-    let kind = scene.content.nodes[i].kind();
-    kind == crate::content::Kind::System(archibald_core::SystemKind::Reference)
 }

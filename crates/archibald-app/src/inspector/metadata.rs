@@ -1,8 +1,8 @@
 //! Valeurs des métadonnées d'un système : celles qu'il hérite de ses ancêtres, puis les siennes.
 
-use super::View;
+use super::InspectorView;
 use crate::{
-    draft::{FieldKey, Slot},
+    draft::{EditedProperty, FieldKey},
     text_field::{Field, Label},
     widgets,
 };
@@ -11,9 +11,9 @@ use archibald_core::{
 };
 use egui::{RichText, Ui};
 
-impl View<'_> {
+impl InspectorView<'_> {
     /// Champs que les ancêtres transmettent à `system`, chacun avec son origine.
-    pub(super) fn inherited_metadata(&mut self, ui: &mut Ui, system: SystemId) {
+    pub(super) fn inherited_values_section(&mut self, ui: &mut Ui, system: SystemId) {
         let fields = self.project.fields_inherited_by(system);
         if fields.is_empty() {
             return;
@@ -26,22 +26,19 @@ impl View<'_> {
     }
 
     fn inherited_value(&mut self, ui: &mut Ui, system: SystemId, field: &MetadataField) {
-        let name = self.name(&field.name);
-        let origin = self.lang.tr_with(
-            "inspector.defined_by",
-            &[("name", &self.system_name(field.owner))],
-        );
+        let name = self.shown_name(&field.name);
+        let origin = self.tr_about("inspector.defined_by", &self.system_name(field.owner));
         let label = widgets::small_row(ui, |ui| {
             let label = widgets::field_label(ui, &name);
             let text = RichText::new(origin).small().italics();
-            ui.add(egui::Label::new(text.color(self.palette.ink_soft)).truncate());
+            ui.add(egui::Label::new(text.color(self.palette.secondary_text)).truncate());
             label
         });
-        self.value_editor(ui, system, field, Label::Visible(label));
+        self.value_field(ui, system, field, Label::Visible(label));
     }
 
     /// Saisie de la valeur de `field` pour `system`, et l'avertissement s'il manque.
-    pub(super) fn value_editor(
+    pub(super) fn value_field(
         &mut self,
         ui: &mut Ui,
         system: SystemId,
@@ -56,7 +53,7 @@ impl View<'_> {
                     _ => "",
                 };
                 let target = EntityId::MetadataValue(system, field.id);
-                Field::new(FieldKey::new(target, Slot::Value), text, label)
+                Field::new(FieldKey::new(target, EditedProperty::Value), text, label)
                     .hint(&field.description)
                     .show(ui, &mut self.fields);
             }
@@ -65,7 +62,7 @@ impl View<'_> {
                     Some(MetadataContent::Option(id)) => options.iter().find(|o| o.id == *id),
                     _ => None,
                 };
-                if let Some(content) = self.option_choice(ui, field, options, current, label) {
+                if let Some(content) = self.changed_option(ui, field, options, current, label) {
                     self.execute(Command::SetMetadata {
                         system,
                         field: field.id,
@@ -81,7 +78,7 @@ impl View<'_> {
     }
 
     /// Renvoie le nouveau contenu si le choix a changé (`None` intérieur : effacé).
-    fn option_choice(
+    fn changed_option(
         &self,
         ui: &mut Ui,
         field: &MetadataField,

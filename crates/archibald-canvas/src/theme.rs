@@ -19,31 +19,31 @@ use std::sync::Arc;
 pub struct Palette {
     pub dark: bool,
     /// Fond du graphe.
-    pub table: Color32,
+    pub canvas_background: Color32,
     /// Trame discrète du graphe.
     pub grid: Color32,
     /// Barres, inspecteur, menus, fenêtres.
     pub panel: Color32,
     /// Nœuds, champs de saisie.
-    pub sheet: Color32,
+    pub card_background: Color32,
     /// Survol, entête de nœud, lignes alternées.
-    pub sheet_alt: Color32,
+    pub alternate_card_background: Color32,
     /// Fond des champs de saisie, un ton sous le panneau qui les porte.
     pub field: Color32,
     /// Texte principal, murs, flèches de dépendance.
-    pub ink: Color32,
+    pub text: Color32,
     /// Texte secondaire.
-    pub ink_soft: Color32,
+    pub secondary_text: Color32,
     /// Filets et bordures de séparation (décoratif).
-    pub rule: Color32,
+    pub separator: Color32,
     /// Contour des contrôles interactifs.
-    pub control: Color32,
+    pub control_outline: Color32,
     /// Vermillon : action principale et sélection. Toujours avec `on_accent` dessus.
     pub accent: Color32,
     pub accent_hover: Color32,
     pub on_accent: Color32,
     /// Anneau de focus clavier, liens, flèches de type (attribut → classe).
-    pub pencil: Color32,
+    pub project_type: Color32,
     pub warning: Color32,
     pub error: Color32,
     /// Relecture d'une transaction. Toujours avec un signe : « + », « ~ », « − ».
@@ -68,20 +68,20 @@ const fn rgb(hex: u32) -> Color32 {
 impl Palette {
     pub const LIGHT: Self = Self {
         dark: false,
-        table: rgb(0xF3F4F6),
+        canvas_background: rgb(0xF3F4F6),
         grid: rgb(0xE4E6EA),
         panel: rgb(0xFFFFFF),
-        sheet: rgb(0xFFFFFF),
-        sheet_alt: rgb(0xF1F2F5),
+        card_background: rgb(0xFFFFFF),
+        alternate_card_background: rgb(0xF1F2F5),
         field: rgb(0xF7F8FA),
-        ink: rgb(0x15171C),
-        ink_soft: rgb(0x4B5260),
-        rule: rgb(0xE3E5EA),
-        control: rgb(0x828996),
+        text: rgb(0x15171C),
+        secondary_text: rgb(0x4B5260),
+        separator: rgb(0xE3E5EA),
+        control_outline: rgb(0x828996),
         accent: rgb(0xFF6B3D),
         accent_hover: rgb(0xFF8257),
         on_accent: rgb(0x1C0F09),
-        pencil: rgb(0x1F5BD8),
+        project_type: rgb(0x1F5BD8),
         warning: rgb(0xA14A07),
         error: rgb(0xC2261C),
         added: rgb(0x0E7A3D),
@@ -95,20 +95,20 @@ impl Palette {
 
     pub const DARK: Self = Self {
         dark: true,
-        table: rgb(0x101216),
+        canvas_background: rgb(0x101216),
         grid: rgb(0x1B1E24),
         panel: rgb(0x16181D),
-        sheet: rgb(0x1C1F26),
-        sheet_alt: rgb(0x262A33),
+        card_background: rgb(0x1C1F26),
+        alternate_card_background: rgb(0x262A33),
         field: rgb(0x121419),
-        ink: rgb(0xECEEF2),
-        ink_soft: rgb(0xA6ACB8),
-        rule: rgb(0x2A2E37),
-        control: rgb(0x737B88),
+        text: rgb(0xECEEF2),
+        secondary_text: rgb(0xA6ACB8),
+        separator: rgb(0x2A2E37),
+        control_outline: rgb(0x737B88),
         accent: rgb(0xFF7A4D),
         accent_hover: rgb(0xFF9068),
         on_accent: rgb(0x1C0F09),
-        pencil: rgb(0x7AA7FF),
+        project_type: rgb(0x7AA7FF),
         warning: rgb(0xF5B651),
         error: rgb(0xFF8A80),
         added: rgb(0x4ADE80),
@@ -144,36 +144,39 @@ impl Palette {
     }
 
     /// Halo de sélection autour d'une carte : l'accent, très allégé.
-    pub fn halo(&self) -> Color32 {
+    pub fn selection_halo(&self) -> Color32 {
         self.accent
             .gamma_multiply(if self.dark { 0.22 } else { 0.16 })
     }
 
     /// Flèche de type au repos : lisible sans disputer l'attention aux dépendances.
     pub fn pencil_faint(&self) -> Color32 {
-        self.table.lerp_to_gamma(self.pencil, 0.55)
+        self.canvas_background
+            .lerp_to_gamma(self.project_type, 0.55)
     }
 
     /// Fond d'une référence : entre la table et la carte, elle « n'est pas ici ».
     pub fn reference_fill(&self) -> Color32 {
-        self.table.lerp_to_gamma(self.sheet, 0.5)
+        self.canvas_background
+            .lerp_to_gamma(self.card_background, 0.5)
     }
 
     /// Onde et éclats autour d'une carte sans couleur propre. Décoratif, et bref.
     pub fn echo(&self) -> Color32 {
-        self.table.lerp_to_gamma(self.ink_soft, 0.75)
+        self.canvas_background
+            .lerp_to_gamma(self.secondary_text, 0.75)
     }
 
     /// Points de la trame éclairés autour d'une carte tenue. Décoratif.
     pub fn grid_lit(&self) -> Color32 {
-        self.table
+        self.canvas_background
             .lerp_to_gamma(self.accent, if self.dark { 0.75 } else { 0.85 })
     }
 
     /// Hachures d'un système externe. Décoratives : le genre se lit aussi à l'icône, à
     /// l'étiquette et au fond.
     pub fn hatch(&self) -> Color32 {
-        self.rule.lerp_to_gamma(self.control, 0.45)
+        self.separator.lerp_to_gamma(self.control_outline, 0.45)
     }
 
     /// Encre d'un changement relu.
@@ -201,9 +204,9 @@ pub const RADIUS_WINDOW: u8 = 16;
 /// Durées et courbes communes, pour que tout bouge de la même façon.
 pub mod motion {
     /// Survols, focus, changements de couleur.
-    pub const QUICK: f32 = 0.14;
+    pub const QUICK_DURATION: f32 = 0.14;
     /// Sélection, apparition d'une carte, glissement d'une notification.
-    pub const SPRING: f32 = 0.38;
+    pub const SPRING_DURATION: f32 = 0.38;
 
     /// Ressort court : dépasse un peu sa cible puis s'y pose (même courbe que
     /// `cubic-bezier(.34, 1.56, .64, 1)` de la maquette).
@@ -221,20 +224,20 @@ pub mod motion {
 }
 
 /// Polices nommées, en plus de `Proportional` (Inter) et `Monospace` (IBM Plex Mono).
-pub fn medium() -> FontFamily {
+pub fn medium_font() -> FontFamily {
     FontFamily::Name("medium".into())
 }
-pub fn semibold() -> FontFamily {
+pub fn semibold_font() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 /// Titres (Plus Jakarta Sans) : noms des nœuds, de l'élément inspecté, titres de section et de
 /// fenêtre. Le texte courant, y compris ses mises en valeur, reste en Inter.
-pub fn display() -> FontFamily {
+pub fn title_font() -> FontFamily {
     FontFamily::Name("display".into())
 }
 
 /// Installe polices, styles clair et foncé. À appeler une fois au démarrage.
-pub fn install(ctx: &Context) {
+pub fn install_theme(ctx: &Context) {
     ctx.set_fonts(fonts());
     for (theme, palette) in [
         (Theme::Light, &Palette::LIGHT),
@@ -249,8 +252,8 @@ pub fn install(ctx: &Context) {
                 FontId::new(12.0, FontFamily::Proportional),
             ),
             (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(14.0, medium())),
-            (TextStyle::Heading, FontId::new(18.0, display())),
+            (TextStyle::Button, FontId::new(14.0, medium_font())),
+            (TextStyle::Heading, FontId::new(18.0, title_font())),
             (
                 TextStyle::Monospace,
                 FontId::new(13.0, FontFamily::Monospace),
@@ -262,7 +265,7 @@ pub fn install(ctx: &Context) {
         style.spacing.interact_size.y = 32.0;
         style.spacing.menu_margin = Margin::same(8);
         style.spacing.window_margin = Margin::same(20);
-        style.animation_time = motion::QUICK;
+        style.animation_time = motion::QUICK_DURATION;
     });
 }
 
@@ -287,10 +290,10 @@ fn fonts() -> FontDefinitions {
         list.insert(0, name.to_owned());
     };
     add("inter", inter(400.0), FontFamily::Proportional);
-    add("inter-medium", inter(500.0), medium());
-    add("inter-semibold", inter(600.0), semibold());
+    add("inter-medium", inter(500.0), medium_font());
+    add("inter-semibold", inter(600.0), semibold_font());
     let jakarta = include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf");
-    add("jakarta", FontData::from_static(jakarta), display());
+    add("jakarta", FontData::from_static(jakarta), title_font());
     let mono = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
     add(
         "plex-mono",
@@ -315,24 +318,24 @@ fn visuals(p: &Palette) -> Visuals {
         fg_stroke: Stroke::new(1.0, text),
         expansion: 0.0,
     };
-    v.widgets.noninteractive = widget(p.panel, p.rule, p.ink);
-    v.widgets.inactive = widget(p.field, p.control, p.ink);
-    v.widgets.hovered = widget(p.sheet_alt, p.ink_soft, p.ink);
-    v.widgets.active = widget(p.sheet_alt, p.pencil, p.ink);
+    v.widgets.noninteractive = widget(p.panel, p.separator, p.text);
+    v.widgets.inactive = widget(p.field, p.control_outline, p.text);
+    v.widgets.hovered = widget(p.alternate_card_background, p.secondary_text, p.text);
+    v.widgets.active = widget(p.alternate_card_background, p.project_type, p.text);
     v.widgets.active.bg_stroke.width = 2.0;
-    v.widgets.open = widget(p.sheet_alt, p.ink_soft, p.ink);
+    v.widgets.open = widget(p.alternate_card_background, p.secondary_text, p.text);
     v.selection.bg_fill = p.accent;
     v.selection.stroke = Stroke::new(1.0, p.on_accent);
-    v.hyperlink_color = p.pencil;
-    v.weak_text_color = Some(p.ink_soft);
-    v.faint_bg_color = p.sheet_alt;
+    v.hyperlink_color = p.project_type;
+    v.weak_text_color = Some(p.secondary_text);
+    v.faint_bg_color = p.alternate_card_background;
     v.extreme_bg_color = p.field;
-    v.code.bg_color = p.sheet_alt;
+    v.code.bg_color = p.alternate_card_background;
     v.warn_fg_color = p.warning;
     v.error_fg_color = p.error;
     v.panel_fill = p.panel;
     v.window_fill = p.panel;
-    v.window_stroke = Stroke::new(1.0, p.rule);
+    v.window_stroke = Stroke::new(1.0, p.separator);
     v.window_corner_radius = CornerRadius::same(RADIUS_WINDOW);
     v.menu_corner_radius = CornerRadius::same(RADIUS_CARD);
     v.window_shadow = p.soft_shadow(2.0);
@@ -367,15 +370,15 @@ mod tests {
         for p in [&Palette::LIGHT, &Palette::DARK] {
             let grounds = [
                 ("panel", p.panel),
-                ("sheet", p.sheet),
-                ("sheet_alt", p.sheet_alt),
+                ("sheet", p.card_background),
+                ("sheet_alt", p.alternate_card_background),
                 ("field", p.field),
             ];
             for (ground_name, ground) in grounds {
                 for (name, c) in [
-                    ("ink", p.ink),
-                    ("ink_soft", p.ink_soft),
-                    ("pencil", p.pencil),
+                    ("ink", p.text),
+                    ("ink_soft", p.secondary_text),
+                    ("pencil", p.project_type),
                     ("warning", p.warning),
                     ("error", p.error),
                     ("added", p.added),
@@ -387,12 +390,12 @@ mod tests {
                     let r = contrast(c, ground);
                     assert!(r >= 4.5, "dark={} {name} on {ground_name}: {r:.2}", p.dark);
                 }
-                let r = contrast(p.control, ground);
+                let r = contrast(p.control_outline, ground);
                 assert!(r >= 3.0, "dark={} control on {ground_name}: {r:.2}", p.dark);
             }
             assert!(contrast(p.on_accent, p.accent) >= 4.5);
             assert!(contrast(p.on_accent, p.accent_hover) >= 4.5);
-            assert!(contrast(p.ink, p.table) >= 4.5);
+            assert!(contrast(p.text, p.canvas_background) >= 4.5);
             assert!(
                 contrast(p.on_entry, p.entry) >= 4.5,
                 "dark={} on_entry",
@@ -403,8 +406,15 @@ mod tests {
                 "dark={} on_exit",
                 p.dark
             );
-            for c in [p.pencil, p.added, p.modified, p.removed, p.entry, p.exit] {
-                assert!(contrast(c, p.table) >= 4.5);
+            for c in [
+                p.project_type,
+                p.added,
+                p.modified,
+                p.removed,
+                p.entry,
+                p.exit,
+            ] {
+                assert!(contrast(c, p.canvas_background) >= 4.5);
             }
         }
     }
@@ -425,7 +435,7 @@ mod tests {
     #[test]
     fn each_named_family_has_its_own_weight() {
         let ctx = Context::default();
-        install(&ctx);
+        install_theme(&ctx);
         // Une image suffit à charger les polices ; ses textures ne vont nulle part.
         ctx.run_ui(Default::default(), |_| {})
             .textures_delta
@@ -443,9 +453,9 @@ mod tests {
         };
         let (regular, medium, semibold, display) = (
             width(FontFamily::Proportional),
-            width(medium()),
-            width(semibold()),
-            width(display()),
+            width(medium_font()),
+            width(semibold_font()),
+            width(title_font()),
         );
         assert!(
             regular < medium && medium < semibold,

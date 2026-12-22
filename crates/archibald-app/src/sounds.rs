@@ -1,35 +1,37 @@
 //! Quel son pour quel geste. L'interface ne joue rien elle-même : l'éditeur note ce qui vient de
-//! se passer dans une [`Ear`], qui n'en retient qu'un son par image, le plus parlant.
+//! se passer dans une [`FrameSound`], qui n'en retient qu'un son par image, le plus parlant.
 //!
 //! S'entendent les gestes de l'utilisateur et, un peu plus bas, ce que la lecture en direct rejoue
 //! sous ses yeux. Le reste de ce qui vient d'ailleurs (IA, autre poste) et la frappe de texte
 //! restent silencieux.
 
-use archibald_canvas::{Feel, Felt};
-use archibald_core::{Change, ChangeSet, Entity, Position, Step, StepKind, SystemId, SystemKind};
+use archibald_canvas::{GestureMoment, ReportedGesture};
+use archibald_core::{
+    Change, ChangeSet, Entity, Position, StoryStep, StoryStepKind, SystemId, SystemKind,
+};
 use archibald_sound::{Cue, Sound};
 
 /// Atteindre une cible s'entend un peu mieux que franchir un cran.
-const AIMED: f32 = 1.5;
+const AIMED_GAIN: f32 = 1.5;
 /// Une sélection qui suit de si près un autre son n'en est que la conséquence : un bloc créé est
 /// aussitôt sélectionné. En secondes.
-const HUSH: f64 = 0.15;
+const CONSEQUENCE_WINDOW: f64 = 0.15;
 /// Une touche tenue enfoncée ne répète pas son refus.
-const REFUSED_AGAIN: f64 = 0.2;
+const REPEATED_REFUSAL_WINDOW: f64 = 0.2;
 
 /// Le son d'un geste du graphe.
-pub fn of_feel(felt: Felt) -> Sound {
-    let sound = |cue| Sound::new(cue).at(felt.pan);
-    match felt.feel {
-        Feel::Selected => sound(Cue::Select),
-        Feel::Lifted => sound(Cue::Lift),
-        Feel::Crossed { degree } => Sound {
+pub fn gesture_sound(felt: ReportedGesture) -> Sound {
+    let sound = |cue| Sound::new(cue).with_pan(felt.pan);
+    match felt.moment {
+        GestureMoment::Selected => sound(Cue::Select),
+        GestureMoment::Lifted => sound(Cue::Lift),
+        GestureMoment::GridCellCrossed { degree } => Sound {
             degree,
             ..sound(Cue::Tick)
         },
-        Feel::Dropped => sound(Cue::Drop),
-        Feel::Aimed => Sound {
-            gain: AIMED,
+        GestureMoment::Dropped => sound(Cue::Drop),
+        GestureMoment::TargetReached => Sound {
+            gain: AIMED_GAIN,
             ..sound(Cue::Tick)
         },
     }
@@ -38,38 +40,41 @@ pub fn of_feel(felt: Felt) -> Sound {
 /// Le son d'une commande de l'utilisateur, d'après ce qu'elle a changé : un seul, le plus parlant.
 /// Déplacer dans le même graphe n'en a pas, le geste l'a déjà fait entendre ; modifier un texte ou
 /// un champ non plus.
-pub fn of_changes(changes: &ChangeSet) -> Option<Cue> {
+pub fn cue_for_changes(changes: &ChangeSet) -> Option<Cue> {
     let changes = &changes.0;
     // D'abord : changer de système peut aussi supprimer des liens devenus impossibles.
-    if changes.iter().any(changes_place) {
+    if changes.iter().any(changes_parent) {
         return Some(Cue::Drop);
     }
     if changes.iter().any(is_deletion) {
         return Some(Cue::Delete);
     }
     // Un parent est créé avant ses enfants : le premier est celui qu'on a voulu créer.
-    let node = changes.iter().filter_map(created).find_map(|e| match e {
-        Entity::System(system) => Some(of_kind(system.kind)),
-        Entity::Class(_) => Some(Cue::Create),
-        _ => None,
-    });
+    let node = changes
+        .iter()
+        .filter_map(created_entity)
+        .find_map(|e| match e {
+            Entity::System(system) => Some(creation_cue(system.kind)),
+            Entity::Class(_) => Some(Cue::Create),
+            _ => None,
+        });
     let linked = || {
-        let mut created = changes.iter().filter_map(created);
+        let mut created = changes.iter().filter_map(created_entity);
         created.any(|e| matches!(e, Entity::Dependency(_)))
     };
     node.or_else(|| linked().then_some(Cue::Link))
 }
 
 /// Ce qui se rejoue accompagne le regard, sans couvrir les gestes de l'utilisateur.
-const REPLAYED: f32 = 0.6;
+const REPLAY_GAIN: f32 = 0.6;
 /// Un rangement passe à peine.
-const TIDIED: f32 = 0.35;
+const REPLAYED_MOVE_GAIN: f32 = 0.35;
 
 /// Le son d'une étape rejouée : celui du geste équivalent, moins fort.
-pub fn of_step(step: &Step) -> Option<Sound> {
+pub fn replayed_step_sound(step: &StoryStep) -> Option<Sound> {
     let (cue, gain) = match step.kind {
-        StepKind::Moved => (Cue::Drop, TIDIED),
-        _ => (of_changes(&step.changes)?, REPLAYED),
+        StoryStepKind::Moved => (Cue::Drop, REPLAYED_MOVE_GAIN),
+        _ => (cue_for_changes(&step.changes)?, REPLAY_GAIN),
     };
     Some(Sound {
         gain,
@@ -78,15 +83,15 @@ pub fn of_step(step: &Step) -> Option<Sound> {
 }
 
 /// Tout ce qui se rejouait est en place.
-pub fn of_result() -> Sound {
+pub fn replay_finished_sound() -> Sound {
     Sound {
-        gain: REPLAYED,
+        gain: REPLAY_GAIN,
         ..Sound::new(Cue::Done)
     }
 }
 
 /// Où se passe ce changement dans ce graphe, d'après le premier nœud créé ou supprimé.
-pub fn place_of(changes: &ChangeSet, graph: SystemId) -> Option<Position> {
+pub fn position_of_changes(changes: &ChangeSet, graph: SystemId) -> Option<Position> {
     let node = |change: &Change| {
         let entity = match (&change.before, &change.after) {
             (None, Some(entity)) | (Some(entity), None) => entity,
@@ -101,11 +106,11 @@ pub fn place_of(changes: &ChangeSet, graph: SystemId) -> Option<Position> {
     changes.0.iter().find_map(node)
 }
 
-fn created(change: &Change) -> Option<&Entity> {
+fn created_entity(change: &Change) -> Option<&Entity> {
     change.after.as_ref().filter(|_| change.before.is_none())
 }
 
-fn of_kind(kind: SystemKind) -> Cue {
+fn creation_cue(kind: SystemKind) -> Cue {
     match kind {
         SystemKind::Action => Cue::CreateAction,
         _ if kind.is_entry_point() => Cue::CreateEntry,
@@ -114,7 +119,7 @@ fn of_kind(kind: SystemKind) -> Cue {
     }
 }
 
-fn changes_place(change: &Change) -> bool {
+fn changes_parent(change: &Change) -> bool {
     match (&change.before, &change.after) {
         (Some(Entity::System(from)), Some(Entity::System(to))) => from.parent != to.parent,
         (Some(Entity::Class(from)), Some(Entity::Class(to))) => from.system != to.system,
@@ -129,7 +134,7 @@ fn is_deletion(change: &Change) -> bool {
 }
 
 /// Ce qui l'emporte quand plusieurs sons naissent du même geste.
-fn weight(cue: Cue) -> u8 {
+fn priority(cue: Cue) -> u8 {
     match cue {
         Cue::Tick => 0,
         Cue::Select => 1,
@@ -151,34 +156,34 @@ fn weight(cue: Cue) -> u8 {
 
 /// Retient le son de l'image en cours.
 #[derive(Default)]
-pub struct Ear {
-    heard: Option<Sound>,
+pub struct FrameSound {
+    selected: Option<Sound>,
     /// Dernier son rendu, et quand.
-    last: Option<(Cue, f64)>,
+    last_played: Option<(Cue, f64)>,
 }
 
-impl Ear {
-    pub fn hear(&mut self, sound: Sound) {
-        let louder = |heard: Sound| weight(sound.cue) > weight(heard.cue);
-        if self.heard.is_none_or(louder) {
-            self.heard = Some(sound);
+impl FrameSound {
+    pub fn offer(&mut self, sound: Sound) {
+        let louder = |selected: Sound| priority(sound.cue) > priority(selected.cue);
+        if self.selected.is_none_or(louder) {
+            self.selected = Some(sound);
         }
     }
 
     /// Le son à jouer pour l'image qui se termine, à l'instant `now` (en secondes).
     pub fn take(&mut self, now: f64) -> Option<Sound> {
-        let sound = self.heard.take()?;
-        let echo = self.last.is_some_and(|(last, at)| {
+        let sound = self.selected.take()?;
+        let echo = self.last_played.is_some_and(|(last, at)| {
             let since = now - at;
             match sound.cue {
-                Cue::Select => weight(last) > weight(Cue::Lift) && since < HUSH,
-                Cue::Refuse => last == Cue::Refuse && since < REFUSED_AGAIN,
+                Cue::Select => priority(last) > priority(Cue::Lift) && since < CONSEQUENCE_WINDOW,
+                Cue::Refuse => last == Cue::Refuse && since < REPEATED_REFUSAL_WINDOW,
                 _ => false,
             }
         });
         // Un refus répété repousse l'attente : silence tant que la touche reste enfoncée.
         if !echo || sound.cue == Cue::Refuse {
-            self.last = Some((sound.cue, now));
+            self.last_played = Some((sound.cue, now));
         }
         (!echo).then_some(sound)
     }
@@ -234,19 +239,28 @@ mod tests {
 
     impl Fixture {
         fn cue(&mut self, command: Command) -> Option<Cue> {
-            of_changes(&self.workspace.execute(command).unwrap())
+            cue_for_changes(&self.workspace.execute(command).unwrap())
         }
     }
 
     #[test]
     fn each_gesture_has_its_sound_at_its_place() {
-        let of = |feel| of_feel(Felt { feel, pan: -0.5 });
-        assert_eq!(of(Feel::Selected), Sound::new(Cue::Select).at(-0.5));
-        assert_eq!(of(Feel::Lifted), Sound::new(Cue::Lift).at(-0.5));
-        assert_eq!(of(Feel::Dropped), Sound::new(Cue::Drop).at(-0.5));
-        let crossed = of(Feel::Crossed { degree: 3 });
+        let of = |moment| gesture_sound(ReportedGesture { moment, pan: -0.5 });
+        assert_eq!(
+            of(GestureMoment::Selected),
+            Sound::new(Cue::Select).with_pan(-0.5)
+        );
+        assert_eq!(
+            of(GestureMoment::Lifted),
+            Sound::new(Cue::Lift).with_pan(-0.5)
+        );
+        assert_eq!(
+            of(GestureMoment::Dropped),
+            Sound::new(Cue::Drop).with_pan(-0.5)
+        );
+        let crossed = of(GestureMoment::GridCellCrossed { degree: 3 });
         assert_eq!((crossed.cue, crossed.degree), (Cue::Tick, 3));
-        let aimed = of(Feel::Aimed);
+        let aimed = of(GestureMoment::TargetReached);
         assert_eq!((aimed.cue, aimed.pan), (Cue::Tick, -0.5));
         assert!(aimed.gain > crossed.gain);
     }
@@ -320,7 +334,7 @@ mod tests {
         let nudge = Command::MoveNodes(vec![(node, Position::new(40.0, 0.0))]);
         assert_eq!(f.cue(nudge), None);
         // La dépendance de A vers B n'a plus lieu d'être, mais on n'a rien supprimé soi-même.
-        let into = archibald_canvas::move_into(f.workspace.project(), &[node], f.a);
+        let into = archibald_canvas::move_into_system_command(f.workspace.project(), &[node], f.a);
         assert_eq!(f.cue(into), Some(Cue::Drop));
     }
 
@@ -340,7 +354,7 @@ mod tests {
             comment: String::new(),
         };
         assert_eq!(f.cue(Command::Create(attribute.into())), None);
-        assert_eq!(of_changes(&ChangeSet::default()), None);
+        assert_eq!(cue_for_changes(&ChangeSet::default()), None);
     }
 
     #[test]
@@ -352,48 +366,55 @@ mod tests {
         before
             .execute(Command::Delete(vec![EntityId::Dependency(f.link)]))
             .unwrap();
-        let steps = archibald_core::story(before.project(), after);
-        let sound = of_step(&steps[0]).unwrap();
+        let steps = archibald_core::steps_between(before.project(), after);
+        let sound = replayed_step_sound(&steps[0]).unwrap();
         assert_eq!(sound.cue, Cue::Link);
         assert!(sound.gain < Sound::new(Cue::Link).gain);
         let nudge = vec![(NodeId::System(f.b), Position::new(40.0, 0.0))];
         moved.execute(Command::MoveNodes(nudge)).unwrap();
-        let steps = archibald_core::story(after, moved.project());
-        let tidied = of_step(&steps[0]).unwrap();
+        let steps = archibald_core::steps_between(after, moved.project());
+        let tidied = replayed_step_sound(&steps[0]).unwrap();
         assert_eq!(tidied.cue, Cue::Drop);
         assert!(tidied.gain < sound.gain);
     }
 
-    fn heard(ear: &mut Ear, now: f64, cues: &[Cue]) -> Option<Cue> {
+    fn heard(frame_sound: &mut FrameSound, now: f64, cues: &[Cue]) -> Option<Cue> {
         for cue in cues {
-            ear.hear(Sound::new(*cue));
+            frame_sound.offer(Sound::new(*cue));
         }
-        ear.take(now).map(|s| s.cue)
+        frame_sound.take(now).map(|s| s.cue)
     }
 
     #[test]
     fn one_gesture_makes_one_sound() {
-        let ear = &mut Ear::default();
+        let frame_sound = &mut FrameSound::default();
         let drop = [Cue::Tick, Cue::Drop, Cue::Delete];
-        assert_eq!(heard(ear, 0.0, &drop), Some(Cue::Drop));
-        assert_eq!(heard(ear, 0.0, &[]), None, "played once");
+        assert_eq!(heard(frame_sound, 0.0, &drop), Some(Cue::Drop));
+        assert_eq!(heard(frame_sound, 0.0, &[]), None, "played once");
         let create = [Cue::Create, Cue::Select];
-        assert_eq!(heard(ear, 1.0, &create), Some(Cue::Create));
-        assert_eq!(heard(ear, 1.02, &[Cue::Select]), None, "its consequence");
-        assert_eq!(heard(ear, 1.5, &[Cue::Select]), Some(Cue::Select));
-        assert_eq!(heard(ear, 1.52, &[Cue::Lift]), Some(Cue::Lift));
-        assert_eq!(heard(ear, 1.54, &[Cue::Tick]), Some(Cue::Tick));
+        assert_eq!(heard(frame_sound, 1.0, &create), Some(Cue::Create));
+        assert_eq!(
+            heard(frame_sound, 1.02, &[Cue::Select]),
+            None,
+            "its consequence"
+        );
+        assert_eq!(heard(frame_sound, 1.5, &[Cue::Select]), Some(Cue::Select));
+        assert_eq!(heard(frame_sound, 1.52, &[Cue::Lift]), Some(Cue::Lift));
+        assert_eq!(heard(frame_sound, 1.54, &[Cue::Tick]), Some(Cue::Tick));
         let refused = [Cue::Drop, Cue::Refuse];
-        assert_eq!(heard(ear, 2.0, &refused), Some(Cue::Refuse));
+        assert_eq!(heard(frame_sound, 2.0, &refused), Some(Cue::Refuse));
     }
 
     #[test]
     fn a_held_key_is_refused_once() {
-        let ear = &mut Ear::default();
-        assert_eq!(heard(ear, 0.0, &[Cue::Refuse]), Some(Cue::Refuse));
+        let frame_sound = &mut FrameSound::default();
+        assert_eq!(heard(frame_sound, 0.0, &[Cue::Refuse]), Some(Cue::Refuse));
         for i in 1..20 {
-            assert_eq!(heard(ear, f64::from(i) * 0.03, &[Cue::Refuse]), None);
+            assert_eq!(
+                heard(frame_sound, f64::from(i) * 0.03, &[Cue::Refuse]),
+                None
+            );
         }
-        assert_eq!(heard(ear, 1.0, &[Cue::Refuse]), Some(Cue::Refuse));
+        assert_eq!(heard(frame_sound, 1.0, &[Cue::Refuse]), Some(Cue::Refuse));
     }
 }

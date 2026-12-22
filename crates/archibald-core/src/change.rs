@@ -53,23 +53,36 @@ impl ChangeSet {
     ///
     /// Seule exception à cet ordre : deux dépendances qui ont échangé leurs extrémités, impossible
     /// à écrire en un changement chacune. [`merge`](crate::merge) sait le faire.
-    pub fn net(&self) -> Self {
-        let mut ends = BTreeMap::new();
-        for change in &self.0 {
-            if let Some(id) = change.entity_id() {
-                ends.entry(id).or_insert((&change.before, &change.after)).1 = &change.after;
-            }
-        }
-        let changes: Vec<_> = ends
-            .into_values()
+    pub fn net_effect(&self) -> Self {
+        let changes: Vec<_> = (self.initial_and_final_states().into_values())
             .filter(|(before, after)| before != after)
             .map(|(before, after)| Change {
                 before: before.clone(),
                 after: after.clone(),
             })
             .collect();
-        let parents = parents(&changes, |c| c.after.as_ref());
-        Self(arrange(changes, |id| depth(&parents, id), false))
+        let parents = parents_among(&changes, |c| c.after.as_ref());
+        Self(in_applicable_order(
+            changes,
+            |id| depth_among(&parents, id),
+            false,
+        ))
+    }
+
+    /// Vrai si chaque entité finit comme elle a commencé (aller-retour dans un lot).
+    pub(crate) fn changes_nothing(&self) -> bool {
+        (self.initial_and_final_states().values()).all(|(before, after)| before == after)
+    }
+
+    fn initial_and_final_states(&self) -> BTreeMap<EntityId, (&Option<Entity>, &Option<Entity>)> {
+        let mut states = BTreeMap::new();
+        for change in &self.0 {
+            if let Some(id) = change.entity_id() {
+                let state = states.entry(id).or_insert((&change.before, &change.after));
+                state.1 = &change.after;
+            }
+        }
+        states
     }
 
     pub fn inverse(&self) -> Self {
@@ -83,7 +96,8 @@ impl ChangeSet {
 
 type Parents = HashMap<SystemId, Option<SystemId>>;
 
-fn parents(changes: &[Change], side: impl Fn(&Change) -> Option<&Entity>) -> Parents {
+/// Parent de chaque système d'un des deux côtés des changements, choisi par `side`.
+fn parents_among(changes: &[Change], side: impl Fn(&Change) -> Option<&Entity>) -> Parents {
     let systems = changes.iter().filter_map(|c| match side(c) {
         Some(Entity::System(s)) => Some((s.id, s.parent)),
         _ => None,
@@ -93,7 +107,7 @@ fn parents(changes: &[Change], side: impl Fn(&Change) -> Option<&Entity>) -> Par
 
 /// Profondeur parmi les seuls systèmes connus. Bornée : des changements venus d'ailleurs peuvent
 /// décrire une boucle.
-fn depth(parents: &Parents, id: SystemId) -> usize {
+fn depth_among(parents: &Parents, id: SystemId) -> usize {
     std::iter::successors(Some(id), |id| *parents.get(id)?)
         .take(parents.len() + 1)
         .count()
@@ -105,18 +119,18 @@ fn depth(parents: &Parents, id: SystemId) -> usize {
 /// un couple de systèmes n'en admet qu'une. `depth_after` est la profondeur finale d'un système :
 /// déplacer les plus hauts d'abord évite toute boucle passagère. `split_swaps` autorise à supprimer
 /// puis recréer une dépendance quand un échange ne laisse aucun autre choix.
-pub(crate) fn arrange(
+pub(crate) fn in_applicable_order(
     mut changes: Vec<Change>,
     depth_after: impl Fn(SystemId) -> usize,
     split_swaps: bool,
 ) -> Vec<Change> {
-    let deleted = parents(&changes, |c| match c.after {
+    let deleted = parents_among(&changes, |c| match c.after {
         None => c.before.as_ref(),
         Some(_) => None,
     });
     changes.sort_by_cached_key(|change| {
         let id = change.entity_id();
-        let rank = id.map_or(0, rank);
+        let rank = id.map_or(0, containment_rank);
         let link = matches!(
             id,
             Some(EntityId::Dependency(_) | EntityId::MetadataValue(..))
@@ -134,7 +148,7 @@ pub(crate) fn arrange(
         let bottom_up = (
             Reverse(rank),
             !reference,
-            Reverse(system.map_or(0, |s| depth(&deleted, s))),
+            Reverse(system.map_or(0, |s| depth_among(&deleted, s))),
         );
         let (phase, descending, ascending) = match (&change.before, &change.after) {
             (_, None) if link => (0, None, None),
@@ -149,7 +163,7 @@ pub(crate) fn arrange(
 }
 
 /// Les contenants avant leur contenu.
-fn rank(id: EntityId) -> u8 {
+fn containment_rank(id: EntityId) -> u8 {
     match id {
         EntityId::System(_) => 0,
         EntityId::MetadataField(_) => 1,
@@ -164,14 +178,17 @@ fn rank(id: EntityId) -> u8 {
     }
 }
 
-type Pair = (SystemId, SystemId);
+/// Systèmes de départ et d'arrivée d'une dépendance.
+type Endpoints = (SystemId, SystemId);
 
 /// Couples libéré et pris par la modification d'une dépendance.
-fn moved_pair(change: &Change) -> Option<(Pair, Pair)> {
-    let pair = |d: &Dependency| (d.from, d.to);
+fn freed_and_taken_endpoints(change: &Change) -> Option<(Endpoints, Endpoints)> {
+    let endpoints = |d: &Dependency| (d.from, d.to);
     match (&change.before, &change.after) {
-        (Some(Entity::Dependency(a)), Some(Entity::Dependency(b))) if pair(a) != pair(b) => {
-            Some((pair(a), pair(b)))
+        (Some(Entity::Dependency(a)), Some(Entity::Dependency(b)))
+            if endpoints(a) != endpoints(b) =>
+        {
+            Some((endpoints(a), endpoints(b)))
         }
         _ => None,
     }
@@ -179,14 +196,17 @@ fn moved_pair(change: &Change) -> Option<(Pair, Pair)> {
 
 /// Une dépendance ne prend un couple qu'une fois celui-ci libéré par celle qui l'occupait.
 fn order_dependency_updates(changes: Vec<Change>, split_swaps: bool) -> Vec<Change> {
-    let Some(start) = changes.iter().position(|c| moved_pair(c).is_some()) else {
+    let Some(start) = changes
+        .iter()
+        .position(|c| freed_and_taken_endpoints(c).is_some())
+    else {
         return changes;
     };
     let mut out = Vec::with_capacity(changes.len() + 1);
-    let mut waiting: BTreeMap<Pair, Change> = BTreeMap::new();
+    let mut waiting: BTreeMap<Endpoints, Change> = BTreeMap::new();
     let mut rest = Vec::new();
     for (position, change) in changes.into_iter().enumerate() {
-        match moved_pair(&change) {
+        match freed_and_taken_endpoints(&change) {
             Some((freed, _)) => rest.extend(waiting.insert(freed, change)),
             None if position < start => out.push(change),
             None => rest.push(change),
@@ -194,31 +214,28 @@ fn order_dependency_updates(changes: Vec<Change>, split_swaps: bool) -> Vec<Chan
     }
     while let Some(first) = waiting.keys().next().copied() {
         // Remonter la file jusqu'à un couple libre, ou constater qu'elle se mord la queue.
-        let mut chain: Vec<(Pair, Change)> = Vec::new();
+        let mut chain: Vec<(Endpoints, Change)> = Vec::new();
         let mut next = first;
         while let Some(change) = waiting.remove(&next) {
-            let taken = moved_pair(&change).map_or(next, |(_, taken)| taken);
+            let taken = freed_and_taken_endpoints(&change).map_or(next, |(_, taken)| taken);
             chain.push((next, change));
             next = taken;
         }
         let looped = next == first;
-        let last = match looped && split_swaps {
-            true => chain.pop().map(|(_, change)| change),
-            false => None,
-        };
-        let (removed, created) = match last {
-            Some(Change { before, after }) => (
-                Some(Change {
+        let split = (looped && split_swaps).then(|| chain.pop()).flatten();
+        let (removed, created) = split
+            .map(|(_, Change { before, after })| {
+                let removed = Change {
                     before,
                     after: None,
-                }),
-                Some(Change {
+                };
+                let created = Change {
                     before: None,
                     after,
-                }),
-            ),
-            None => (None, None),
-        };
+                };
+                (removed, created)
+            })
+            .unzip();
         out.extend(removed);
         out.extend(chain.into_iter().rev().map(|(_, change)| change));
         out.extend(created);

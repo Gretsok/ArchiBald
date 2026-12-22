@@ -356,7 +356,7 @@ const MARK_DOT: ((f32, f32), f32) = ((14.0, 19.0), 2.5);
 pub fn paint_mark(painter: &Painter, rect: Rect, palette: &Palette) {
     let unit = rect.width() / 28.0;
     let at = |(x, y): (f32, f32)| rect.min + vec2(x, y) * unit;
-    painter.rect_filled(rect, MARK_RADIUS * unit, palette.ink);
+    painter.rect_filled(rect, MARK_RADIUS * unit, palette.text);
     let width = MARK_STROKE * unit;
     let points: Vec<Pos2> = MARK_CHEVRON.iter().map(|p| at(*p)).collect();
     painter.add(Shape::line(
@@ -393,7 +393,7 @@ pub fn window_icon() -> IconData {
         Some(if on_chevron {
             palette.panel
         } else {
-            palette.ink
+            palette.text
         })
     };
     let mut rgba = Vec::with_capacity((SIDE * SIDE * 4) as usize);
@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_its_own_icon() {
-        let icons: Vec<Icon> = crate::kinds::ALL.map(Icon::of_kind).into();
+        let icons: Vec<Icon> = crate::kinds::ALL_SYSTEM_KINDS.map(Icon::of_kind).into();
         for (index, icon) in icons.iter().enumerate() {
             assert!(!icons[..index].contains(icon), "{icon:?} is used twice");
         }
@@ -469,7 +469,7 @@ mod tests {
         assert_eq!(alpha(63, 63), 0, "transparent corner");
         assert_eq!(alpha(32, 4), 255, "opaque edge");
         let pixel = |x: usize, y: usize| &icon.rgba[(y * 64 + x) * 4..][..3];
-        let ink = Palette::LIGHT.ink.to_array();
+        let ink = Palette::LIGHT.text.to_array();
         assert_eq!(pixel(10, 32), &ink[..3]);
         let accent = Palette::LIGHT.accent.to_array();
         assert_eq!(pixel(32, 43), &accent[..3], "the dot");

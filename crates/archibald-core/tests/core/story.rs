@@ -23,18 +23,18 @@ fn after(before: &Project, commands: Vec<Command>) -> Project {
     workspace.project().clone()
 }
 
-fn outline(steps: &[Step]) -> Vec<(StepKind, EntityId)> {
+fn outline(steps: &[StoryStep]) -> Vec<(StoryStepKind, EntityId)> {
     steps.iter().map(|s| (s.kind, s.subject)).collect()
 }
 
 /// Joue le récit ; à chaque étape, le projet reste sans danger.
-fn play(before: &Project, steps: &[Step]) -> Project {
+fn play(before: &Project, steps: &[StoryStep]) -> Project {
     let mut project = before.clone();
     for step in steps {
         assert!(!step.changes.is_empty());
         for change in &step.changes.0 {
             let id = change.entity_id().unwrap();
-            assert_eq!(project.get(id), change.before, "{id:?} deux fois ?");
+            assert_eq!(project.entity(id), change.before, "{id:?} deux fois ?");
             project.apply(&ChangeSet(vec![change.clone()]));
         }
         let entities = project.entities();
@@ -70,15 +70,18 @@ fn assert_present(project: &Project, entity: &Entity) {
         Entity::IoValue(e) => needs.push(EntityId::System(e.owner)),
     }
     for id in needs {
-        assert!(project.get(id).is_some(), "{entity:?} vise {id:?}, absent");
+        assert!(
+            project.entity(id).is_some(),
+            "{entity:?} vise {id:?}, absent"
+        );
     }
 }
 
 #[test]
 fn nothing_to_tell() {
     let project = Project::new("P");
-    assert!(story(&project, &project).is_empty());
-    assert!(story(&project, &Project::new("Un autre")).is_empty());
+    assert!(steps_between(&project, &project).is_empty());
+    assert!(steps_between(&project, &Project::new("Un autre")).is_empty());
 }
 
 #[test]
@@ -98,8 +101,8 @@ fn nodes_come_in_reading_order_and_links_as_soon_as_possible() {
         link.clone().into(),
     ];
     let new = after(&before, entities.into_iter().map(Command::Create).collect());
-    let steps = story(&before, &new);
-    let added = |id| (StepKind::Added, id);
+    let steps = steps_between(&before, &new);
+    let added = |id| (StoryStepKind::Added, id);
     assert_eq!(
         outline(&steps),
         [
@@ -144,13 +147,13 @@ fn a_node_arrives_with_its_content_and_a_type_waits_for_its_class() {
         early.clone().into(),
     ];
     let new = after(&before, entities.into_iter().map(Command::Create).collect());
-    let steps = story(&before, &new);
+    let steps = steps_between(&before, &new);
     assert_eq!(
         outline(&steps),
         [
-            (StepKind::Added, EntityId::System(shop.id)),
-            (StepKind::Added, EntityId::Class(order.id)),
-            (StepKind::Added, EntityId::Class(price.id)),
+            (StoryStepKind::Added, EntityId::System(shop.id)),
+            (StoryStepKind::Added, EntityId::Class(order.id)),
+            (StoryStepKind::Added, EntityId::Class(price.id)),
         ]
     );
     assert_eq!(
@@ -186,14 +189,14 @@ fn tidying_is_one_step_and_removals_come_last() {
     let fresh = system(root, "Neuf", 0.0, 0.0);
     commands.push(Command::Create(fresh.clone().into()));
     let new = after(&before, commands);
-    let steps = story(&before, &new);
+    let steps = steps_between(&before, &new);
     assert_eq!(
         outline(&steps),
         [
-            (StepKind::Removed, EntityId::Dependency(tie.id)),
-            (StepKind::Moved, EntityId::System(nodes[0].id)),
-            (StepKind::Added, EntityId::System(fresh.id)),
-            (StepKind::Removed, EntityId::System(nodes[3].id)),
+            (StoryStepKind::Removed, EntityId::Dependency(tie.id)),
+            (StoryStepKind::Moved, EntityId::System(nodes[0].id)),
+            (StoryStepKind::Added, EntityId::System(fresh.id)),
+            (StoryStepKind::Removed, EntityId::System(nodes[3].id)),
         ]
     );
     assert_eq!(steps[1].changes.0.len(), 2);
@@ -219,7 +222,7 @@ fn a_large_project_is_told_quickly() {
     changes.extend((systems.windows(2)).map(|w| Change::created(link(w[0].id, w[1].id))));
     new.apply(&ChangeSet(changes));
     let start = std::time::Instant::now();
-    let steps = story(&before, &new);
+    let steps = steps_between(&before, &new);
     assert_eq!(steps.len(), 39_999);
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
@@ -245,7 +248,7 @@ proptest! {
         let before = workspace.project().clone();
         run(&mut workspace, &later);
         let new = workspace.project().clone();
-        prop_assert_eq!(&play(&before, &story(&before, &new)), &new);
-        prop_assert_eq!(&play(&new, &story(&new, &before)), &before);
+        prop_assert_eq!(&play(&before, &steps_between(&before, &new)), &new);
+        prop_assert_eq!(&play(&new, &steps_between(&new, &before)), &before);
     }
 }

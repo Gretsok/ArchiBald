@@ -1,20 +1,20 @@
 //! Une dépendance entre deux systèmes.
 
-use super::{View, links::reversed};
+use super::{InspectorView, dependencies::reverse_dependency};
 use crate::{
     action::Action,
     icons::Icon,
-    widgets::{self, Look},
+    widgets::{self, ButtonStyle},
 };
 use archibald_core::{DependencyId, EntityId, SystemId};
 use egui::Ui;
 
-impl View<'_> {
-    pub(super) fn dependency(&mut self, ui: &mut Ui, id: DependencyId) {
+impl InspectorView<'_> {
+    pub(super) fn show_dependency(&mut self, ui: &mut Ui, id: DependencyId) {
         let Some(link) = self.project.dependency(id) else {
             return;
         };
-        self.header(
+        self.show_header(
             ui,
             self.tr("common.dependency"),
             Icon::ArrowRight,
@@ -22,9 +22,9 @@ impl View<'_> {
                 view.dependency_menu(ui, link, false);
             },
         );
-        self.end(ui, "inspector.from", link.from, Icon::System);
+        self.dependency_end(ui, "inspector.from", link.from, Icon::System);
         ui.add_space(6.0);
-        self.end(ui, "inspector.to", link.to, Icon::ArrowRight);
+        self.dependency_end(ui, "inspector.to", link.to, Icon::ArrowRight);
         self.description_field(
             ui,
             EntityId::Dependency(id),
@@ -34,8 +34,8 @@ impl View<'_> {
         );
         ui.add_space(12.0);
         let reverse = self.tr("inspector.reverse");
-        if widgets::button(ui, Look::Outline, Some(Icon::Swap), reverse).clicked() {
-            self.execute(reversed(link));
+        if widgets::button(ui, ButtonStyle::Outline, Some(Icon::Swap), reverse).clicked() {
+            self.execute(reverse_dependency(link));
         }
         let strict = self.project.system(link.from);
         if strict.is_some_and(|s| s.strict_dependencies) && link.description.is_empty() {
@@ -44,7 +44,7 @@ impl View<'_> {
         }
     }
 
-    fn end(&mut self, ui: &mut Ui, label: &'static str, system: SystemId, icon: Icon) {
+    fn dependency_end(&mut self, ui: &mut Ui, label: &'static str, system: SystemId, icon: Icon) {
         widgets::field_label(ui, self.tr(label));
         let name = self.system_name(system);
         let path = archibald_export::path_label(self.project, system, self.lang);

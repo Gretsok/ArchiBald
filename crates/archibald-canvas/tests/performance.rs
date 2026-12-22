@@ -74,7 +74,7 @@ struct Bench {
 impl Bench {
     fn new(project: Project) -> Self {
         let ctx = egui::Context::default();
-        archibald_canvas::theme::install(&ctx);
+        archibald_canvas::theme::install_theme(&ctx);
         Bench {
             ctx,
             host: Host::new(project),
@@ -148,7 +148,7 @@ fn a_thousand_nodes() {
         host.canvas.set_zoom(root, 0.1 + i as f32 * 0.002);
         Vec::new()
     });
-    bench.host.canvas.reveal(root, nodes[420]);
+    bench.host.canvas.reveal_node(root, nodes[420]);
     bench.host.canvas.set_zoom(root, 1.0);
     bench.frame(Vec::new());
     bench.measure("100 %, immobile", |_, _| Vec::new());
@@ -160,7 +160,7 @@ fn a_thousand_nodes() {
         ("glisser un nœud à 100 %", 1.0),
         ("glisser un nœud de loin", 0.2),
     ] {
-        bench.host.canvas.reveal(root, nodes[420]);
+        bench.host.canvas.reveal_node(root, nodes[420]);
         bench.host.canvas.set_zoom(root, zoom);
         bench.frame(Vec::new());
         let at = pos2(960.0, 540.0);
@@ -191,7 +191,7 @@ fn a_thousand_nodes_in_motion() {
     let root = project.root();
     let mut bench = Bench::new(project);
     bench.host.motion = true;
-    bench.host.effects = archibald_canvas::Effects::Generous;
+    bench.host.effects = archibald_canvas::EffectsIntensity::Generous;
     let settle = |bench: &mut Bench| {
         for _ in 0..90 {
             bench.frame(Vec::new());
@@ -200,7 +200,7 @@ fn a_thousand_nodes_in_motion() {
     settle(&mut bench);
     bench.measure("animé, tout visible, repos", |_, _| Vec::new());
     for (name, zoom) in [("100 %", 1.0), ("60 %", 0.6), ("20 %", 0.2)] {
-        bench.host.canvas.reveal(root, nodes[420]);
+        bench.host.canvas.reveal_node(root, nodes[420]);
         bench.host.canvas.set_zoom(root, zoom);
         settle(&mut bench);
         bench.measure(&format!("animé, {name}, repos"), |_, _| Vec::new());

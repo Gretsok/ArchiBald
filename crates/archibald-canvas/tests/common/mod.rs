@@ -565,7 +565,7 @@ pub struct Host {
     pub typed: String,
     /// Animations décoratives : fausses par défaut, pour des captures stables.
     pub motion: bool,
-    pub effects: archibald_canvas::Effects,
+    pub effects: archibald_canvas::EffectsIntensity,
     pub wheel: WheelMode,
 }
 
@@ -582,7 +582,7 @@ impl Host {
             neighbours: false,
             typed: String::new(),
             motion: false,
-            effects: archibald_canvas::Effects::default(),
+            effects: archibald_canvas::EffectsIntensity::default(),
             wheel: WheelMode::Auto,
         }
     }
@@ -619,7 +619,7 @@ impl Host {
                 }
                 CanvasEvent::OpenReferenceTarget(reference) => {
                     // Comme l'application : le graphe du parent de la cible.
-                    let target = self.project.resolve(*reference);
+                    let target = self.project.reference_target_or_self(*reference);
                     let parent = self.project.system(target).and_then(|s| s.parent);
                     if let Some(parent) = parent {
                         self.graph = parent;
@@ -660,7 +660,7 @@ pub fn harness_at(host: Host, size: (f32, f32), theme: Theme, pixels_per_point: 
         .with_theme(theme)
         .with_pixels_per_point(pixels_per_point)
         .with_step_dt(1.0 / 60.0)
-        .with_context_setup(theme::install)
+        .with_context_setup(theme::install_theme)
         .renderer(gpu::renderer())
         .build_ui_state(|ui, host: &mut Host| host.ui(ui), host)
 }

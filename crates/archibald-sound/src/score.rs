@@ -53,101 +53,63 @@ impl Cue {
         Self::Refuse,
     ];
 
-    pub(crate) fn notes(self) -> &'static [Note] {
-        match self {
-            Self::Select => const { &[note(0.0, 784.0, 0.1, 0.03, 1.0, 0.1)] },
-            Self::Lift => const { &[note(0.0, 392.0, 0.2, 0.045, 0.8, 0.3)] },
-            Self::Tick => const { &[note(0.0, 1174.0, 0.035, 0.011, 1.0, 0.3)] },
-            Self::Drop => {
-                const {
-                    &[
-                        note(0.0, 131.0, 0.7, 0.075, 1.8, 1.0),
-                        note(0.004, 262.0, 0.2, 0.04, 1.3, 0.0),
-                    ]
-                }
-            }
-            Self::Create => const { &[note(0.0, 523.0, 0.42, 0.085, 0.6, 0.3)] },
-            Self::CreateAction => const { &[note(0.0, 659.0, 0.38, 0.07, 0.6, 0.3)] },
-            Self::CreateEntry => {
-                const {
-                    &[
-                        note(0.0, 440.0, 0.3, 0.06, 0.7, 0.2),
-                        note(0.075, 659.0, 0.34, 0.09, 0.8, 0.1),
-                    ]
-                }
-            }
-            Self::CreateExit => {
-                const {
-                    &[
-                        note(0.0, 659.0, 0.3, 0.06, 0.8, 0.2),
-                        note(0.075, 440.0, 0.34, 0.1, 1.2, 0.1),
-                    ]
-                }
-            }
-            Self::Link => {
-                const {
-                    &[
-                        note(0.0, 392.0, 0.24, 0.05, 0.9, 0.4),
-                        note(0.07, 587.0, 0.32, 0.1, 1.0, 0.2),
-                    ]
-                }
-            }
-            Self::Delete => const { &[note(0.0, 330.0, 0.3, 0.08, 1.9, 0.9)] },
-            Self::Undo => {
-                const {
-                    &[
-                        note(0.0, 587.0, 0.2, 0.05, 1.0, 0.2),
-                        note(0.06, 440.0, 0.22, 0.07, 1.0, 0.1),
-                    ]
-                }
-            }
-            Self::Redo => {
-                const {
-                    &[
-                        note(0.0, 440.0, 0.2, 0.05, 1.0, 0.2),
-                        note(0.06, 587.0, 0.22, 0.07, 1.0, 0.1),
-                    ]
-                }
-            }
-            Self::Enter => {
-                const {
-                    &[
-                        note(0.0, 262.0, 0.2, 0.12, 0.8, 0.8),
-                        note(0.07, 392.0, 0.22, 0.14, 0.9, 0.3),
-                    ]
-                }
-            }
-            Self::Leave => {
-                const {
-                    &[
-                        note(0.0, 392.0, 0.2, 0.1, 1.1, 0.6),
-                        note(0.07, 262.0, 0.24, 0.14, 1.1, 0.3),
-                    ]
-                }
-            }
-            Self::Done => {
-                const {
-                    &[
-                        note(0.0, 523.0, 0.24, 0.12, 1.0, 0.1),
-                        note(0.08, 659.0, 0.24, 0.12, 1.0, 0.0),
-                        note(0.16, 784.0, 0.24, 0.14, 1.0, 0.0),
-                        note(0.24, 1047.0, 0.26, 0.3, 1.0, 0.0),
-                    ]
-                }
-            }
-            Self::Refuse => {
-                const {
-                    &[
-                        note(0.0, 165.0, 0.4, 0.05, 1.1, 0.5),
-                        note(0.1, 147.0, 0.4, 0.07, 1.1, 0.5),
-                    ]
-                }
-            }
-        }
+    pub(crate) fn notes(self) -> impl Iterator<Item = Note> {
+        // Départ, hauteur, niveau, extinction, hauteur de départ, souffle : les champs de `Note`.
+        let rows: &'static [[f32; 6]] = match self {
+            Self::Select => &[[0.0, 784.0, 0.1, 0.03, 1.0, 0.1]],
+            Self::Lift => &[[0.0, 392.0, 0.2, 0.045, 0.8, 0.3]],
+            Self::Tick => &[[0.0, 1174.0, 0.035, 0.011, 1.0, 0.3]],
+            Self::Drop => &[
+                [0.0, 131.0, 0.7, 0.075, 1.8, 1.0],
+                [0.004, 262.0, 0.2, 0.04, 1.3, 0.0],
+            ],
+            Self::Create => &[[0.0, 523.0, 0.42, 0.085, 0.6, 0.3]],
+            Self::CreateAction => &[[0.0, 659.0, 0.38, 0.07, 0.6, 0.3]],
+            Self::CreateEntry => &[
+                [0.0, 440.0, 0.3, 0.06, 0.7, 0.2],
+                [0.075, 659.0, 0.34, 0.09, 0.8, 0.1],
+            ],
+            Self::CreateExit => &[
+                [0.0, 659.0, 0.3, 0.06, 0.8, 0.2],
+                [0.075, 440.0, 0.34, 0.1, 1.2, 0.1],
+            ],
+            Self::Link => &[
+                [0.0, 392.0, 0.24, 0.05, 0.9, 0.4],
+                [0.07, 587.0, 0.32, 0.1, 1.0, 0.2],
+            ],
+            Self::Delete => &[[0.0, 330.0, 0.3, 0.08, 1.9, 0.9]],
+            Self::Undo => &[
+                [0.0, 587.0, 0.2, 0.05, 1.0, 0.2],
+                [0.06, 440.0, 0.22, 0.07, 1.0, 0.1],
+            ],
+            Self::Redo => &[
+                [0.0, 440.0, 0.2, 0.05, 1.0, 0.2],
+                [0.06, 587.0, 0.22, 0.07, 1.0, 0.1],
+            ],
+            Self::Enter => &[
+                [0.0, 262.0, 0.2, 0.12, 0.8, 0.8],
+                [0.07, 392.0, 0.22, 0.14, 0.9, 0.3],
+            ],
+            Self::Leave => &[
+                [0.0, 392.0, 0.2, 0.1, 1.1, 0.6],
+                [0.07, 262.0, 0.24, 0.14, 1.1, 0.3],
+            ],
+            Self::Done => &[
+                [0.0, 523.0, 0.24, 0.12, 1.0, 0.1],
+                [0.08, 659.0, 0.24, 0.12, 1.0, 0.0],
+                [0.16, 784.0, 0.24, 0.14, 1.0, 0.0],
+                [0.24, 1047.0, 0.26, 0.3, 1.0, 0.0],
+            ],
+            Self::Refuse => &[
+                [0.0, 165.0, 0.4, 0.05, 1.1, 0.5],
+                [0.1, 147.0, 0.4, 0.07, 1.1, 0.5],
+            ],
+        };
+        rows.iter().copied().map(Note::from_row)
     }
 
     /// Écart minimal, en secondes, entre deux fois le même son : un geste vif ne mitraille pas.
-    pub(crate) fn gap(self) -> f32 {
+    pub(crate) fn min_interval(self) -> f32 {
         match self {
             Self::Tick => 0.042,
             _ => 0.03,
@@ -219,14 +181,16 @@ pub(crate) struct Note {
     pub breath: f32,
 }
 
-const fn note(delay: f32, hertz: f32, gain: f32, decay: f32, from: f32, breath: f32) -> Note {
-    Note {
-        delay,
-        hertz,
-        gain,
-        decay,
-        from,
-        breath,
+impl Note {
+    fn from_row([delay, hertz, gain, decay, from, breath]: [f32; 6]) -> Self {
+        Self {
+            delay,
+            hertz,
+            gain,
+            decay,
+            from,
+            breath,
+        }
     }
 }
 

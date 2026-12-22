@@ -1,17 +1,17 @@
 //! Une classe : identité, attributs et méthodes.
 
-use super::{View, kind::class_kind_key};
-use crate::{action::Action, draft::Slot, icons::Icon, widgets};
+use super::{InspectorView, kind::class_kind_key};
+use crate::{action::Action, draft::EditedProperty, icons::Icon, widgets};
 use archibald_core::{ClassId, ClassKind, EntityId, Method, NodeId};
 use egui::Ui;
 
-impl View<'_> {
-    pub(super) fn class(&mut self, ui: &mut Ui, id: ClassId) {
+impl InspectorView<'_> {
+    pub(super) fn show_class(&mut self, ui: &mut Ui, id: ClassId) {
         let Some(class) = self.project.class(id) else {
             return;
         };
         let target = EntityId::Class(id);
-        self.header(
+        self.show_header(
             ui,
             self.tr(class_kind_key(class.kind)),
             Icon::Class,
@@ -23,7 +23,7 @@ impl View<'_> {
                 view.node_menu(ui, &[NodeId::Class(id)]);
             },
         );
-        self.name_field(ui, target, &class.name);
+        self.name_field(ui, target, &class.name, self.tr("common.unnamed"));
         self.description_field(
             ui,
             target,
@@ -31,11 +31,9 @@ impl View<'_> {
             "common.description",
             "inspector.class_hint",
         );
-        self.class_kind(ui, class);
+        self.class_kind_choice(ui, class);
 
-        let exhaustive = self.tr("common.exhaustive");
-        let help = self.tr("inspector.exhaustive_help");
-
+        let (exhaustive, help) = ("common.exhaustive", "inspector.exhaustive_help");
         // Les attributs d'une énumération sont ses variantes.
         let enumeration = class.kind == ClassKind::Enumeration;
         let (title, add) = match enumeration {
@@ -46,52 +44,49 @@ impl View<'_> {
         if enumeration {
             widgets::hint(ui, self.tr("inspecting.variants_help"));
         }
-        if let Some(value) = self.check(ui, class.attributes_exhaustive, exhaustive, help) {
-            let mut class = class.clone();
-            class.attributes_exhaustive = value;
-            self.update(class);
+        let checked = class.attributes_exhaustive;
+        if let Some(checked) = self.changed_checkbox(ui, checked, exhaustive, help) {
+            self.update(class, |c| c.attributes_exhaustive = checked);
         }
         let attributes = self.project.attributes_of(id);
         let ids: Vec<_> = attributes
             .iter()
             .map(|a| EntityId::Attribute(a.id))
             .collect();
-        for index in 0..ids.len() {
-            self.typed_member(ui, &ids, index);
-        }
-        self.quick_add(ui, target, Slot::NewAttribute, add);
+        self.typed_member_list(ui, &ids);
+        self.quick_add(ui, target, EditedProperty::NewAttribute, add, add);
 
         // Une structure ou une énumération n'a pas de comportement : la section n'apparaît que
         // pour montrer des méthodes déjà là.
         let has_methods = !self.project.methods_of(id).is_empty();
         if class.kind != ClassKind::Class && !has_methods {
-            self.notes(ui, class);
+            self.comment_and_links(ui, class);
             return;
         }
 
         // Deux cases au même libellé : un identifiant distinct les sépare.
         ui.push_id("methods", |ui| {
             widgets::section(ui, self.tr("inspector.methods"));
-            if let Some(value) = self.check(ui, class.methods_exhaustive, exhaustive, help) {
-                let mut class = class.clone();
-                class.methods_exhaustive = value;
-                self.update(class);
+            let checked = class.methods_exhaustive;
+            if let Some(checked) = self.changed_checkbox(ui, checked, exhaustive, help) {
+                self.update(class, |c| c.methods_exhaustive = checked);
             }
             let methods = self.project.methods_of(id);
             let ids: Vec<_> = methods.iter().map(|m| EntityId::Method(m.id)).collect();
             for (index, method) in methods.iter().enumerate() {
-                self.method(ui, method, &ids, index);
+                self.method_row(ui, method, &ids, index);
             }
-            self.quick_add(ui, target, Slot::NewMethod, "inspector.add_method");
+            let add = "inspector.add_method";
+            self.quick_add(ui, target, EditedProperty::NewMethod, add, add);
         });
-        self.notes(ui, class);
+        self.comment_and_links(ui, class);
     }
 
-    fn notes(&mut self, ui: &mut Ui, class: &archibald_core::Class) {
+    fn comment_and_links(&mut self, ui: &mut Ui, class: &archibald_core::Class) {
         let target = EntityId::Class(class.id);
-        let shown = self.name(&class.name);
-        self.comment_field(ui, target, &class.comment, &shown);
-        self.context_links(ui, target, &class.links);
+        let shown = self.shown_name(&class.name);
+        self.comment_section(ui, target, &class.comment, &shown);
+        self.context_links_section(ui, target, &class.links);
     }
 
     /// `(ligne: LigneCommande) → Montant`.
@@ -107,8 +102,8 @@ impl View<'_> {
         let parameters: Vec<_> = parameters
             .iter()
             .map(|p| match typed(&p.spec) {
-                ty if ty.is_empty() => self.name(&p.name),
-                ty => format!("{}: {ty}", self.name(&p.name)),
+                ty if ty.is_empty() => self.shown_name(&p.name),
+                ty => format!("{}: {ty}", self.shown_name(&p.name)),
             })
             .collect();
         let mut text = format!("({})", parameters.join(", "));
