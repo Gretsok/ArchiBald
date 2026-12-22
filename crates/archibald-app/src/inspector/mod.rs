@@ -164,13 +164,18 @@ impl<'a> View<'a> {
 
     /// Le nom de l'élément affiché, en grand.
     fn name_field(&mut self, ui: &mut Ui, target: EntityId, name: &str) {
+        self.name_field_hinted(ui, target, name, self.tr("common.unnamed"));
+    }
+
+    /// Le nom, avec ce qu'il vaut quand il est vide (un renvoi porte le nom de sa cible).
+    fn name_field_hinted(&mut self, ui: &mut Ui, target: EntityId, name: &str, hint: &str) {
         let label = widgets::field_label(ui, self.tr("common.name"));
         Field::new(
             FieldKey::new(target, Slot::Name),
             name,
             Label::Visible(label),
         )
-        .hint(self.tr("common.unnamed"))
+        .hint(hint)
         .strong()
         .show(ui, &mut self.fields);
     }

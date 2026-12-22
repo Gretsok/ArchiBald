@@ -625,3 +625,38 @@ fn snapshots_of_every_kind() {
         }
     }
 }
+
+#[test]
+fn a_context_link_opens_and_is_edited_in_place() {
+    let shop = shop();
+    let mut h = bench(shop.project, Subject::System(shop.orders), Lang::Fr, false);
+    h.get_by_label("Ouvrir le lien web Wiki des commandes")
+        .click();
+    h.step();
+    let opened: Vec<_> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, ["https://wiki.exemple.fr/commandes"]);
+    h.run();
+    h.get_by_label("Déplier Wiki des commandes").click();
+    h.run();
+    assert_eq!(
+        has_named(&h, Role::TextInput, "Cible du lien Wiki des commandes"),
+        1
+    );
+    let label = "Libellé du lien Wiki des commandes";
+    h.get_by_label(label).click();
+    h.run();
+    h.get_by_label(label).type_text(" (v2)");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let links = &h.state().project().system(shop.orders).unwrap().links;
+    assert_eq!(links[0].label, "Wiki des commandes (v2)");
+}

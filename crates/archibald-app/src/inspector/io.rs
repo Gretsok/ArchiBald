@@ -51,6 +51,7 @@ impl View<'_> {
                     let combo = widgets::combo(("http_method", system.id))
                         .selected_text(egui::RichText::new(text(chosen)).monospace())
                         .width(96.0)
+                        .height(f32::INFINITY)
                         .show_ui(ui, |ui| {
                             for method in METHODS {
                                 if widgets::menu_choice(ui, text(method), chosen == method) {

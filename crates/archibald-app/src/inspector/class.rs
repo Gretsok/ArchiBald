@@ -24,7 +24,6 @@ impl View<'_> {
             },
         );
         self.name_field(ui, target, &class.name);
-        self.class_kind(ui, class);
         self.description_field(
             ui,
             target,
@@ -32,6 +31,7 @@ impl View<'_> {
             "common.description",
             "inspector.class_hint",
         );
+        self.class_kind(ui, class);
 
         let exhaustive = self.tr("common.exhaustive");
         let help = self.tr("inspector.exhaustive_help");

@@ -34,12 +34,17 @@ impl View<'_> {
             }
         });
         let target = EntityId::System(id);
-        self.name_field(ui, target, &system.name);
-        if !is_root {
-            self.system_kind(ui, system);
+        let target_name = system
+            .target
+            .and_then(|t| self.project.system(t))
+            .map(|t| self.name(&t.name));
+        match &target_name {
+            Some(hint) => self.name_field_hinted(ui, target, &system.name, hint),
+            None => self.name_field(ui, target, &system.name),
         }
         let shown = self.name(&system.name);
         if kind == SystemKind::Reference {
+            self.system_kind(ui, system);
             // Un renvoi ne porte que sa cible : le reste se lit sur le système visé.
             self.comment_field(ui, target, &system.comment, &shown);
             self.context_links(ui, target, &system.links);
@@ -53,6 +58,10 @@ impl View<'_> {
             "inspector.responsibility",
             "inspector.responsibility_hint",
         );
+        // Après la description : on change de genre bien moins souvent qu'on ne décrit.
+        if !is_root {
+            self.system_kind(ui, system);
+        }
         if kind.has_io() {
             self.io_section(ui, system, IoDirection::Input);
             self.io_section(ui, system, IoDirection::Output);

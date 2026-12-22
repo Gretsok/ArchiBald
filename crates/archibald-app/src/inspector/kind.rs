@@ -210,6 +210,8 @@ impl View<'_> {
         let combo = widgets::combo(("system_kind", system.id))
             .selected_text(self.tr(system_kind_key(shown)))
             .width(ui.available_width())
+            // Tous les genres d'un coup d'œil, sans défilement.
+            .height(f32::INFINITY)
             .show_ui(ui, |ui| {
                 for kind in &allowed {
                     if widgets::menu_choice(ui, self.tr(system_kind_key(*kind)), shown == *kind) {
