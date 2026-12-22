@@ -10,7 +10,10 @@
 
 mod common;
 
-use archibald_app::settings::ThemeChoice;
+use archibald_app::{
+    action::Action,
+    settings::{Motion, ThemeChoice},
+};
 use archibald_core::{
     Class, ClassKind, Command, Dependency, DependencyId, Entity, HttpMethod, IoDirection, IoValue,
     IoValueId, MetadataContent, MetadataField, MetadataFieldId, MetadataKind, MetadataOption,
@@ -18,7 +21,7 @@ use archibald_core::{
     SystemKind, TypeRef, TypeSpec, Workspace,
 };
 use archibald_i18n::Lang;
-use archibald_store::Signature;
+use archibald_store::{Signature, TransactionId};
 use common::{
     App, Options, ai,
     demo::{Builder, external, of_class},
@@ -559,6 +562,12 @@ fn subscriptions(
 
 /// Ce que Claude propose : les podcasts, et la description qui manquait.
 fn submit_podcasts(app: &App, lang: Lang) {
+    let id = compose_podcasts(app, lang);
+    ai::store(app).submit_transaction(id).unwrap();
+}
+
+/// Le même travail, écrit commit par commit et pas encore soumis.
+fn compose_podcasts(app: &App, lang: Lang) -> TransactionId {
     let t = |fr, en| tr(lang, fr, en);
     let mut store = ai::store(app);
     let by = Signature {
@@ -624,7 +633,35 @@ fn submit_podcasts(app: &App, lang: Lang) {
             .commit_to_transaction(id, count, &changes, &by)
             .unwrap();
     }
-    store.submit_transaction(id).unwrap();
+    id
+}
+
+/// Claude compose les podcasts, et l'application les rejoue : arrêtée en chemin.
+fn live(lang: Lang) -> App {
+    let mut options = options(lang, ThemeChoice::Light);
+    // Animations réduites, les changements arriveraient d'un coup.
+    options.settings.motion = Motion::Full;
+    let mut app = App::open(options, music(lang));
+    // Toute la place au graphe.
+    app.perform(Action::ToggleInspector);
+    // La liste des transactions doit être connue : celle de Claude sera alors nouvelle.
+    app.harness.run_steps(20);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    app.harness.run_steps(5);
+    compose_podcasts(&app, lang);
+    let watch = lang.tr("live.watch");
+    app.until_button(watch);
+    // Le bouton arrive en glissant : le clic l'attend, et ferme l'avis.
+    app.harness.run_steps(60);
+    app.button(watch).click();
+    app.wait_until("halfway", |a| {
+        let replay = a.harness.state().editor().unwrap().replay();
+        replay.played_count() == 3
+    });
+    app.perform(Action::ToggleReplayPause);
+    // Le temps que tout se pose, et que les avis s'effacent.
+    app.harness.run_steps(300);
+    app
 }
 
 /// Une modification faite sur le poste d'un collègue, signée de son nom.
@@ -652,6 +689,7 @@ fn team(lang: Lang) -> App {
         !editor.session.transactions().is_empty()
     });
     app.wait_until_idle();
+    app.until_button(lang.tr("notice.review"));
     app.click(lang.tr("notice.review"));
     app.until_button(lang.tr("review.apply"));
     app.click(lang.tr("review.apply"));
@@ -720,6 +758,10 @@ fn picture(app: &mut App, shots: &mut SnapshotResults, lang: Lang, name: &str) {
     app.wait_until_idle();
     app.harness.remove_cursor();
     app.harness.run();
+    save(app, shots, lang, name);
+}
+
+fn save(app: &mut App, shots: &mut SnapshotResults, lang: Lang, name: &str) {
     let options = SnapshotOptions::new()
         .output_path(folder(lang))
         .threshold(1.5)
@@ -763,6 +805,12 @@ fn readme_images() {
         app.click(lang.tr("notice.review"));
         app.until_button(lang.tr("review.apply"));
         picture(&mut app, &mut shots, lang, "review");
+
+        // Une lecture en pause n'est jamais au repos : pas d'attente.
+        let mut app = live(lang);
+        app.harness.remove_cursor();
+        app.harness.run_steps(50);
+        save(&mut app, &mut shots, lang, "live");
 
         let mut app = App::open(options(lang, ThemeChoice::Dark), music(lang));
         app.shortcut(egui::Modifiers::COMMAND, egui::Key::E);

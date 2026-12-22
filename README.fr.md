@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Gretsok/ArchiBald/releases/latest"><img alt="Dernière version" src="https://img.shields.io/github/v/release/Gretsok/ArchiBald?label=version&color=f26b3a"></a>
+  <a href="https://github.com/Gretsok/ArchiBald/releases/latest"><img alt="Dernière version" src="https://img.shields.io/github/v/release/Gretsok/ArchiBald?filter=v*&label=version&color=f26b3a"></a>
   <a href="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml/badge.svg?branch=develop"></a>
   <a href="LICENSE"><img alt="Licence MIT" src="https://img.shields.io/badge/licence-MIT-blue"></a>
 </p>
@@ -13,113 +13,148 @@
 <p align="center">
   <a href="#installation">Télécharger</a> ·
   <a href="#premiers-pas">Premiers pas</a> ·
-  <a href="#travailler-en-équipe">Travailler en équipe</a> ·
   <a href="#connecter-un-assistant-ia">Connecter une IA</a> ·
+  <a href="#travailler-en-équipe">Travailler en équipe</a> ·
   <a href="CHANGELOG.fr.md">Nouveautés</a> ·
   <a href="README.md">English</a>
 </p>
 
 ![La fenêtre d'ArchiBald : les systèmes d'un service de streaming musical reliés par leurs dépendances, l'inspecteur ouvert sur le système Lecture](docs/images/fr/overview.png)
 
-ArchiBald est une application de bureau pour esquisser l'architecture d'un logiciel sous forme de
-graphe : les systèmes qui le composent, la responsabilité de chacun, qui dépend de qui, et les
-classes qu'ils contiennent. De ce graphe, il tire des specs précises, prêtes à confier à un
-assistant de code.
+Les assistants IA écrivent du code vite, mais devinent tout ce que vous ne leur avez pas dit.
+ArchiBald est une application de bureau où l'architecture se décide d'abord : quels systèmes
+existent, de quoi chacun est responsable, qui dépend de qui, ce qui entre et ce qui sort. De ce
+graphe, il tire des specs précises pour votre assistant de code.
 
-Il ne lit pas votre code. Il fixe vos **intentions**, la direction que doit prendre le code, pour
-que vous et votre IA soyez d'accord avant la première ligne.
+Il ne lit pas votre code. Il fixe vos **intentions**, pour que vous, votre équipe et votre IA soyez
+d'accord avant la première ligne.
 
-Seul, dans un simple fichier, ou **en équipe sur une base partagée** : tout le monde travaille sur
-le même projet en même temps, assistants IA compris.
+- **Des specs qui ne laissent rien deviner.** Elles disent ce qui est exigé, ce qui reste libre, et
+  ce que vous n'avez pas encore tranché.
+- **L'IA propose, vous décidez.** Elle travaille sur une copie isolée, sous vos yeux. Rien n'entre
+  dans votre projet avant votre relecture.
+- **Un seul projet pour toute l'équipe.** Chacun le modifie en même temps que les autres, et chaque
+  changement est signé et peut être annulé.
+- **Vos données restent chez vous.** Un fichier sur votre ordinateur, ou votre propre base
+  PostgreSQL. Ni compte, ni télémétrie.
 
-Windows, macOS et Linux · français et anglais · libre et gratuit.
+Windows, macOS et Linux · français et anglais · libre et gratuit (MIT).
 
-## Ce que vous pouvez faire
+## Du graphe aux specs
 
-### Esquisser vos systèmes à toutes les profondeurs
-
-Un système peut en contenir d'autres. Donnez à chacun sa responsabilité, reliez-le aux systèmes
-dont il a besoin, et dites pourquoi. Ouvrez un système pour travailler à l'intérieur. Les champs
-définis une fois (couche, équipe, criticité…) se remplissent dans tout ce qu'il contient.
-
-### Décrire les classes qui comptent
-
-![Dans le système Lecture, en thème sombre : les classes Lecteur, FileDAttente et Telechargement avec leurs attributs et méthodes](docs/images/fr/classes.png)
-
-Attributs, méthodes, paramètres et types de retour. Donnez à un attribut le type d'une classe
-d'un autre système : ArchiBald ajoute la dépendance qui manquait. Cochez « Liste exhaustive »
-quand rien d'autre ne doit être ajouté. Les **structures**, les **énumérations** et les
-collections (`List<Piste>`, `Map<Devise, Montant>`) se décrivent de la même façon.
-
-### Dire le reste avec vos mots
-
-Tout ne tient pas dans un schéma. Ajoutez un **commentaire** à n'importe quel nœud ou attribut,
-et des **liens de contexte** vers une page web ou un fichier du projet. Votre assistant IA les
-reçoit avec les specs.
-
-### Montrer ce qui entre et ce qui sort
+Vous dessinez le service d'abonnements d'une application musicale :
 
 ![Dans le service d'abonnements : à gauche, un endpoint HTTP et une tâche planifiée appellent deux actions ; à droite, ce qui en sort : un message, un appel HTTP vers Paiement, une facture en fichier et un e-mail ; en dessous, une structure et une énumération](docs/images/fr/nodes.png)
 
-Marquez ce qui tourne en un seul exécutable comme une **application**, les services tiers comme
-**systèmes externes**, et posez les **tâches** planifiées et les **endpoints HTTP** là où ils vivent.
-De l'autre côté, dites ce que le programme produit : **appels HTTP**, **fichiers**, **messages** pour
-d'autres programmes, **notifications** aux personnes.
-<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>E</kbd> liste toutes ces entrées et sorties. Les **actions** disent ce
-que chaque système sait faire, avec leur entrée et leur sortie. Chaque genre se reconnaît à sa
-forme et à son icône.
+ArchiBald écrit ceci pour votre assistant (extraits) :
 
-Besoin d'un système décrit ailleurs ? Posez un **renvoi** : il le désigne sans le recopier, et un
-double-clic y mène.
+```markdown
+## Points d'entrée
+- `Streaming musical / Abonnements` (application)
+  - `Souscrire` (endpoint HTTP) — `POST /abonnements`
+  - `Renouveler` (tâche)
+
+### Action `Ouvrir un abonnement`
+> Crée l'essai d'un compte.
+
+**Notes de l'auteur**
+> Un seul essai gratuit par compte.
+
+**Entrée**
+- `formule: Formule`
+
+**Dépend de** (liste ouverte)
+- `Streaming musical / Abonnements / Annoncer l'essai`
+- `Streaming musical / Comptes` — Rattacher au compte
+
+### Énumération `Statut`
+> Où en est un abonnement.
+
+**Variantes** (liste exhaustive)
+- `Essai(Date)`
+- `Actif`
+- `Resilie`
+```
+
+Chaque export commence par un court guide qui explique à l'IA comment le lire : « liste exhaustive »
+veut dire ne rien ajouter, et ce qui est marqué comme manquant se demande, ne s'invente pas. Exportez
+tout le projet ou un seul système, en Markdown ou en JSON.
+
+## Ce que vous pouvez faire
+
+### Décrire un système aussi précisément qu'il le faut
+
+- **Des systèmes dans des systèmes.** Donnez à chacun sa responsabilité, reliez-le à ce dont il a
+  besoin, et dites pourquoi. Les champs définis une fois (couche, équipe, criticité…) se remplissent
+  dans tout ce qu'il contient.
+- **Ce qui entre, ce qui sort.** Applications, services externes, endpoints HTTP, tâches planifiées,
+  appels HTTP, fichiers, messages et notifications ont chacun leur forme et leur icône.
+  <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>E</kbd> liste toutes les entrées et sorties du projet.
+- **Les classes qui comptent.** Classes, structures et énumérations, avec leurs attributs, leurs
+  méthodes et leurs types. Utilisez un type d'un autre système : ArchiBald ajoute la dépendance qui
+  manquait.
+- **Le reste avec vos mots.** Les commentaires, et les liens vers une page web ou un fichier du
+  projet, sont transmis à l'IA avec les specs.
+
+ArchiBald signale aussi ce qui manque, comme une description vide, un cycle de dépendances ou un
+champ obligatoire non rempli, sans jamais vous bloquer.
+
+![Dans le système Lecture, en thème sombre : les classes Lecteur, FileDAttente et Telechargement avec leurs attributs et méthodes](docs/images/fr/classes.png)
+
+### Laisser une IA proposer, et garder la main
+
+![Claude compose un système Podcasts : les nouveaux blocs apparaissent un à un dans le graphe, avec une barre pour mettre en pause, changer de vitesse ou passer](docs/images/fr/live.png)
+
+Claude Code, Claude Desktop et les autres assistants [MCP](https://modelcontextprotocol.io) se
+connectent à votre projet par le serveur fourni.
+
+1. **Ils travaillent à part.** Chaque travail va dans une **transaction**, une copie isolée, comme
+   une branche Git.
+2. **Vous regardez.** Le graphe se compose bloc par bloc pendant qu'ils écrivent. Mettez en pause,
+   accélérez ou passez au résultat.
+3. **Vous relisez.** Voyez ce qui a changé, élément par élément, puis appliquez ou abandonnez.
+4. **Vous pouvez revenir en arrière.** Une fois appliqué, ce travail est une entrée de l'historique,
+   que vous pouvez annuler.
+
+![Relecture d'une transaction proposée par Claude : un système Podcasts, une classe, deux dépendances et une description complétée](docs/images/fr/review.png)
 
 ### Travailler ensemble, en direct
 
 ![Plusieurs personnes sur un même projet : l'historique montre une classe ajoutée par Malik, un système modifié par Léa et les podcasts de Claude appliqués par Camille, pendant qu'un bandeau annonce « Projet mis à jour hors de cette fenêtre »](docs/images/fr/team.png)
 
-Placez le projet dans une base PostgreSQL partagée, et toute l'équipe l'ouvre en même temps, où
-qu'elle soit. Ce que les autres changent apparaît en deux secondes environ, sans déplacer votre
-vue ni interrompre ce que vous tapez ; <kbd>F5</kbd> le demande tout de suite. L'assistant IA de chacun peut s'y connecter aussi.
+Placez le projet dans une base PostgreSQL partagée, et toute l'équipe l'ouvre en même temps. Ce que
+les autres changent apparaît en deux secondes environ, sans déplacer votre vue ni interrompre ce que
+vous tapez.
 
 - **Les modifications se combinent.** Deux personnes qui changent des champs différents d'un même
-  système gardent chacune leur travail. Sur le même champ, la dernière modification l'emporte, et
-  la valeur précédente reste dans l'historique.
+  système gardent chacune leur travail. Sur le même champ, la dernière modification l'emporte, et la
+  valeur précédente reste dans l'historique.
 - **Rien n'est écrasé dans votre dos.** Modifiez un élément qu'un collègue vient de supprimer, et
   ArchiBald vous le dit au lieu de le faire revenir.
-- **Chaque changement est signé.** L'historique montre qui a fait quoi, et tout changement peut
-  être annulé, quel qu'en soit l'auteur.
-- **Les gros changements peuvent attendre une relecture.** Travaillez dans une transaction, une
-  copie isolée, et appliquez-la quand l'équipe est d'accord.
+- **Les gros changements peuvent attendre une relecture.** Travaillez dans une transaction, et
+  appliquez-la quand l'équipe est d'accord.
 
-Voir [Travailler en équipe](#travailler-en-équipe) pour la mise en place.
+## Conçu pour qu'on puisse compter dessus
 
-### Laisser une IA proposer, et garder la main
+- **Rien ne se perd.** Tout est enregistré au fur et à mesure, et chaque changement entre dans un
+  historique qui n'est jamais réécrit : annuler un ancien changement y ajoute une entrée.
+- **Discret.** ArchiBald contacte GitHub pour chercher et télécharger ses nouvelles versions, et la
+  recherche quotidienne se désactive. Pour le reste, il ne parle qu'à la base que vous choisissez. La
+  connexion à une base partagée est chiffrée par défaut, et son mot de passe n'est jamais enregistré.
+- **Vous n'êtes pas enfermé.** Les projets sont de simples bases SQLite ou PostgreSQL, exportables en
+  Markdown ou en JSON quand vous voulez, depuis l'application ou en ligne de commande.
+- **Pas de mise à jour surprise.** Le lanceur garde plusieurs versions côte à côte, et une équipe
+  peut figer son projet sur l'une d'elles.
+- **Utilisable par tous.** Tout se fait au clavier, chaque commande a un nom pour les lecteurs
+  d'écran, et rien ne repose sur la seule couleur. Thèmes clair et sombre, taille de l'interface
+  réglable ; animations et sons se réduisent ou se coupent.
+- **Testé à chaque changement.** Un millier de tests automatiques passent sous Windows, macOS et
+  Linux, et sur un vrai serveur PostgreSQL. Les failles connues et les licences incompatibles sont
+  recherchées dans les dépendances. ArchiBald est écrit en Rust, sans code `unsafe` à lui.
 
-![Relecture d'une transaction proposée par Claude : un système Podcasts, une classe, deux dépendances et une description complétée](docs/images/fr/review.png)
-
-Les assistants IA se connectent par le serveur MCP fourni. Ils lisent le projet et travaillent
-dans leur propre **transaction**, une copie isolée, comme une branche Git. Pendant qu'ils
-écrivent, ArchiBald les suit : le graphe se compose bloc par bloc sous vos yeux, à la vitesse que
-vous voulez, ou d'un coup avec « Passer ». Ensuite, vous voyez ce qu'ils ont changé, élément par élément, puis vous l'appliquez ou l'abandonnez. Chaque changement, le
-vôtre ou le leur, entre dans un historique où l'on peut annuler un commit précis.
-
-### Confier des specs précises à votre assistant
-
-![La fenêtre « Exporter pour l'IA » avec les specs Markdown générées](docs/images/fr/export.png)
-
-Exportez tout le projet ou un seul système, en Markdown ou en JSON, en français ou en anglais.
-Copiez-le dans une conversation ou enregistrez-le à côté de votre code. ArchiBald signale aussi ce
-qui manque (une description vide, un cycle de dépendances, un champ obligatoire non rempli) sans
-jamais vous bloquer.
-
-### Et aussi
-
-- **Thèmes clair et sombre**, taille de l'interface réglable, animations que l'on peut réduire.
-- **Agréable sous la main** : les blocs jaillissent, se soulèvent et se posent avec un « poc ». Sons
-  et effets se règlent, ou se coupent d'un raccourci.
-- **Le clavier d'abord** : tout se fait sans souris. <kbd>F1</kbd> affiche les raccourcis.
-- **Lecteurs d'écran** : chaque commande a un nom accessible.
-- **Un seul fichier par projet** quand vous travaillez seul, facile à copier et à sauvegarder.
-- **Un outil en ligne de commande** pour exporter, contrôler et relire sans ouvrir l'application.
+ArchiBald est encore jeune : son numéro de version commence par 0, et il avance vite. Cette page suit
+le développement : ce que les [nouveautés](CHANGELOG.fr.md) rangent sous « Non publié » arrive avec la
+prochaine version.
 
 ## Installation
 
@@ -182,10 +217,11 @@ claude mcp add archibald -- /chemin/vers/archibald-mcp /chemin/vers/mon-projet.a
 
 Par défaut, l'IA n'écrit que dans sa propre transaction : rien n'entre dans votre projet tant que
 vous ne l'avez pas relu et appliqué. `--read-only` la limite à la lecture, `--allow-apply` la
-laisse appliquer elle-même son travail (l'historique permet toujours de l'annuler). Le serveur lui
-demande de choisir toujours le genre de nœud le plus précis et d'écrire des textes faciles à lire. Les options et
-les limites du serveur sont décrites dans
-[crates/archibald-mcp/README.md](crates/archibald-mcp/README.md).
+laisse appliquer elle-même son travail (l'historique permet toujours de l'annuler).
+
+Ces options limitent le serveur, pas l'assistant : une IA qui dispose aussi d'un terminal pourrait
+modifier le fichier du projet sans passer par lui. La
+[documentation du serveur](crates/archibald-mcp/README.md) explique comment garantir la relecture.
 
 ## En ligne de commande
 
@@ -212,7 +248,8 @@ Ensuite, travaillez comme d'habitude : les changements des autres arrivent d'eux
 **⋯ › Historique…** montre qui a fait quoi.
 
 - Le mot de passe n'est jamais enregistré : l'application le demande à chaque ouverture.
-- Cochez **Connexion chiffrée (TLS)** dès que la base est jointe par Internet.
+- Gardez **Connexion chiffrée (TLS)** cochée, comme au départ, dès que la base est jointe par
+  Internet.
 - Quiconque peut se connecter à la base peut modifier le projet : les accès se gèrent avec les
   comptes PostgreSQL.
 - L'outil en ligne de commande et le serveur pour les IA prennent une adresse comme

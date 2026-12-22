@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Gretsok/ArchiBald/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/Gretsok/ArchiBald?label=version&color=f26b3a"></a>
+  <a href="https://github.com/Gretsok/ArchiBald/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/Gretsok/ArchiBald?filter=v*&label=version&color=f26b3a"></a>
   <a href="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml"><img alt="Tests" src="https://github.com/Gretsok/ArchiBald/actions/workflows/ci.yml/badge.svg?branch=develop"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
@@ -13,110 +13,141 @@
 <p align="center">
   <a href="#installation">Download</a> ·
   <a href="#getting-started">Getting started</a> ·
-  <a href="#work-as-a-team">Work as a team</a> ·
   <a href="#connect-an-ai-assistant">Connect an AI</a> ·
+  <a href="#work-as-a-team">Work as a team</a> ·
   <a href="CHANGELOG.md">What's new</a> ·
   <a href="README.fr.md">Français</a>
 </p>
 
 ![The ArchiBald window: systems of a music streaming service linked by their dependencies, with the inspector open on the Playback system](docs/images/en/overview.png)
 
-ArchiBald is a desktop app for sketching the architecture of a software project as a graph: the
-systems it is made of, what each one is responsible for, which ones depend on which, and the
-classes inside them. From that graph it writes precise specs, ready to hand to an AI coding
-assistant.
+AI assistants write code fast, but they guess whatever you didn't tell them. ArchiBald is a desktop
+app where you settle the architecture first: which systems exist, what each one is responsible for,
+what depends on what, what comes in and what goes out. It turns that graph into precise specs for
+your coding assistant.
 
-It doesn't read your code. It records your **intentions**, the direction you want the code to
-take, so that you and your AI agree on it before a line is written.
+It doesn't read your code. It records your **intentions**, so that you, your team and your AI agree
+before a line is written.
 
-Use it on your own, in a single file, or **as a team on a shared database**: everyone works on the
-same project at the same time, AI assistants included.
+- **Specs that leave no room for guessing.** They say what is required, what is left open, and what
+  you haven't decided yet.
+- **The AI proposes, you decide.** It works on an isolated copy while you watch. Nothing enters your
+  project until you have reviewed it.
+- **One project for the whole team.** Everyone edits it at the same time, and every change is signed
+  and can be undone.
+- **Your data stays with you.** A file on your computer or your own PostgreSQL database. No account,
+  no telemetry.
 
-Windows, macOS and Linux · English and French · free and open source.
+Windows, macOS and Linux · English and French · free and open source (MIT).
 
-## What you can do
+## From a graph to specs
 
-### Sketch your systems at any depth
-
-Systems can contain other systems. Give each one a responsibility, link it to the systems it
-relies on, and say why. Open a system to work inside it. Fields you define once (layer, team,
-criticality…) are filled in by everything below.
-
-### Describe the classes that matter
-
-![Inside the Playback system, in dark mode: the Player, Queue and Download classes with their attributes and methods](docs/images/en/classes.png)
-
-Attributes, methods, parameters and return types. Give an attribute the type of a class from
-another system and ArchiBald adds the missing dependency for you. Mark a list as exhaustive when
-nothing else should be added. **Structures**, **enumerations** and collections (`List<Track>`,
-`Map<Currency, Amount>`) work the same way.
-
-### Say the rest in your own words
-
-Not everything fits in a diagram. Add a **comment** to any node or attribute, and **context
-links** to a web page or a project file. Your AI assistant gets them along with the specs.
-
-### Show what comes in and what goes out
+You draw the subscription service of a music app:
 
 ![Inside the subscription service: on the left, an HTTP endpoint and a scheduled task call two actions; on the right, what comes out: a message, an HTTP call to Payments, an invoice file and an email; below, a structure and an enumeration](docs/images/en/nodes.png)
 
-Mark whatever runs as a single executable as an **application**, third-party services as **external
-systems**, and place scheduled **tasks** and **HTTP endpoints** where they live.
-On the other side, say what the program produces: **HTTP calls**, **files**, **messages** for other
-programs, **notifications** to people.
-<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> lists all these entries and exits. **Actions** say what each
-system can do, with their input and output. Each kind has its own shape and icon.
+ArchiBald writes this for your assistant (excerpts):
 
-Need a system described elsewhere? Add a **reference**: it points to that system without copying
-it, and a double-click takes you there.
+```markdown
+## Entry points
+- `Music streaming / Subscriptions` (application)
+  - `Subscribe` (HTTP endpoint) — `POST /subscriptions`
+  - `Renew` (task)
+
+### Action `Open a subscription`
+> Creates an account's trial.
+
+**Author's notes**
+> One free trial per account.
+
+**Input**
+- `plan: Plan`
+
+**Depends on** (open list)
+- `Music streaming / Subscriptions / Announce the trial`
+- `Music streaming / Accounts` — Attach to the account
+
+### Enumeration `Status`
+> Where a subscription stands.
+
+**Variants** (exhaustive list)
+- `Trial(Date)`
+- `Active`
+- `Cancelled`
+```
+
+Every export starts with a short guide that tells the AI how to read it: "exhaustive list" means add
+nothing, and whatever is marked as missing must be asked, not invented. Export the whole project or
+a single system, in Markdown or JSON.
+
+## What you can do
+
+### Describe a system as precisely as you need
+
+- **Systems inside systems.** Give each one a responsibility, link it to what it relies on, and say
+  why. Fields you define once (layer, team, criticality…) are filled in by everything below.
+- **What comes in, what goes out.** Applications, external services, HTTP endpoints, scheduled
+  tasks, HTTP calls, files, messages and notifications each have their own shape and icon.
+  <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> lists every entry and exit of the project.
+- **The classes that matter.** Classes, structures and enumerations, with their attributes, methods
+  and types. Use a type from another system and ArchiBald adds the missing dependency.
+- **The rest in your own words.** Comments, and links to a web page or a project file, are handed to
+  the AI along with the specs.
+
+ArchiBald also points out what is missing, such as an empty description, a dependency cycle or a
+required field left blank, without ever blocking you.
+
+![Inside the Playback system, in dark mode: the Player, Queue and Download classes with their attributes and methods](docs/images/en/classes.png)
+
+### Let an AI propose, and stay in charge
+
+![Claude is building a Podcasts system: the new blocks appear one by one in the graph, with a bar to pause, change speed or skip](docs/images/en/live.png)
+
+Claude Code, Claude Desktop and other [MCP](https://modelcontextprotocol.io) assistants connect to
+your project through the included server.
+
+1. **They work apart.** Each piece of work goes into a **transaction**, an isolated copy, like a Git
+   branch.
+2. **You watch.** The graph builds itself block by block as they write. Pause, speed up or skip to
+   the result.
+3. **You review.** See what changed, item by item, then apply it or discard it.
+4. **You can go back.** Once applied, the work is one entry in the history, and you can undo it.
+
+![Review of a transaction proposed by Claude: a Podcasts system, a class, two dependencies and a completed description](docs/images/en/review.png)
 
 ### Work on it together, live
 
 ![Several people on one project: the history lists a class added by Malik, a system changed by Léa and Claude's podcasts applied by Camille, while a banner announces "Project updated outside this window"](docs/images/en/team.png)
 
-Put the project on a shared PostgreSQL database and the whole team opens it at once, wherever
-they are. What the others change shows up within about two seconds, without moving your view or
-interrupting what you're typing; <kbd>F5</kbd> asks for it right away. Each person's AI assistant can connect to it too.
+Put the project in a shared PostgreSQL database and the whole team opens it at once. Other people's
+changes show up within about two seconds, without moving your view or interrupting what you type.
 
-- **Edits combine.** Two people changing different fields of the same system both keep their
-  work. On the same field, the latest change wins, and the earlier value stays in the history.
+- **Changes combine.** Two people changing different fields of the same system both keep their work.
+  On the same field, the latest change wins and the previous value stays in the history.
 - **Nothing is overwritten behind your back.** Edit something a colleague has just deleted, and
   ArchiBald tells you instead of bringing it back.
-- **Every change is signed.** The history shows who did what, and any change can be undone,
-  whoever made it.
-- **Big changes can wait for review.** Work in a transaction, an isolated copy, and apply it
-  once the team agrees.
+- **Big changes can wait for a review.** Work in a transaction and apply it once the team agrees.
 
-See [Work as a team](#work-as-a-team) to set it up.
+## Built to be relied on
 
-### Let an AI propose, and stay in control
+- **Nothing gets lost.** Changes are saved as you go, and each one enters a history that is never
+  rewritten: undoing an old change adds a new entry.
+- **Private by design.** ArchiBald contacts GitHub to look for and download new versions, and you can
+  turn the daily check off. Beyond that, it only talks to the database you choose. Connections to a
+  shared database are encrypted by default, and its password is never saved.
+- **No lock-in.** Projects are plain SQLite or PostgreSQL databases, exported to Markdown or JSON
+  whenever you like, from the app or the command line.
+- **No surprise updates.** The launcher keeps several versions side by side, and a team can pin its
+  project to one of them.
+- **Usable by everyone.** Everything can be done from the keyboard, every control has a name for
+  screen readers, and nothing relies on color alone. Light and dark themes, adjustable interface
+  size; animations and sounds can be turned down or off.
+- **Tested on every change.** About a thousand automated tests run on Windows, macOS and Linux, and
+  against a real PostgreSQL server. Dependencies are scanned for known vulnerabilities and
+  incompatible licenses. ArchiBald is written in Rust, with no `unsafe` code of its own.
 
-![Reviewing a transaction proposed by Claude: a new Podcasts system, a new class, two dependencies and a filled-in description](docs/images/en/review.png)
-
-AI assistants connect through the bundled MCP server. They read the project and work in their own
-**transaction**, an isolated copy, like a Git branch. While they write, ArchiBald follows them: the
-graph builds up block by block before your eyes, at the speed you choose, or all at once with
-"Skip". Then you see what they changed, item by item,
-then apply it or discard it. Every change, yours or theirs, lands in a history you can undo
-commit by commit.
-
-### Hand precise specs to your assistant
-
-![The "Export for AI" window showing the generated Markdown specs](docs/images/en/export.png)
-
-Export the whole project or a single system, as Markdown or JSON, in English or French. Copy it
-into a chat or save it next to your code. ArchiBald also points out what's missing (an empty
-description, a dependency cycle, a required field left blank) without ever stopping you.
-
-### And also
-
-- **Light and dark themes**, adjustable interface scale, animations you can reduce.
-- **Pleasant to handle**: blocks pop in, lift and land with a soft thud. Sounds and effects can be
-  adjusted, or muted with a shortcut.
-- **Keyboard first**: everything works without a mouse. Press <kbd>F1</kbd> to see the shortcuts.
-- **Screen readers**: every control has an accessible name.
-- **A single file per project** when you work alone, easy to copy and back up.
-- **A command-line tool** to export, check and review without opening the app.
+ArchiBald is still young: the version number starts with 0, and it moves fast. This page follows
+development, so what [What's new](CHANGELOG.md) lists under "Unreleased" arrives with the next version.
 
 ## Installation
 
@@ -174,9 +205,11 @@ claude mcp add archibald -- /path/to/archibald-mcp /path/to/my-project.archibald
 
 By default the AI only writes in its own transaction: nothing reaches your project until you
 have reviewed and applied it. Add `--read-only` to let it read only, or `--allow-apply` to let it
-apply its own work (the history still lets you undo it). The server tells it to always pick the
-most specific kind of node and to write easy-to-read text. The server's options and limits are
-described in [crates/archibald-mcp/README.md](crates/archibald-mcp/README.md) (in French).
+apply its own work (the history still lets you undo it).
+
+These options limit the server, not the assistant: an AI that also has a terminal could change the
+project file without going through it. The [server's documentation](crates/archibald-mcp/README.md)
+(in French) explains how to guarantee the review.
 
 ## Command line
 
@@ -203,7 +236,8 @@ Then work as usual: the others' changes come in by themselves, and **⋯ › His
 did what.
 
 - The password is never saved: the app asks for it each time you open the project.
-- Tick **Encrypted connection (TLS)** as soon as the database is reached over the internet.
+- Keep **Encrypted connection (TLS)** ticked, as it is by default, whenever the database is reached
+  over the internet.
 - Anyone who can connect to the database can change the project: access is managed with
   PostgreSQL accounts.
 - The command-line tool and the AI server take an address such as
