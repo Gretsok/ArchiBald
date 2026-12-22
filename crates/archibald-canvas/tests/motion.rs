@@ -138,9 +138,10 @@ fn dragging_a_card_replays_no_appearance() {
         assert!(steps <= 3, "pendant le glisser : {steps}");
     }
     h.drop_at(from + egui::vec2(84.0, 0.0));
-    // Le survol revient (une dizaine d'images) ; une apparition en prendrait plus de vingt.
+    // Le « poc » de la pose, puis plus rien. Qu'aucune carte ne réapparaisse est vérifié dans `anim`.
     let steps = h.try_run().expect("le dépôt se pose");
-    assert!(steps < 16, "après le dépôt : {steps}");
+    assert!((10..45).contains(&steps), "après le dépôt : {steps}");
+    assert!(!animating(&h));
 }
 
 #[test]

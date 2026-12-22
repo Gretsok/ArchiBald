@@ -6,6 +6,8 @@ use crate::{
     clipboard::{DraggedNodes, move_into},
     content::Kind,
     create::{NewNode, corner_under, link_problem},
+    effects::Landing,
+    feel::{Feel, Felt},
     framing,
     geometry::{GRID, Side, neighbor, notch_depth, snap_pos},
     keyboard::{Action, action},
@@ -21,6 +23,15 @@ use egui::{
     MouseWheelUnit, PointerButton, Pos2, Rect, Response, Vec2, pos2,
 };
 use std::collections::BTreeSet;
+
+/// Un cran sensible du déplacement, en unités du graphe : une case de la trame dessinée.
+const NOTCH: f32 = 32.0;
+/// Hauteurs différentes que peut prendre un cran.
+const DEGREES: i32 = 5;
+/// Secondes entre deux crans signalés, au moins.
+const CROSSING_PAUSE: f64 = 0.035;
+/// Gestes gardés si l'application ne les prend pas.
+const MAX_FELT: usize = 32;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum Gesture {
@@ -48,6 +59,8 @@ pub(crate) struct MoveNodes {
     /// Positions de départ ; le premier nœud est celui qu'on tient.
     origins: Vec<(NodeId, Pos2)>,
     delta: Vec2,
+    /// Ce que l'accroche à la trame retient du mouvement du pointeur.
+    drift: Vec2,
     /// Système du graphe sous le pointeur : relâcher y dépose les nœuds.
     into: Option<SystemId>,
 }
@@ -56,8 +69,17 @@ impl MoveNodes {
     /// Le nœud tenu s'accroche à la trame ; les autres gardent leur écart avec lui.
     fn drag_to(&mut self, pointer: Pos2) {
         if let Some((_, held)) = self.origins.first() {
-            self.delta = snap_pos(*held + (pointer - self.from)) - *held;
+            let wanted = pointer - self.from;
+            self.delta = snap_pos(*held + wanted) - *held;
+            // Hors des limites du graphe, la carte s'arrête : elle ne suit plus le pointeur.
+            let half = Vec2::splat(GRID / 2.0);
+            self.drift = (wanted - self.delta).clamp(-half, half);
         }
+    }
+
+    /// Place du nœud tenu.
+    fn place(&self) -> Option<Pos2> {
+        self.positions().next().map(|(_, at)| at)
     }
 
     pub fn positions(&self) -> impl Iterator<Item = (NodeId, Pos2)> + '_ {
@@ -88,6 +110,14 @@ impl Gesture {
             .flat_map(|d| d.origins.iter().map(|(id, _)| *id))
     }
 
+    /// Nœuds tenus, celui sous le pointeur d'abord, et leur écart à la trame.
+    pub fn held(&self) -> (Vec<NodeId>, Vec2) {
+        match self {
+            Self::Move(drag) => (drag.origins.iter().map(|(id, _)| *id).collect(), drag.drift),
+            _ => (Vec::new(), Vec2::ZERO),
+        }
+    }
+
     /// Oublie les nœuds disparus pendant le geste (synchronisation).
     pub fn keep_only(&mut self, exists: impl Fn(NodeId) -> bool) {
         let lost = match self {
@@ -115,7 +145,80 @@ pub(crate) struct Turn<'a, 'b> {
     pub events: &'a mut Vec<CanvasEvent>,
 }
 
+/// Cran de la trame où se trouve `at`.
+fn notch_of(at: Pos2) -> (i32, i32) {
+    let cell = |v: f32| (v / NOTCH).round() as i32;
+    (cell(at.x), cell(at.y))
+}
+
 impl CanvasState {
+    // --- Ressenti ---
+
+    /// Signale un moment du geste, situé dans la vue.
+    fn feel(&mut self, graph: SystemId, feel: Feel, at: Pos2) {
+        let pan = self.pan_of(graph, Position::new(at.x, at.y));
+        // Personne n'écoute : on ne garde que les derniers.
+        if self.felt.len() >= MAX_FELT {
+            self.felt.remove(0);
+        }
+        self.felt.push(Felt { feel, pan });
+    }
+
+    /// Signale un cran franchi entre deux places. Une rafale trop serrée ne ferait qu'un bruit.
+    fn feel_crossing(&mut self, t: &Turn<'_, '_>, from: Pos2, to: Pos2) {
+        let cell = notch_of(to);
+        if cell == notch_of(from) {
+            return;
+        }
+        let now = t.ui.input(|i| i.time);
+        if (now - self.crossed_at).abs() < CROSSING_PAUSE {
+            return;
+        }
+        self.crossed_at = now;
+        let degree = cell.0.wrapping_add(cell.1).rem_euclid(DEGREES) as u8;
+        self.feel(t.input.graph, Feel::Crossed { degree }, to);
+    }
+
+    /// Après les gestes de l'image : nouvelle sélection, nouvelle cible visée.
+    pub(crate) fn settle_feelings(&mut self, t: &Turn<'_, '_>) {
+        let graph = t.input.graph;
+        // Prendre un bloc le choisit aussi : on n'entend que la prise.
+        let quiet = matches!(self.gesture, Gesture::Move(_));
+        let picked = std::mem::take(&mut self.picked) && !quiet;
+        let group = matches!(self.current, Some(Item::Group(..)));
+        if picked && (group || !self.selection_is_empty()) {
+            // Un rectangle de sélection laisse l'élément courant où il était.
+            let chosen = |item: &Item| match item {
+                Item::Node(id) => self.selection.nodes.contains(id),
+                Item::Edge(_) | Item::Group(..) => true,
+            };
+            let current = self.current.filter(chosen);
+            let rect = current.and_then(|item| item.rect(t.scene));
+            let first = || self.selection.nodes.first();
+            let rect = rect.or_else(|| t.scene.rect_of(*first()?));
+            let at = rect.map_or(self.view_center(graph), |r| r.center());
+            self.feel(graph, Feel::Selected, at);
+        }
+        let aimed = match &self.gesture {
+            Gesture::Move(drag) => drag.into.map(NodeId::System),
+            Gesture::Link { .. } => {
+                (self.link_target(t.ui, t.view, t.scene)).map(|i| t.scene.content.nodes[i].id)
+            }
+            _ => None,
+        };
+        if aimed == self.aimed {
+            return;
+        }
+        self.aimed = aimed;
+        let possible = aimed.filter(|id| match self.gesture {
+            Gesture::Link { from, .. } => link_problem(t.input.project, from, *id).is_none(),
+            _ => true,
+        });
+        if let Some(rect) = possible.and_then(|id| t.scene.rect_of(id)) {
+            self.feel(graph, Feel::Aimed, rect.center());
+        }
+    }
+
     pub(crate) fn has_focus(&self, ui: &egui::Ui) -> bool {
         self.focus.is_some_and(|id| ui.memory(|m| m.has_focus(id)))
     }
@@ -164,6 +267,7 @@ impl CanvasState {
         if self.by_key && arrived {
             if let (true, Some(Item::Node(id))) = (self.selection_is_empty(), self.current) {
                 self.selection = Selection::node(id);
+                self.picked = true;
             }
             if let Some(item) = self.current {
                 self.bring_into_view(t.scene, item, false);
@@ -385,7 +489,7 @@ impl CanvasState {
         match item {
             Item::Node(id) if extend => {
                 self.selection.dependency = None;
-                self.selection.nodes.insert(id);
+                self.picked |= self.selection.nodes.insert(id);
                 self.pending = None;
             }
             _ => self.select_item(item),
@@ -442,7 +546,13 @@ impl CanvasState {
             return;
         }
         t.events.push(move_command(&moves));
+        // Le nœud courant donne le cran ; sinon le premier.
+        let lead = |(id, _): &&(NodeId, Pos2)| self.current == Some(Item::Node(*id));
+        let lead = moves.iter().find(lead).or(moves.first()).map(|(_, at)| *at);
         self.preview(t, moves);
+        if let Some(at) = lead {
+            self.feel_crossing(t, at - delta, at);
+        }
         t.scene.expire();
         if let Some(item) = self.current {
             self.bring_into_view(t.scene, item, false);
@@ -453,11 +563,14 @@ impl CanvasState {
 
     /// Change la sélection à la demande de l'utilisateur.
     pub(crate) fn select(&mut self, selection: Selection) {
+        self.picked |= self.selection != selection;
         self.selection = selection;
         self.pending = None;
     }
 
     pub(crate) fn select_item(&mut self, item: Item) {
+        // Un groupe ne passe pas par la sélection.
+        self.picked |= matches!(item, Item::Group(..)) && self.current != Some(item);
         self.current = Some(item);
         self.select(match item {
             Item::Node(id) => Selection::node(id),
@@ -478,6 +591,7 @@ impl CanvasState {
         self.current = Some(Item::Node(id));
         self.pending = None;
         self.selection.dependency = None;
+        self.picked = true;
         if !self.selection.nodes.remove(&id) {
             self.selection.nodes.insert(id);
         }
@@ -700,14 +814,17 @@ impl CanvasState {
         let mut origins = vec![(held, t.scene.rects[i].min)];
         let others = self.selection.nodes.iter().filter(|id| **id != held);
         origins.extend(others.filter_map(|id| Some((*id, t.scene.rect_of(*id)?.min))));
+        let center = t.scene.rects[i].center();
         let nodes = origins.iter().map(|(id, _)| *id).collect();
         DragAndDrop::set_payload(t.ui.ctx(), DraggedNodes(nodes));
         self.gesture = Gesture::Move(MoveNodes {
             from,
             origins,
             delta: Vec2::ZERO,
+            drift: Vec2::ZERO,
             into: None,
         });
+        self.feel(t.input.graph, Feel::Lifted, center);
     }
 
     fn continue_drag(&mut self, t: &mut Turn<'_, '_>, at: Pos2) {
@@ -724,10 +841,12 @@ impl CanvasState {
                         .filter(|(r, _)| area.intersects(**r))
                         .map(|(_, n)| n.id),
                 );
-                self.select(Selection {
+                // Pas de signal à chaque image : il vient quand on relâche.
+                self.selection = Selection {
                     nodes,
                     dependency: None,
-                });
+                };
+                self.pending = None;
             }
             Gesture::Move(drag) => {
                 // egui reprend la charge sur Échap, avant que le graphe ne voie la touche.
@@ -737,14 +856,18 @@ impl CanvasState {
                     self.gesture = Gesture::Cancelled;
                     return;
                 }
-                let before = drag.delta;
+                let (before, place) = (drag.delta, drag.place());
                 drag.drag_to(at);
                 drag.into = inside
                     .then(|| drop_target(t.scene, at, &drag.origins))
                     .flatten();
                 if drag.delta != before {
                     let moves: Vec<_> = drag.positions().collect();
+                    let now = drag.place();
                     self.preview(t, moves);
+                    if let (Some(from), Some(to)) = (place, now) {
+                        self.feel_crossing(t, from, to);
+                    }
                 }
             }
             _ => {}
@@ -756,7 +879,18 @@ impl CanvasState {
         if matches!(self.gesture, Gesture::Link { by_key: true, .. }) {
             return;
         }
-        match std::mem::take(&mut self.gesture) {
+        let gesture = std::mem::take(&mut self.gesture);
+        // Sans focus sur le graphe, c'est egui qui interrompt le glisser sur Échap.
+        let escaped =
+            t.ui.input(|i| i.key_down(Key::Escape) || i.key_pressed(Key::Escape));
+        if let (Gesture::Move(drag), false) = (&gesture, escaped) {
+            let at = drag.place().unwrap_or(at);
+            self.feel(t.input.graph, Feel::Dropped, at);
+        }
+        match gesture {
+            Gesture::Marquee { base, .. } => {
+                self.picked |= self.selection.nodes != base;
+            }
             Gesture::Move(drag)
                 if !DragAndDrop::has_payload_of_type::<DraggedNodes>(t.ui.ctx()) =>
             {
@@ -767,14 +901,19 @@ impl CanvasState {
                 DragAndDrop::clear_payload(t.ui.ctx());
                 let nodes: Vec<_> = drag.origins.iter().map(|(id, _)| *id).collect();
                 if let Some(into) = drag.into {
+                    self.landing = Some(Landing::Into(into));
                     let command = move_into(t.input.project, &nodes, into);
                     t.events.push(CanvasEvent::Execute(command));
                 }
                 t.scene.expire();
                 t.ui.ctx().request_repaint();
             }
-            Gesture::Move(drag) if drag.delta != Vec2::ZERO => {
+            Gesture::Move(drag) => {
                 DragAndDrop::clear_payload(t.ui.ctx());
+                self.landing = Some(Landing::Here);
+                if drag.delta == Vec2::ZERO {
+                    return;
+                }
                 let moves: Vec<_> = drag.positions().collect();
                 t.events.push(move_command(&moves));
                 t.scene.expire();
@@ -923,7 +1062,7 @@ impl CanvasState {
     }
 
     /// Cible du lien en cours : le nœud courant au clavier, celui sous le pointeur sinon.
-    fn link_target(&self, ui: &egui::Ui, pencil: &Pencil<'_>, scene: &Scene) -> Option<usize> {
+    fn link_target(&self, ui: &egui::Ui, view: Rect, scene: &Scene) -> Option<usize> {
         match self.gesture {
             Gesture::Link { by_key: true, .. } => match self.current? {
                 Item::Node(id) => scene.rank(id),
@@ -931,7 +1070,8 @@ impl CanvasState {
             },
             Gesture::Link { .. } => {
                 let pointer = ui.input(|i| i.pointer.interact_pos())?;
-                scene.node_at(pencil.camera.to_world(pencil.view, pointer), |_| false)
+                let at = self.camera(scene.graph).to_world(view, pointer);
+                scene.node_at(at, |_| false)
             }
             _ => None,
         }
@@ -956,7 +1096,7 @@ impl CanvasState {
                 let Some(origin) = scene.rect_of(NodeId::System(*from)) else {
                     return;
                 };
-                let target = self.link_target(ui, pencil, scene);
+                let target = self.link_target(ui, pencil.view, scene);
                 let problem = target
                     .and_then(|i| link_problem(input.project, *from, scene.content.nodes[i].id));
                 let at_origin = target.is_some_and(|i| scene.rects[i] == origin);
@@ -1125,6 +1265,7 @@ mod tests {
         let ids = [0, 1].map(|_| NodeId::System(SystemId::new()));
         let mut drag = MoveNodes {
             into: None,
+            drift: Vec2::ZERO,
             from: pos2(50.0, 50.0),
             origins: vec![(ids[0], pos2(3.0, 0.0)), (ids[1], pos2(100.0, 5.0))],
             delta: Vec2::ZERO,
@@ -1132,6 +1273,8 @@ mod tests {
         drag.drag_to(pos2(72.0, 61.0));
         let found: Vec<_> = drag.positions().map(|(_, p)| p).collect();
         assert_eq!(found, [pos2(24.0, 8.0), pos2(121.0, 13.0)]);
+        // Ce qui manque pour être exactement sous le pointeur.
+        assert_eq!(drag.drift, vec2(1.0, 3.0));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::{
 use archibald_core::{DependencyId, EntityId, NodeId, Position, Project, SystemId};
 use archibald_i18n::Lang;
 use egui::emath::{Pos2, Rect, Vec2, pos2, vec2};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const LABEL_SIZE: f32 = 12.0;
 /// Hauteur réservée à une ligne de texte sur une flèche.
@@ -61,14 +61,24 @@ pub struct Scene {
     marks_stale: bool,
     /// Change à chaque reconstruction : la liste des nœuds a pu changer.
     pub generation: u64,
+    /// Change aussi à chaque aperçu : une carte a pu changer de place.
+    pub revision: u64,
+    /// Cartes que la dernière reconstruction a retirées de ce graphe, telles qu'elles étaient.
+    pub departed: Option<Box<Scene>>,
 }
 
 impl Scene {
     pub fn new(project: &Project, graph: SystemId, lang: Lang, m: &mut dyn Measure) -> Self {
-        let mut scene = Self {
+        let mut scene = Self::empty(project.clone(), graph, lang);
+        scene.rebuild(m, None);
+        scene
+    }
+
+    fn empty(project: Project, graph: SystemId, lang: Lang) -> Self {
+        Self {
             graph,
             lang,
-            project: project.clone(),
+            project,
             content: Content::default(),
             layouts: Vec::new(),
             rects: Vec::new(),
@@ -85,9 +95,9 @@ impl Scene {
             changes: HashMap::new(),
             marks_stale: true,
             generation: 0,
-        };
-        scene.rebuild(m);
-        scene
+            revision: 0,
+            departed: None,
+        }
     }
 
     /// Reprend le projet s'il a changé. Vrai si la scène a été reconstruite.
@@ -102,13 +112,12 @@ impl Scene {
         if same && !self.stale {
             return false;
         }
-        if !same {
-            self.project.clone_from(project);
-        }
+        let old = (!same).then(|| std::mem::replace(&mut self.project, project.clone()));
+        let old = old.filter(|_| self.graph == graph);
         self.graph = graph;
         self.lang = lang;
         self.stale = false;
-        self.rebuild(m);
+        self.rebuild(m, old);
         true
     }
 
@@ -127,9 +136,11 @@ impl Scene {
         self.marks = Marks::new(&self.project, self.graph, &self.content, changes);
     }
 
-    fn rebuild(&mut self, m: &mut dyn Measure) {
+    /// `old` : ce que montrait ce même graphe, si le projet vient de changer.
+    fn rebuild(&mut self, m: &mut dyn Measure, old: Option<Project>) {
         self.marks_stale = true;
         self.generation += 1;
+        self.revision += 1;
         let unnamed = self.lang.tr("common.unnamed");
         let content = Content::new(&self.project, self.graph, unnamed);
         let layouts: Vec<NodeLayout> = content
@@ -143,7 +154,9 @@ impl Scene {
             let same = self.layouts[old] == *layout && self.content.nodes[old].name == node.name;
             same.then(|| std::mem::take(&mut self.texts[old]))
         });
-        self.texts = texts.map(Option::unwrap_or_default).collect();
+        let texts = texts.map(Option::unwrap_or_default).collect();
+        self.departed = old.and_then(|old| self.take_departed(old, &content));
+        self.texts = texts;
         let nodes = content.nodes.iter();
         self.ranks = nodes.enumerate().map(|(i, n)| (n.id, i)).collect();
         self.rects = content
@@ -189,12 +202,33 @@ impl Scene {
         self.place_labels(m);
     }
 
+    /// Détache les cartes absentes du nouveau contenu, dans une scène à elles : on peut encore les
+    /// peindre pendant qu'elles s'effacent.
+    fn take_departed(&mut self, old: Project, content: &Content) -> Option<Box<Self>> {
+        let stays: HashSet<NodeId> = content.nodes.iter().map(|n| n.id).collect();
+        let gone: Vec<usize> = (0..self.content.nodes.len())
+            .filter(|i| !stays.contains(&self.content.nodes[*i].id))
+            .collect();
+        if gone.is_empty() {
+            return None;
+        }
+        let mut scene = Self::empty(old, self.graph, self.lang);
+        for i in gone {
+            scene.content.nodes.push(self.content.nodes[i].clone());
+            scene.layouts.push(self.layouts[i].clone());
+            scene.rects.push(self.rects[i]);
+            scene.texts.push(std::mem::take(&mut self.texts[i]));
+        }
+        Some(Box::new(scene))
+    }
+
     /// Aperçu local : déplace des nœuds sans toucher au projet, et retrace les flèches.
     pub fn preview(
         &mut self,
         moves: impl IntoIterator<Item = (NodeId, Pos2)>,
         m: &mut dyn Measure,
     ) {
+        self.revision += 1;
         for (id, at) in moves {
             if let Some(i) = self.rank(id) {
                 let at = tame(at.x, at.y);

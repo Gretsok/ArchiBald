@@ -11,7 +11,9 @@ mod camera;
 mod clipboard;
 mod content;
 mod create;
+mod effects;
 mod feel;
+mod flourish;
 mod geometry;
 pub mod glyph;
 mod interaction;
@@ -30,6 +32,8 @@ use accessibility::Item;
 use archibald_core::{Command, DependencyId, EntityId, Fragment, NodeId, Project, SystemId};
 use archibald_i18n::Lang;
 use camera::Camera;
+use content::EdgeKind;
+use effects::{Arrow, Card, Flourishes, Landing, Moment};
 use egui::{Pos2, Rect, Sense, UiBuilder};
 use interaction::Gesture;
 use layout::Measure;
@@ -151,6 +155,19 @@ pub struct CanvasState {
     moved: Option<(SystemId, Fragment)>,
     /// Gestes à faire entendre, depuis la dernière fois que l'application les a pris.
     felt: Vec<Felt>,
+    /// Un geste vient de changer la sélection.
+    picked: bool,
+    /// Dernière cible visée par le lien ou les blocs tenus.
+    aimed: Option<NodeId>,
+    /// Instant du dernier cran signalé.
+    crossed_at: f64,
+    /// Des blocs viennent d'être posés, pendant cette image.
+    landing: Option<Landing>,
+    flourishes: Flourishes,
+    /// La relecture montrait des changements à l'image précédente.
+    reviewing: bool,
+    /// La prochaine différence du projet se pose sans effet.
+    skip: bool,
 }
 
 /// Sélection demandée avant que le projet ne contienne l'élément : l'application exécute la
@@ -264,6 +281,7 @@ impl CanvasState {
         self.handle_keyboard(&mut turn);
         self.handle_pointer(&mut turn);
         self.follow_focus(&mut turn);
+        self.settle_feelings(&turn);
         self.register_items(&mut turn);
 
         let mut advances = std::mem::take(&mut self.advances);
@@ -308,6 +326,8 @@ impl CanvasState {
         }
         if atlas_reset || palette_changed {
             scene.texts.fill_with(NodeText::default);
+            scene.departed = None;
+            self.flourishes.drop_ghosts();
         }
         scene
     }
@@ -437,15 +457,67 @@ impl CanvasState {
         };
         let nodes = (scene.content.nodes.iter()).zip(&scene.rects);
         self.anim.update(&frame, nodes.map(|(n, r)| (n.id, r.min)));
+        self.play(frame.now, input, scene);
+        let traces = self.flourishes.traces();
+        light.traced = traces
+            .filter_map(|(id, part)| Some((scene.direct_edge(id)?, part)))
+            .collect();
         let mut measure = FontMeasure {
             ctx: ui.ctx(),
             advances,
         };
-        let flowing = pencil.scene(scene, &light, &self.anim, &mut measure);
-        if flowing || self.anim.busy() {
+        let play = &mut self.flourishes;
+        let flowing = pencil.scene(scene, &light, &self.anim, play, &mut measure);
+        if flowing || self.anim.busy() || self.flourishes.busy() {
             ui.ctx().request_repaint();
         }
         self.paint_gesture(ui, &pencil, scene, input);
+    }
+
+    /// Fait avancer ressorts et petits effets.
+    fn play(&mut self, now: f64, input: &CanvasInput<'_>, scene: &mut Scene) {
+        let reviewing = !input.marks.is_empty();
+        let entered = std::mem::replace(&mut self.reviewing, reviewing) != reviewing;
+        let changed = self.flourishes.revision() != scene.revision;
+        // Entrer dans une relecture ou en sortir montre un autre projet : personne n'a rien créé.
+        // Des marques qui arrivent seules ne coupent pas une animation en cours.
+        let quiet = changed && (std::mem::take(&mut self.skip) || entered);
+        if let Some(gone) = scene.departed.take()
+            && !quiet
+            && input.motion
+        {
+            let lives = |id: NodeId| input.project.get(id.into()).is_some();
+            self.flourishes.depart(gone, now, lives);
+        }
+        let (held, drift) = self.gesture.held();
+        let moment = Moment {
+            now,
+            motion: input.motion,
+            effects: input.effects,
+            graph: scene.graph,
+            revision: scene.revision,
+            near: self.camera(scene.graph).zoom >= flourish::EFFECT_ZOOM,
+            gesture: !self.gesture.is_none(),
+            held: &held,
+            drift,
+            landing: self.landing.take(),
+            quiet,
+        };
+        let nodes = scene.content.nodes.iter().zip(&scene.rects);
+        let cards = nodes.map(|(n, rect)| Card {
+            id: n.id,
+            rect: *rect,
+            kind: n.kind(),
+        });
+        let edges = scene.content.edges.iter();
+        let arrows = edges.filter_map(|e| match e.kind {
+            EdgeKind::Direct { id, .. } => Some(Arrow {
+                id,
+                to: scene.content.nodes[e.to].id,
+            }),
+            EdgeKind::Grouped(_) => None,
+        });
+        self.flourishes.update(&moment, cards, arrows);
     }
 
     fn highlight(&self, ui: &egui::Ui, scene: &Scene, pencil: &Pencil<'_>) -> Highlight {
@@ -494,6 +566,22 @@ impl CanvasState {
     /// Gestes ressentis depuis le dernier appel, dans l'ordre.
     pub fn take_felt(&mut self) -> Vec<Felt> {
         std::mem::take(&mut self.felt)
+    }
+
+    /// Place d'un point du graphe dans la vue : -1 au bord gauche, 1 au bord droit. 0 tant que ce
+    /// graphe n'a pas été montré.
+    pub fn pan_of(&self, graph: SystemId, at: archibald_core::Position) -> f32 {
+        let (Some(view), Some(camera)) = (self.view, self.cameras.get(&graph)) else {
+            return 0.0;
+        };
+        let x = camera.to_screen(view, geometry::tame(at.x, at.y)).x;
+        ((x - view.center().x) / (view.width() / 2.0).max(1.0)).clamp(-1.0, 1.0)
+    }
+
+    /// À appeler quand le projet montré change sans que personne n'y ait touché (autre
+    /// transaction, version ancienne) : sa prochaine différence se pose d'emblée, sans effet.
+    pub fn skip_effects(&mut self) {
+        self.skip = true;
     }
 
     /// Cadre tout le contenu du graphe à la prochaine image.
