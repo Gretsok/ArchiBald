@@ -167,16 +167,20 @@ impl CanvasState {
     /// Signale un cran franchi entre deux places. Une rafale trop serrée ne ferait qu'un bruit.
     fn feel_crossing(&mut self, t: &Turn<'_, '_>, from: Pos2, to: Pos2) {
         let cell = notch_of(to);
-        if cell == notch_of(from) {
-            return;
+        if cell != notch_of(from) {
+            self.feel_notch(t, cell, to);
         }
+    }
+
+    /// Un cran, sauf s'il suit le précédent de trop près.
+    fn feel_notch(&mut self, t: &Turn<'_, '_>, cell: (i32, i32), at: Pos2) {
         let now = t.ui.input(|i| i.time);
         if (now - self.crossed_at).abs() < CROSSING_PAUSE {
             return;
         }
         self.crossed_at = now;
         let degree = cell.0.wrapping_add(cell.1).rem_euclid(DEGREES) as u8;
-        self.feel(t.input.graph, Feel::Crossed { degree }, to);
+        self.feel(t.input.graph, Feel::Crossed { degree }, at);
     }
 
     /// Après les gestes de l'image : nouvelle sélection, nouvelle cible visée.
@@ -551,7 +555,13 @@ impl CanvasState {
         let lead = moves.iter().find(lead).or(moves.first()).map(|(_, at)| *at);
         self.preview(t, moves);
         if let Some(at) = lead {
-            self.feel_crossing(t, at - delta, at);
+            // Chaque appui répond, même quand son pas est plus court qu'un cran de la trame.
+            let step = delta.length().max(1.0);
+            self.feel_notch(
+                t,
+                ((at.x / step).round() as i32, (at.y / step).round() as i32),
+                at,
+            );
         }
         t.scene.expire();
         if let Some(item) = self.current {

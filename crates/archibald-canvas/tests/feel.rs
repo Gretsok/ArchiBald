@@ -201,19 +201,19 @@ fn a_link_aims_at_possible_targets_only() {
 }
 
 #[test]
-fn moving_with_the_keyboard_crosses_the_grid() {
+fn every_move_with_the_keyboard_answers() {
     let mut w = world();
     let canvas = &mut w.h.state_mut().canvas;
     canvas.reveal(w.root, NodeId::System(w.b));
     canvas.request_focus();
     w.h.run();
-    // Huit pas de 8 unités : deux cases de 32.
+    // Des pas plus courts qu'une case : chaque appui répond quand même.
     for _ in 0..8 {
         w.h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowDown);
         w.h.run();
     }
     let felt = w.feels();
-    assert_eq!(felt.len(), 2, "{felt:?}");
+    assert_eq!(felt.len(), 8, "{felt:?}");
     assert!(felt.iter().all(|f| matches!(f, Feel::Crossed { .. })));
 }
 
