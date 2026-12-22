@@ -48,6 +48,15 @@ impl Location {
             Self::Postgres(c) => format!("{}@{}:{}/{}", c.user, c.host, c.port, c.database),
         }
     }
+
+    /// Le moteur accepte-t-il les liens de contexte vers un chemin local ([`LinkKind::LocalPath`]) ?
+    /// Seulement SQLite : le chemin est relatif au dossier du fichier de projet, qu'une base
+    /// partagée n'a pas. L'interface ne les propose qu'ici ; la base ne les refuse jamais.
+    ///
+    /// [`LinkKind::LocalPath`]: archibald_core::LinkKind::LocalPath
+    pub fn supports_local_paths(&self) -> bool {
+        matches!(self, Self::Sqlite(_))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -514,6 +523,11 @@ impl Store {
         })
     }
 
+    /// Comme [`Location::supports_local_paths`], pour le projet ouvert.
+    pub fn supports_local_paths(&self) -> bool {
+        self.conn.dialect() == Dialect::Sqlite
+    }
+
     /// Lecture légère, appelée régulièrement pour savoir si la version locale est périmée.
     /// [`StoreError::NewerSchema`] si une version plus récente a mis le projet à jour entre-temps.
     pub fn revision(&mut self) -> Result<Revision, StoreError> {
@@ -741,6 +755,290 @@ mod tests {
         assert_eq!(loc.display_name(), "u@h:1/d");
     }
 
+    /// Écrit `project` comme le faisaient les versions 1 à 4 : seulement les colonnes qu'elles
+    /// connaissaient. Pas de champ de métadonnées (sa portée n'existe qu'à partir de V3).
+    fn write_legacy(c: &mut Conn, project: &Project) -> Result<(), StoreError> {
+        use archibald_core::{Entity, Passing, TypeRef, TypeSpec};
+        use sql::Value;
+        let t = |id: &dyn std::fmt::Display| Value::Text(id.to_string());
+        let ty = |spec: &TypeSpec| -> (Value, Option<archibald_core::ClassId>) {
+            match &spec.ty {
+                TypeRef::External(s) => (Value::Text(s.clone()), None),
+                TypeRef::Class(id) => (Value::Null, Some(*id)),
+                _ => (Value::Null, None),
+            }
+        };
+        let passing = |p: Passing| {
+            Value::from(match p {
+                Passing::Unspecified => "unspecified",
+                Passing::Copy => "copy",
+                Passing::Reference => "reference",
+            })
+        };
+        c.execute(
+            "INSERT INTO sync_state (id, revision, updated_at_ms) VALUES (1, 0, 42)",
+            &[],
+        )?;
+        for entity in project.entities() {
+            match entity {
+                Entity::System(s) => c.execute(
+                    "INSERT INTO systems (id, parent_id, is_root, name, description, \
+                     strict_dependencies, pos_x, pos_y) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    &[
+                        t(&s.id),
+                        s.parent.map(|p| p.to_string()).into(),
+                        s.parent.is_none().into(),
+                        s.name.as_str().into(),
+                        s.description.as_str().into(),
+                        s.strict_dependencies.into(),
+                        s.position.x.into(),
+                        s.position.y.into(),
+                    ],
+                )?,
+                Entity::Dependency(d) => c.execute(
+                    "INSERT INTO dependencies VALUES (?, ?, ?, ?)",
+                    &[
+                        t(&d.id),
+                        t(&d.from),
+                        t(&d.to),
+                        d.description.as_str().into(),
+                    ],
+                )?,
+                Entity::Class(k) => c.execute(
+                    "INSERT INTO classes VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    &[
+                        t(&k.id),
+                        t(&k.system),
+                        k.name.as_str().into(),
+                        k.description.as_str().into(),
+                        k.attributes_exhaustive.into(),
+                        k.methods_exhaustive.into(),
+                        k.position.x.into(),
+                        k.position.y.into(),
+                    ],
+                )?,
+                Entity::Attribute(a) => {
+                    let (external, class) = ty(&a.spec);
+                    c.execute(
+                        "INSERT INTO attributes VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        &[
+                            t(&a.id),
+                            t(&a.class),
+                            a.name.as_str().into(),
+                            a.description.as_str().into(),
+                            external,
+                            passing(a.spec.passing),
+                            a.order.into(),
+                        ],
+                    )?;
+                    if let Some(class) = class {
+                        c.execute(
+                            "INSERT INTO type_references (attribute_id, target_class_id) \
+                             VALUES (?, ?)",
+                            &[t(&a.id), t(&class)],
+                        )?;
+                    }
+                    0
+                }
+                Entity::Method(m) => c.execute(
+                    "INSERT INTO methods VALUES (?, ?, ?, ?, ?)",
+                    &[
+                        t(&m.id),
+                        t(&m.class),
+                        m.name.as_str().into(),
+                        m.description.as_str().into(),
+                        m.order.into(),
+                    ],
+                )?,
+                Entity::Parameter(p) => {
+                    let (external, class) = ty(&p.spec);
+                    c.execute(
+                        "INSERT INTO parameters VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        &[
+                            t(&p.id),
+                            t(&p.method),
+                            p.name.as_str().into(),
+                            p.description.as_str().into(),
+                            external,
+                            passing(p.spec.passing),
+                            p.order.into(),
+                        ],
+                    )?;
+                    if let Some(class) = class {
+                        c.execute(
+                            "INSERT INTO type_references (parameter_id, target_class_id) \
+                             VALUES (?, ?)",
+                            &[t(&p.id), t(&class)],
+                        )?;
+                    }
+                    0
+                }
+                Entity::ReturnValue(r) => {
+                    let (external, class) = ty(&r.spec);
+                    c.execute(
+                        "INSERT INTO return_values VALUES (?, ?, ?, ?)",
+                        &[
+                            t(&r.method),
+                            r.description.as_str().into(),
+                            external,
+                            passing(r.spec.passing),
+                        ],
+                    )?;
+                    if let Some(class) = class {
+                        c.execute(
+                            "INSERT INTO type_references (return_method_id, target_class_id) \
+                             VALUES (?, ?)",
+                            &[t(&r.method), t(&class)],
+                        )?;
+                    }
+                    0
+                }
+                other => panic!("absent des anciens formats : {other:?}"),
+            };
+        }
+        Ok(())
+    }
+
+    /// Un projet écrit par une version au format 4 (genres, commentaires, liens, entrées et
+    /// sorties encore inconnus) se relit à l'identique, avant et après la mise à jour, puis reçoit
+    /// les nouveaux champs.
+    #[test]
+    fn v4_project_reads_identically_and_takes_the_new_fields() {
+        use archibald_core::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v4.archibald");
+        let mut project = Project::new("format 4");
+        let a = System::new(Some(project.root()), "A", Position::new(1.0, 2.0));
+        let b = System::new(Some(project.root()), "B", Position::default());
+        let c1 = Class::new(a.id, "C1", Position::default());
+        let c2 = Class::new(b.id, "C2", Position::default());
+        let att = Attribute {
+            id: AttributeId::new(),
+            class: c1.id,
+            name: "c2".into(),
+            description: "vers C2".into(),
+            comment: String::new(),
+            spec: TypeSpec {
+                ty: TypeRef::Class(c2.id),
+                passing: Passing::Reference,
+            },
+            order: 0,
+        };
+        let method = Method {
+            id: MethodId::new(),
+            class: c1.id,
+            name: "run".into(),
+            description: String::new(),
+            comment: String::new(),
+            order: 0,
+        };
+        let param = Parameter {
+            id: ParameterId::new(),
+            method: method.id,
+            name: "n".into(),
+            description: String::new(),
+            comment: String::new(),
+            spec: TypeSpec {
+                ty: TypeRef::External("u32".into()),
+                passing: Passing::Copy,
+            },
+            order: 0,
+        };
+        let ret = ReturnValue {
+            method: method.id,
+            description: "le résultat".into(),
+            comment: String::new(),
+            spec: TypeSpec {
+                ty: TypeRef::Class(c2.id),
+                passing: Passing::Unspecified,
+            },
+        };
+        let dep = Dependency {
+            id: DependencyId::new(),
+            from: a.id,
+            to: b.id,
+            description: "A utilise B".into(),
+        };
+        let entities: Vec<Entity> = vec![
+            a.clone().into(),
+            b.into(),
+            c1.into(),
+            c2.clone().into(),
+            att.into(),
+            method.into(),
+            param.into(),
+            Entity::ReturnValue(ret),
+            dep.into(),
+        ];
+        project.apply(&ChangeSet(
+            entities.into_iter().map(Change::created).collect(),
+        ));
+        {
+            let mut conn = Conn::open_sqlite(&path, FileAccess::Create).unwrap();
+            conn.tune_sqlite().unwrap();
+            conn.transaction(TxMode::Write, |c| {
+                for script in &schema::MIGRATIONS[..4] {
+                    c.batch(script)?;
+                }
+                write_legacy(c, &project)
+            })
+            .unwrap();
+            assert_eq!(schema::read_version(&mut conn).unwrap(), 4);
+        }
+        let location = Location::Sqlite(path.clone());
+        let bytes = std::fs::read(&path).unwrap();
+        let (_, snapshot) = Store::open_read_only(&location).unwrap();
+        assert_eq!(snapshot.project, project);
+        assert!(std::fs::read(&path).unwrap() == bytes);
+        assert!(matches!(
+            Store::open(&location),
+            Err(StoreError::OutdatedSchema { found: 4 })
+        ));
+        Store::upgrade(&location).unwrap();
+        let (mut store, snapshot) = Store::open(&location).unwrap();
+        assert_eq!(snapshot.project, project);
+        assert_eq!(store.info().unwrap().format, crate::FORMAT);
+
+        // Les nouveaux champs s'écrivent sur le projet monté de version.
+        let mut app = a.clone();
+        app.kind = SystemKind::Application;
+        app.comment = "désormais une application".into();
+        app.links = vec![ContextLink {
+            id: ContextLinkId::new(),
+            kind: LinkKind::LocalPath,
+            target: "notes.md".into(),
+            label: String::new(),
+        }];
+        let mut action = System::new(Some(a.id), "Agir", Position::default());
+        action.kind = SystemKind::Action;
+        action.input = "un ordre".into();
+        let io = IoValue {
+            id: IoValueId::new(),
+            owner: action.id,
+            direction: IoDirection::Output,
+            name: "résultats".into(),
+            description: String::new(),
+            comment: "en vrac".into(),
+            spec: TypeSpec {
+                ty: TypeRef::List(Box::new(TypeRef::Class(c2.id))),
+                passing: Passing::Unspecified,
+            },
+            order: 0,
+        };
+        let mut record = c2.clone();
+        record.kind = ClassKind::Struct;
+        let cs = ChangeSet(vec![
+            Change::updated(a, app),
+            Change::created(action),
+            Change::created(io),
+            Change::updated(c2, record),
+        ]);
+        store.commit(&cs).unwrap();
+        project.apply(&cs);
+        drop(store);
+        assert_eq!(Store::open(&location).unwrap().1.project, project);
+    }
+
     /// Base réellement créée en V1 (sans historique), puis ouverte par le code courant.
     #[test]
     fn v1_database_is_upgraded_on_request() {
@@ -755,7 +1053,7 @@ mod tests {
             conn.tune_sqlite().unwrap();
             conn.transaction(TxMode::Write, |c| {
                 c.batch(schema::MIGRATIONS[0])?;
-                repo::initialize(c, &project, 42).map(|_| ())
+                write_legacy(c, &project)
             })
             .unwrap();
             assert_eq!(schema::read_version(&mut conn).unwrap(), 1);
@@ -837,7 +1135,7 @@ mod tests {
             conn.transaction(TxMode::Write, |c| {
                 c.batch(schema::MIGRATIONS[0])?;
                 c.batch(schema::MIGRATIONS[1])?;
-                repo::initialize(c, &project, 42)?;
+                write_legacy(c, &project)?;
                 // Le champ tel qu'une version 2 l'écrivait, sans portée.
                 c.batch(&format!(
                     "INSERT INTO metadata_fields \

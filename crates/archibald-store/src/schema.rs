@@ -14,7 +14,7 @@ use rusqlite::ErrorCode;
 /// plus anciennes comprendraient mal ajoute une migration, même s'il ne touche à aucune table (une
 /// nouvelle valeur dans une colonne `TEXT`, une règle qui change le sens d'un champ) ; elle ne fait
 /// alors que monter le numéro. Un correctif n'en ajoute jamais.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
 
 pub(crate) const CURRENT_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -23,6 +23,10 @@ pub(crate) const WITH_LOG: i64 = 2;
 
 /// Première version où un champ de métadonnées peut être propre à son système.
 pub(crate) const WITH_SCOPE: i64 = 3;
+
+/// Première version avec les genres de nœuds, les commentaires, les liens de contexte, les entrées
+/// et sorties et les types imbriqués.
+pub(crate) const WITH_KINDS: i64 = 5;
 
 const V1: &str = "
 CREATE TABLE schema_version (
@@ -223,6 +227,109 @@ const V4: &str = concat!(
 UPDATE schema_version SET version = 4;
 "
 );
+
+/// Genres de nœuds, commentaires, liens de contexte, entrées et sorties, collections.
+///
+/// - Les champs propres à un genre sont des colonnes de `systems` : vides (ou `NULL` pour la
+///   cible) pour les autres genres, comme dans le modèle.
+/// - La cible d'une référence est différée (une référence peut être écrite avant sa cible dans un
+///   même commit) et emporte la référence quand elle disparaît.
+/// - Un type imbriqué (`List`, `Map`) est rangé en JSON dans `type_shape`, `type_external` restant
+///   `NULL` ; un type simple garde les colonnes d'avant. `type_references` garde toutes les classes
+///   visées, à toute profondeur : elle est recréée pour perdre l'unicité par propriétaire et gagner
+///   les entrées et sorties.
+/// - Les liens de contexte ont leur table, dans l'ordre de la liste (`sort_order`). Leur
+///   identifiant n'est pas une clé : le modèle n'en exige pas l'unicité.
+const V5: &str = "
+ALTER TABLE systems ADD COLUMN kind TEXT NOT NULL DEFAULT 'standard'
+    CHECK (kind IN ('standard', 'application', 'external', 'action', 'task', 'http_endpoint',
+                    'reference'));
+ALTER TABLE systems ADD COLUMN comment TEXT NOT NULL DEFAULT '';
+ALTER TABLE systems ADD COLUMN target_id TEXT REFERENCES systems (id) ON DELETE CASCADE
+    DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE systems ADD COLUMN input TEXT NOT NULL DEFAULT '';
+ALTER TABLE systems ADD COLUMN output TEXT NOT NULL DEFAULT '';
+ALTER TABLE systems ADD COLUMN schedule TEXT NOT NULL DEFAULT '';
+ALTER TABLE systems ADD COLUMN recurrence TEXT NOT NULL DEFAULT '';
+ALTER TABLE systems ADD COLUMN http_method TEXT NOT NULL DEFAULT 'unspecified'
+    CHECK (http_method IN ('unspecified', 'get', 'post', 'put', 'patch', 'delete', 'head',
+                           'options'));
+ALTER TABLE systems ADD COLUMN route TEXT NOT NULL DEFAULT '';
+CREATE INDEX systems_target ON systems (target_id);
+
+ALTER TABLE classes ADD COLUMN kind TEXT NOT NULL DEFAULT 'class'
+    CHECK (kind IN ('class', 'struct', 'enumeration'));
+ALTER TABLE classes ADD COLUMN comment TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE attributes ADD COLUMN comment TEXT NOT NULL DEFAULT '';
+ALTER TABLE attributes ADD COLUMN type_shape TEXT CHECK (type_shape <> '');
+ALTER TABLE methods ADD COLUMN comment TEXT NOT NULL DEFAULT '';
+ALTER TABLE parameters ADD COLUMN comment TEXT NOT NULL DEFAULT '';
+ALTER TABLE parameters ADD COLUMN type_shape TEXT CHECK (type_shape <> '');
+ALTER TABLE return_values ADD COLUMN comment TEXT NOT NULL DEFAULT '';
+ALTER TABLE return_values ADD COLUMN type_shape TEXT CHECK (type_shape <> '');
+
+CREATE TABLE io_values (
+    id TEXT NOT NULL PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES systems (id) ON DELETE CASCADE,
+    direction TEXT NOT NULL CHECK (direction IN ('input', 'output')),
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    comment TEXT NOT NULL,
+    type_external TEXT,
+    type_shape TEXT CHECK (type_shape <> ''),
+    passing TEXT NOT NULL CHECK (passing IN ('unspecified', 'copy', 'reference')),
+    sort_order BIGINT NOT NULL,
+    CHECK (type_external IS NULL OR type_shape IS NULL)
+);
+CREATE INDEX io_values_owner ON io_values (owner_id);
+
+CREATE TABLE context_links (
+    id TEXT NOT NULL,
+    system_id TEXT REFERENCES systems (id) ON DELETE CASCADE,
+    class_id TEXT REFERENCES classes (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('url', 'local_path')),
+    target TEXT NOT NULL,
+    label TEXT NOT NULL,
+    sort_order BIGINT NOT NULL,
+    CHECK ((CASE WHEN system_id IS NULL THEN 0 ELSE 1 END
+          + CASE WHEN class_id IS NULL THEN 0 ELSE 1 END) = 1)
+);
+CREATE UNIQUE INDEX context_links_system ON context_links (system_id, sort_order)
+    WHERE system_id IS NOT NULL;
+CREATE UNIQUE INDEX context_links_class ON context_links (class_id, sort_order)
+    WHERE class_id IS NOT NULL;
+
+CREATE TABLE type_references_v4 AS
+    SELECT attribute_id, parameter_id, return_method_id, target_class_id FROM type_references;
+DROP TABLE type_references;
+CREATE TABLE type_references (
+    attribute_id TEXT REFERENCES attributes (id) ON DELETE CASCADE,
+    parameter_id TEXT REFERENCES parameters (id) ON DELETE CASCADE,
+    return_method_id TEXT REFERENCES return_values (method_id) ON DELETE CASCADE,
+    io_value_id TEXT REFERENCES io_values (id) ON DELETE CASCADE,
+    target_class_id TEXT NOT NULL REFERENCES classes (id) ON DELETE CASCADE
+        DEFERRABLE INITIALLY DEFERRED,
+    CHECK ((CASE WHEN attribute_id IS NULL THEN 0 ELSE 1 END
+          + CASE WHEN parameter_id IS NULL THEN 0 ELSE 1 END
+          + CASE WHEN return_method_id IS NULL THEN 0 ELSE 1 END
+          + CASE WHEN io_value_id IS NULL THEN 0 ELSE 1 END) = 1)
+);
+INSERT INTO type_references (attribute_id, parameter_id, return_method_id, target_class_id)
+    SELECT attribute_id, parameter_id, return_method_id, target_class_id FROM type_references_v4;
+DROP TABLE type_references_v4;
+CREATE UNIQUE INDEX type_references_attribute ON type_references (attribute_id, target_class_id)
+    WHERE attribute_id IS NOT NULL;
+CREATE UNIQUE INDEX type_references_parameter ON type_references (parameter_id, target_class_id)
+    WHERE parameter_id IS NOT NULL;
+CREATE UNIQUE INDEX type_references_return ON type_references (return_method_id, target_class_id)
+    WHERE return_method_id IS NOT NULL;
+CREATE UNIQUE INDEX type_references_io ON type_references (io_value_id, target_class_id)
+    WHERE io_value_id IS NOT NULL;
+CREATE INDEX type_references_target ON type_references (target_class_id);
+
+UPDATE schema_version SET version = 5;
+";
 
 /// La base contient-elle un projet ArchiBald (table `schema_version`) ?
 pub(crate) fn project_exists(conn: &mut Conn) -> Result<bool> {
