@@ -831,6 +831,48 @@ fn snapshots_of_every_kind() {
     }
 }
 
+/// Ce que l'inspecteur ouvre quand on clique un lien dont le libellé est « Doc ».
+fn opened_by_a_click_on(target: &str) -> (Harness<'static, Bench>, Vec<String>) {
+    let shop = shop();
+    let mut system = shop.project.system(shop.orders).unwrap().clone();
+    system.links = vec![ContextLink {
+        id: ContextLinkId::new(),
+        kind: LinkKind::Url,
+        target: target.into(),
+        label: "Doc".into(),
+    }];
+    let mut workspace = Workspace::new(shop.project);
+    workspace.execute(Command::Update(system.into())).unwrap();
+    let project = workspace.project().clone();
+    let mut h = bench(project, InspectedSubject::System(shop.orders), false);
+    h.get_by_label("Ouvrir le lien web Doc").click();
+    h.step();
+    let commands = &h.output().platform_output.commands;
+    let opened = commands.iter().filter_map(|c| match c {
+        egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+        _ => None,
+    });
+    let opened = opened.collect();
+    (h, opened)
+}
+
+#[test]
+fn a_file_link_opens_with_a_warning() {
+    let (h, opened) = opened_by_a_click_on("file:///C:/outil.exe");
+    assert_eq!(opened, ["file:///C:/outil.exe"]);
+    assert!(
+        h.query_by_label_contains("Ouvre un fichier de votre machine")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_link_that_could_start_a_program_never_opens() {
+    let (h, opened) = opened_by_a_click_on("ms-msdt:/id");
+    assert!(opened.is_empty(), "{opened:?}");
+    assert!(h.query_by_label_contains("ArchiBald n'ouvre que").is_some());
+}
+
 #[test]
 fn snapshots_of_the_choice_of_a_kind() {
     let shop = shop();

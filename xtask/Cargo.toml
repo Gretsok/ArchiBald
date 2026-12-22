@@ -14,3 +14,7 @@ workspace = true
 [dependencies]
 # Le format des données des projets, pour la règle des correctifs et le manifeste des archives.
 archibald-store.workspace = true
+# La paire de clés qui signe les versions.
+base64.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true

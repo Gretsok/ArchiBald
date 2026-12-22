@@ -9,6 +9,7 @@ mod github;
 mod install;
 mod release;
 mod settings;
+mod signature;
 
 pub use choose::{
     InstalledVersion, ProjectRequirement, ProposedUpdate, UpdateKind, VersionChoice, VersionLine,
@@ -24,6 +25,7 @@ pub use release::{
 };
 pub use semver::Version;
 pub use settings::LauncherSettings;
+pub use signature::{Origin, SIGNATURE, check_release, origin};
 
 /// Donné par le lanceur à la version qu'il démarre : son dossier, où elle trouve `archibald-mcp`
 /// à confier à une IA et `archibald` pour rouvrir un projet dans une autre version.
@@ -39,6 +41,8 @@ pub enum VersionError {
     Answer(String),
     #[error("the download does not match its published SHA-256 checksum")]
     Checksum,
+    #[error("the version is not signed by the ArchiBald project")]
+    Signature,
     #[error("version {0} has no archive for this system")]
     NoArchive(Version),
     #[error("invalid archive: {0}")]
@@ -65,6 +69,7 @@ impl VersionError {
             Self::Network(reason) => with_reason("versions.network", reason),
             Self::Answer(reason) => with_reason("versions.answer", reason),
             Self::Checksum => lang.tr("versions.checksum").to_owned(),
+            Self::Signature => lang.tr("versions.signature").to_owned(),
             Self::NoArchive(version) => with_version("versions.no_archive", version),
             Self::Archive(reason) => with_reason("versions.archive", reason),
             Self::Manifest(reason) => with_reason("versions.manifest", reason),
@@ -95,6 +100,7 @@ mod tests {
             VersionError::Network("timeout".into()),
             VersionError::Answer("x".into()),
             VersionError::Checksum,
+            VersionError::Signature,
             VersionError::NoArchive(v.clone()),
             VersionError::Archive("x".into()),
             VersionError::Manifest("x".into()),

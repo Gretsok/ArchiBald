@@ -175,6 +175,45 @@ pub struct ContextLink {
     pub label: String,
 }
 
+/// Où mène un lien de contexte. Un projet reçu d'ailleurs, ou écrit par une IA, peut cacher
+/// n'importe quoi derrière un libellé anodin : c'est la cible qui décide, jamais le libellé.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkReach {
+    /// Page web, adresse de courriel ou fichier du dossier du projet.
+    Expected,
+    /// Adresse `file:` : un fichier de cette machine ou du réseau. S'ouvre, avec un avertissement.
+    LocalFile,
+    /// Chemin local absolu ou qui sort du dossier du projet. S'ouvre, avec un avertissement.
+    OutsideProject,
+    /// Tout autre protocole, ou aucun : il pourrait lancer un programme, on ne l'ouvre jamais.
+    Unsupported,
+}
+
+impl ContextLink {
+    pub fn reach(&self) -> LinkReach {
+        let target = self.target.trim();
+        match self.kind {
+            LinkKind::LocalPath if leaves_folder(target) => LinkReach::OutsideProject,
+            LinkKind::LocalPath => LinkReach::Expected,
+            LinkKind::Url => {
+                let (scheme, rest) = target.split_once(':').unwrap_or(("", target));
+                match scheme.to_ascii_lowercase().as_str() {
+                    "http" | "https" if rest.starts_with("//") => LinkReach::Expected,
+                    "mailto" => LinkReach::Expected,
+                    "file" => LinkReach::LocalFile,
+                    _ => LinkReach::Unsupported,
+                }
+            }
+        }
+    }
+}
+
+/// Chemin absolu (`/x`, `\\serveur`, `C:`) ou qui remonte au-dessus de son dossier.
+fn leaves_folder(path: &str) -> bool {
+    let drive = path.as_bytes().get(1) == Some(&b':');
+    path.starts_with(['/', '\\']) || drive || path.split(['/', '\\']).any(|part| part == "..")
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum LinkKind {
     #[default]

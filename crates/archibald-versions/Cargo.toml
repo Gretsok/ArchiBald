@@ -12,7 +12,9 @@ workspace = true
 
 [dependencies]
 archibald-i18n.workspace = true
+base64.workspace = true
 directories.workspace = true
+ed25519-dalek.workspace = true
 flate2.workspace = true
 semver.workspace = true
 serde.workspace = true
