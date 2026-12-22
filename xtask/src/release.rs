@@ -2,9 +2,9 @@
 //! français, et où trouver la marche à suivre pour installer.
 
 /// `tag` : le tag de la version (`v0.2.0`, `launcher-v0.1.0`), dont le README sert de référence.
-pub fn notes(tag: &str, english: &str, french: &str, repository: &str) -> String {
-    let english = unwrap(english);
-    let french = unwrap(french);
+pub fn format_release_page(tag: &str, english: &str, french: &str, repository: &str) -> String {
+    let english = join_wrapped_lines(english);
+    let french = join_wrapped_lines(french);
     format!(
         "## English\n\n{english}\n\n## Français\n\n{french}\n\n---\n\n\
          **Installation** : [English]({repository}#installation) · \
@@ -16,7 +16,7 @@ pub fn notes(tag: &str, english: &str, french: &str, repository: &str) -> String
 /// Recolle les lignes coupées d'un paragraphe ou d'un élément de liste : la page d'une version sur
 /// GitHub fait de chaque retour à la ligne un saut de ligne visible. Titres, lignes vides, débuts
 /// d'élément, tableaux et blocs de code restent tels quels.
-fn unwrap(markdown: &str) -> String {
+fn join_wrapped_lines(markdown: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut in_code = false;
     // La dernière ligne écrite peut-elle recevoir une suite ?
@@ -40,7 +40,7 @@ fn unwrap(markdown: &str) -> String {
             || trimmed == "---";
         if open
             && !standalone
-            && !is_item(trimmed)
+            && !starts_list_item(trimmed)
             && let Some(last) = out.last_mut()
         {
             last.push(' ');
@@ -54,7 +54,7 @@ fn unwrap(markdown: &str) -> String {
 }
 
 /// Début d'un élément de liste, à puces ou numéroté.
-fn is_item(line: &str) -> bool {
+fn starts_list_item(line: &str) -> bool {
     ["- ", "* ", "+ "]
         .iter()
         .any(|bullet| line.starts_with(bullet))
@@ -69,7 +69,7 @@ mod tests {
 
     #[test]
     fn both_languages_then_how_to_install() {
-        let text = notes(
+        let text = format_release_page(
             "v0.2.0",
             "### Added\n\n- Dark theme.",
             "### Ajouts\n\n- Thème sombre.",
@@ -96,7 +96,7 @@ mod tests {
                        - **Graph.** Systems inside systems,\n  dependencies between them.\n\
                        - Second item.\n  - Nested item\n    continued.\n\n\
                        ```sh\nkeep this\n  as is\n```\n";
-        let text = notes("v0.1.0", wrapped, wrapped, "https://x.y/z");
+        let text = format_release_page("v0.1.0", wrapped, wrapped, "https://x.y/z");
         assert!(text.contains(
             "First public version, for everyone.\n\n### Added\n\n\
              - **Graph.** Systems inside systems, dependencies between them.\n\
