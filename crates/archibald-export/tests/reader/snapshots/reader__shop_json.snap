@@ -1,0 +1,753 @@
+---
+source: crates/archibald-export/tests/reader/main.rs
+expression: "to_json(&s.project, s.project.root())"
+---
+{
+ "format_version": 2,
+ "project": {
+  "id": "00000000-0000-0000-0000-000000000001",
+  "name": "Boutique"
+ },
+ "scope": {
+  "id": "00000000-0000-0000-0000-000000000001",
+  "path": [
+   "Boutique"
+  ]
+ },
+ "ancestors": [],
+ "external_systems": [],
+ "issues": [],
+ "entry_points": [
+  {
+   "id": "00000000-0000-0000-0000-000000000019",
+   "path": [
+    "Boutique",
+    "Serveur",
+    "Commandes",
+    "Créer une commande"
+   ],
+   "kind": "http_endpoint",
+   "application": {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "path": [
+     "Boutique",
+     "Serveur"
+    ]
+   }
+  },
+  {
+   "id": "00000000-0000-0000-0000-00000000001c",
+   "path": [
+    "Boutique",
+    "Serveur",
+    "Commandes",
+    "Relancer les paniers"
+   ],
+   "kind": "task",
+   "application": {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "path": [
+     "Boutique",
+     "Serveur"
+    ]
+   }
+  },
+  {
+   "id": "00000000-0000-0000-0000-000000000020",
+   "path": [
+    "Boutique",
+    "Outils",
+    "Santé"
+   ],
+   "kind": "http_endpoint",
+   "application": null
+  }
+ ],
+ "system": {
+  "id": "00000000-0000-0000-0000-000000000001",
+  "name": "Boutique",
+  "path": [
+   "Boutique"
+  ],
+  "kind": "standard",
+  "description": "Vente de livres en ligne.",
+  "comment": "",
+  "links": [],
+  "strict_dependencies": false,
+  "position": {
+   "x": 0.0,
+   "y": 0.0
+  },
+  "metadata": [],
+  "missing_required_metadata": [],
+  "metadata_fields": [],
+  "own_metadata_fields": [],
+  "dependencies": [],
+  "used_by": [],
+  "classes": [],
+  "children": [
+   {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "name": "Serveur",
+    "path": [
+     "Boutique",
+     "Serveur"
+    ],
+    "kind": "application",
+    "description": "Le binaire de la boutique.",
+    "comment": "Déployé dans un seul conteneur.\nPas de file de messages.",
+    "links": [
+     {
+      "kind": "url",
+      "target": "https://wiki.example/serveur",
+      "label": "Wiki"
+     },
+     {
+      "kind": "local_path",
+      "target": "docs/serveur.md",
+      "label": ""
+     }
+    ],
+    "strict_dependencies": false,
+    "position": {
+     "x": 2.0,
+     "y": 0.0
+    },
+    "metadata": [],
+    "missing_required_metadata": [],
+    "metadata_fields": [],
+    "own_metadata_fields": [],
+    "dependencies": [],
+    "used_by": [],
+    "classes": [],
+    "children": [
+     {
+      "id": "00000000-0000-0000-0000-000000000006",
+      "name": "Commandes",
+      "path": [
+       "Boutique",
+       "Serveur",
+       "Commandes"
+      ],
+      "kind": "standard",
+      "description": "Crée et suit les commandes.",
+      "comment": "",
+      "links": [],
+      "strict_dependencies": false,
+      "position": {
+       "x": 5.0,
+       "y": 0.0
+      },
+      "metadata": [],
+      "missing_required_metadata": [],
+      "metadata_fields": [],
+      "own_metadata_fields": [],
+      "dependencies": [
+       {
+        "id": "00000000-0000-0000-0000-00000000000d",
+        "description": "Encaisse la commande.",
+        "to": {
+         "id": "00000000-0000-0000-0000-00000000000a",
+         "path": [
+          "Boutique",
+          "Stripe"
+         ]
+        }
+       }
+      ],
+      "used_by": [],
+      "classes": [
+       {
+        "id": "00000000-0000-0000-0000-00000000000e",
+        "name": "Ligne",
+        "kind": "struct",
+        "description": "",
+        "comment": "",
+        "links": [],
+        "attributes_exhaustive": true,
+        "methods_exhaustive": false,
+        "position": {
+         "x": 13.0,
+         "y": 0.0
+        },
+        "attributes": [
+         {
+          "id": "00000000-0000-0000-0000-00000000000f",
+          "name": "isbn",
+          "description": "",
+          "comment": "",
+          "type": {
+           "kind": "external",
+           "name": "String"
+          },
+          "passing": "unspecified"
+         },
+         {
+          "id": "00000000-0000-0000-0000-000000000010",
+          "name": "quantité",
+          "description": "",
+          "comment": "",
+          "type": {
+           "kind": "external",
+           "name": "u32"
+          },
+          "passing": "copy"
+         }
+        ],
+        "methods": []
+       },
+       {
+        "id": "00000000-0000-0000-0000-000000000011",
+        "name": "Statut",
+        "kind": "enumeration",
+        "description": "",
+        "comment": "Ordre de vie d'une commande.",
+        "links": [],
+        "attributes_exhaustive": true,
+        "methods_exhaustive": false,
+        "position": {
+         "x": 16.0,
+         "y": 0.0
+        },
+        "attributes": [
+         {
+          "id": "00000000-0000-0000-0000-000000000012",
+          "name": "EnAttente",
+          "description": "",
+          "comment": "",
+          "type": {
+           "kind": "unspecified"
+          },
+          "passing": "unspecified"
+         },
+         {
+          "id": "00000000-0000-0000-0000-000000000013",
+          "name": "Payée",
+          "description": "Porte l'identifiant du paiement.",
+          "comment": "",
+          "type": {
+           "kind": "external",
+           "name": "String"
+          },
+          "passing": "unspecified"
+         },
+         {
+          "id": "00000000-0000-0000-0000-000000000014",
+          "name": "Expédiée",
+          "description": "",
+          "comment": "",
+          "type": {
+           "kind": "unspecified"
+          },
+          "passing": "unspecified"
+         }
+        ],
+        "methods": []
+       },
+       {
+        "id": "00000000-0000-0000-0000-000000000015",
+        "name": "Commande",
+        "kind": "class",
+        "description": "Agrégat racine.",
+        "comment": "",
+        "links": [],
+        "attributes_exhaustive": false,
+        "methods_exhaustive": false,
+        "position": {
+         "x": 20.0,
+         "y": 0.0
+        },
+        "attributes": [
+         {
+          "id": "00000000-0000-0000-0000-000000000016",
+          "name": "lignes",
+          "description": "",
+          "comment": "",
+          "type": {
+           "kind": "list",
+           "item": {
+            "kind": "class",
+            "class": {
+             "id": "00000000-0000-0000-0000-00000000000e",
+             "name": "Ligne",
+             "system": {
+              "id": "00000000-0000-0000-0000-000000000006",
+              "path": [
+               "Boutique",
+               "Serveur",
+               "Commandes"
+              ]
+             }
+            }
+           }
+          },
+          "passing": "unspecified"
+         },
+         {
+          "id": "00000000-0000-0000-0000-000000000017",
+          "name": "statut",
+          "description": "",
+          "comment": "Ne revient jamais en arrière.",
+          "type": {
+           "kind": "class",
+           "class": {
+            "id": "00000000-0000-0000-0000-000000000011",
+            "name": "Statut",
+            "system": {
+             "id": "00000000-0000-0000-0000-000000000006",
+             "path": [
+              "Boutique",
+              "Serveur",
+              "Commandes"
+             ]
+            }
+           }
+          },
+          "passing": "unspecified"
+         },
+         {
+          "id": "00000000-0000-0000-0000-000000000018",
+          "name": "remises",
+          "description": "",
+          "comment": "",
+          "type": {
+           "kind": "map",
+           "key": {
+            "kind": "external",
+            "name": "String"
+           },
+           "value": {
+            "kind": "external",
+            "name": "u32"
+           }
+          },
+          "passing": "unspecified"
+         }
+        ],
+        "methods": []
+       }
+      ],
+      "children": [
+       {
+        "id": "00000000-0000-0000-0000-000000000019",
+        "name": "Créer une commande",
+        "path": [
+         "Boutique",
+         "Serveur",
+         "Commandes",
+         "Créer une commande"
+        ],
+        "kind": "http_endpoint",
+        "description": "Enregistre une commande à payer.",
+        "comment": "",
+        "links": [],
+        "input": {
+         "text": "Le panier validé du client.",
+         "values": [
+          {
+           "id": "00000000-0000-0000-0000-00000000001a",
+           "name": "lignes",
+           "description": "",
+           "comment": "",
+           "type": {
+            "kind": "list",
+            "item": {
+             "kind": "class",
+             "class": {
+              "id": "00000000-0000-0000-0000-00000000000e",
+              "name": "Ligne",
+              "system": {
+               "id": "00000000-0000-0000-0000-000000000006",
+               "path": [
+                "Boutique",
+                "Serveur",
+                "Commandes"
+               ]
+              }
+             }
+            }
+           },
+           "passing": "unspecified"
+          }
+         ]
+        },
+        "output": {
+         "text": "",
+         "values": [
+          {
+           "id": "00000000-0000-0000-0000-00000000001b",
+           "name": "commande",
+           "description": "",
+           "comment": "Renvoyée avec son identifiant.",
+           "type": {
+            "kind": "class",
+            "class": {
+             "id": "00000000-0000-0000-0000-000000000015",
+             "name": "Commande",
+             "system": {
+              "id": "00000000-0000-0000-0000-000000000006",
+              "path": [
+               "Boutique",
+               "Serveur",
+               "Commandes"
+              ]
+             }
+            }
+           },
+           "passing": "unspecified"
+          }
+         ]
+        },
+        "http": {
+         "method": "POST",
+         "route": "/commandes"
+        },
+        "strict_dependencies": false,
+        "position": {
+         "x": 24.0,
+         "y": 0.0
+        },
+        "metadata": [],
+        "missing_required_metadata": [],
+        "metadata_fields": [],
+        "own_metadata_fields": [],
+        "dependencies": [],
+        "used_by": [],
+        "classes": [],
+        "children": []
+       },
+       {
+        "id": "00000000-0000-0000-0000-00000000001c",
+        "name": "Relancer les paniers",
+        "path": [
+         "Boutique",
+         "Serveur",
+         "Commandes",
+         "Relancer les paniers"
+        ],
+        "kind": "task",
+        "description": "Écrit aux clients qui n'ont pas payé.",
+        "comment": "",
+        "links": [],
+        "input": {
+         "text": "",
+         "values": []
+        },
+        "output": {
+         "text": "Un courriel par panier abandonné.",
+         "values": []
+        },
+        "task": {
+         "schedule": "Chaque nuit à 3 h",
+         "recurrence": "Toutes les 24 h"
+        },
+        "strict_dependencies": false,
+        "position": {
+         "x": 27.0,
+         "y": 0.0
+        },
+        "metadata": [],
+        "missing_required_metadata": [],
+        "metadata_fields": [],
+        "own_metadata_fields": [],
+        "dependencies": [],
+        "used_by": [],
+        "classes": [],
+        "children": []
+       },
+       {
+        "id": "00000000-0000-0000-0000-00000000001d",
+        "name": "Valider",
+        "path": [
+         "Boutique",
+         "Serveur",
+         "Commandes",
+         "Valider"
+        ],
+        "kind": "action",
+        "description": "Vérifie le stock avant paiement.",
+        "comment": "",
+        "links": [],
+        "input": {
+         "text": "",
+         "values": [
+          {
+           "id": "00000000-0000-0000-0000-00000000001e",
+           "name": "quantités",
+           "description": "Par ISBN.",
+           "comment": "",
+           "type": {
+            "kind": "map",
+            "key": {
+             "kind": "external",
+             "name": "String"
+            },
+            "value": {
+             "kind": "external",
+             "name": "u32"
+            }
+           },
+           "passing": "unspecified"
+          }
+         ]
+        },
+        "output": {
+         "text": "Vrai si tout est disponible.",
+         "values": []
+        },
+        "strict_dependencies": false,
+        "position": {
+         "x": 28.0,
+         "y": 0.0
+        },
+        "metadata": [],
+        "missing_required_metadata": [],
+        "metadata_fields": [],
+        "own_metadata_fields": [],
+        "dependencies": [],
+        "used_by": [],
+        "classes": [],
+        "children": []
+       }
+      ]
+     },
+     {
+      "id": "00000000-0000-0000-0000-000000000009",
+      "name": "",
+      "path": [
+       "Boutique",
+       "Serveur",
+       ""
+      ],
+      "kind": "reference",
+      "description": "",
+      "comment": "",
+      "links": [],
+      "target": {
+       "id": "00000000-0000-0000-0000-000000000008",
+       "path": [
+        "Boutique",
+        "Finances",
+        "Comptabilité"
+       ]
+      },
+      "strict_dependencies": false,
+      "position": {
+       "x": 8.0,
+       "y": 0.0
+      },
+      "metadata": [],
+      "missing_required_metadata": [],
+      "metadata_fields": [],
+      "own_metadata_fields": [],
+      "dependencies": [],
+      "used_by": [],
+      "classes": [],
+      "children": []
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-0000-0000-000000000007",
+    "name": "Finances",
+    "path": [
+     "Boutique",
+     "Finances"
+    ],
+    "kind": "standard",
+    "description": "",
+    "comment": "",
+    "links": [],
+    "strict_dependencies": false,
+    "position": {
+     "x": 6.0,
+     "y": 0.0
+    },
+    "metadata": [],
+    "missing_required_metadata": [],
+    "metadata_fields": [],
+    "own_metadata_fields": [],
+    "dependencies": [],
+    "used_by": [],
+    "classes": [],
+    "children": [
+     {
+      "id": "00000000-0000-0000-0000-000000000008",
+      "name": "Comptabilité",
+      "path": [
+       "Boutique",
+       "Finances",
+       "Comptabilité"
+      ],
+      "kind": "standard",
+      "description": "Tient le grand livre.",
+      "comment": "",
+      "links": [],
+      "strict_dependencies": false,
+      "position": {
+       "x": 7.0,
+       "y": 0.0
+      },
+      "metadata": [],
+      "missing_required_metadata": [],
+      "metadata_fields": [],
+      "own_metadata_fields": [],
+      "dependencies": [],
+      "used_by": [],
+      "classes": [],
+      "children": []
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-0000-0000-00000000000a",
+    "name": "Stripe",
+    "path": [
+     "Boutique",
+     "Stripe"
+    ],
+    "kind": "external",
+    "description": "Prestataire de paiement par carte.",
+    "comment": "",
+    "links": [],
+    "strict_dependencies": false,
+    "position": {
+     "x": 9.0,
+     "y": 0.0
+    },
+    "metadata": [],
+    "missing_required_metadata": [],
+    "metadata_fields": [],
+    "own_metadata_fields": [],
+    "dependencies": [],
+    "used_by": [
+     {
+      "id": "00000000-0000-0000-0000-00000000000d",
+      "description": "Encaisse la commande.",
+      "from": {
+       "id": "00000000-0000-0000-0000-000000000006",
+       "path": [
+        "Boutique",
+        "Serveur",
+        "Commandes"
+       ]
+      }
+     }
+    ],
+    "classes": [],
+    "children": [
+     {
+      "id": "00000000-0000-0000-0000-00000000000b",
+      "name": "Débiter",
+      "path": [
+       "Boutique",
+       "Stripe",
+       "Débiter"
+      ],
+      "kind": "action",
+      "description": "Débite une carte.",
+      "comment": "",
+      "links": [],
+      "input": {
+       "text": "",
+       "values": [
+        {
+         "id": "00000000-0000-0000-0000-00000000000c",
+         "name": "montant",
+         "description": "En centimes.",
+         "comment": "",
+         "type": {
+          "kind": "external",
+          "name": "u64"
+         },
+         "passing": "copy"
+        }
+       ]
+      },
+      "output": {
+       "text": "L'identifiant du paiement.",
+       "values": []
+      },
+      "strict_dependencies": false,
+      "position": {
+       "x": 10.0,
+       "y": 0.0
+      },
+      "metadata": [],
+      "missing_required_metadata": [],
+      "metadata_fields": [],
+      "own_metadata_fields": [],
+      "dependencies": [],
+      "used_by": [],
+      "classes": [],
+      "children": []
+     }
+    ]
+   },
+   {
+    "id": "00000000-0000-0000-0000-00000000001f",
+    "name": "Outils",
+    "path": [
+     "Boutique",
+     "Outils"
+    ],
+    "kind": "standard",
+    "description": "Utilitaires d'exploitation.",
+    "comment": "",
+    "links": [],
+    "strict_dependencies": false,
+    "position": {
+     "x": 30.0,
+     "y": 0.0
+    },
+    "metadata": [],
+    "missing_required_metadata": [],
+    "metadata_fields": [],
+    "own_metadata_fields": [],
+    "dependencies": [],
+    "used_by": [],
+    "classes": [],
+    "children": [
+     {
+      "id": "00000000-0000-0000-0000-000000000020",
+      "name": "Santé",
+      "path": [
+       "Boutique",
+       "Outils",
+       "Santé"
+      ],
+      "kind": "http_endpoint",
+      "description": "Répond si le service vit.",
+      "comment": "",
+      "links": [],
+      "input": {
+       "text": "",
+       "values": []
+      },
+      "output": {
+       "text": "",
+       "values": []
+      },
+      "http": {
+       "method": "GET",
+       "route": "/sante"
+      },
+      "strict_dependencies": false,
+      "position": {
+       "x": 31.0,
+       "y": 0.0
+      },
+      "metadata": [],
+      "missing_required_metadata": [],
+      "metadata_fields": [],
+      "own_metadata_fields": [],
+      "dependencies": [],
+      "used_by": [],
+      "classes": [],
+      "children": []
+     }
+    ]
+   }
+  ]
+ }
+}

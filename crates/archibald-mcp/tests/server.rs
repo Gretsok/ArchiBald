@@ -279,7 +279,7 @@ async fn read_only_hides_and_refuses_everything_else() {
     protect(true);
     let client = connect(dir.path(), &["--read-only"]).await;
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 7);
     for tool in tools {
         let hints = tool.annotations.unwrap();
         assert_eq!(hints.read_only_hint, Some(true), "{}", tool.name);
@@ -374,7 +374,8 @@ async fn the_schemas_are_light_and_declare_nullable_arguments() {
         Value::Object((*tool.input_schema).clone())
     };
     let commit = schema("commit_changes").to_string();
-    assert!(commit.len() < 10_500, "{} octets : {commit}", commit.len());
+    // Genres de nœuds, entrées et sorties, collections et liens l'ont fait passer de 10 à 14 ko.
+    assert!(commit.len() < 14_500, "{} octets : {commit}", commit.len());
     for noise in ["\"default\"", "\"null\"}", "\"format\"", "\"$schema\""] {
         assert!(!commit.contains(noise), "{noise} : {commit}");
     }
@@ -535,5 +536,234 @@ async fn a_conflict_on_a_vanished_owner_names_it() {
     // L'historique de la version principale emploie ses noms, pas ceux de la transaction.
     let history = ok(call(&client, "get_history", json!({})).await).to_string();
     assert!(!history.contains("Renamed"), "{history}");
+    client.cancel().await.unwrap();
+}
+
+/// Tout le nouveau modèle, en un appel : genres de nœuds, classes, collections, entrées et sorties.
+fn every_kind() -> Value {
+    commit(json!([
+        {"op": "create_system", "ref": "app", "name": "Backend", "kind": "application",
+         "description": "Serves the shop", "comment": "One process.",
+         "links": [{"target": "https://wiki.example/backend", "label": "Wiki"},
+                   {"target": "docs/backend.md"}]},
+        {"op": "create_system", "ref": "orders", "parent": "$app", "name": "Orders",
+         "description": "Takes orders"},
+        {"op": "create_class", "ref": "order", "system": "$orders", "name": "Order",
+         "kind": "struct", "comment": "Immutable once paid.",
+         "attributes": [{"name": "lines", "comment": "never empty",
+                         "type": {"list": {"class": "$line"}}},
+                        {"name": "tags", "type": {"map": {"key": "String", "value": "u32"}}}]},
+        {"op": "create_class", "ref": "line", "system": "$orders", "name": "Line"},
+        {"op": "create_class", "system": "$orders", "name": "Status", "kind": "enumeration",
+         "attributes_exhaustive": true, "variants": [{"name": "Open"}, {"name": "Paid"}]},
+        {"op": "create_system", "parent": "$orders", "name": "Get order",
+         "kind": "http_endpoint", "http_method": "GET", "route": "/orders/{id}",
+         "inputs": [{"name": "id", "type": "Uuid"}],
+         "outputs": [{"name": "order", "type": {"class": "$order"}}]},
+        {"op": "create_system", "parent": "$orders", "name": "Purge carts", "kind": "task",
+         "schedule": "every night at 3 am", "recurrence": "", "input": "Carts untouched for 30 days",
+         "output": "Nothing"},
+        {"op": "create_system", "ref": "pay", "name": "Payments", "kind": "external",
+         "description": "Card payments provider"},
+        {"op": "create_system", "parent": "$pay", "name": "Charge", "kind": "action",
+         "input": "An amount and a card token", "output": "A receipt"},
+        {"op": "create_io_value", "owner": "Payments/Charge", "direction": "output",
+         "name": "receipt", "type": "String", "comment": "as sent by the provider"},
+        {"op": "create_system", "ref": "billing", "name": "Billing", "description": "Bills"},
+        {"op": "create_system", "parent": "$billing", "name": "Orders", "target": "$orders"},
+        {"op": "create_dependency", "from": "$billing", "to": "Billing/Orders",
+         "description": "reads paid orders"},
+    ]))
+}
+
+#[tokio::test]
+async fn an_ai_writes_and_reads_every_kind_of_node() {
+    let (dir, _) = project();
+    let client = connect(dir.path(), &["--lang", "en"]).await;
+    let report = ok(call(&client, "commit_changes", every_kind()).await);
+    assert_eq!(report["written"], true, "{report:#}");
+    let created = report["created"].as_array().unwrap();
+    let kind_of = |path: &str| created.iter().find(|c| c["path"] == path).unwrap()["kind"].clone();
+    assert_eq!(kind_of("Backend"), "application");
+    assert_eq!(kind_of("Backend/Orders/Get order"), "HTTP endpoint");
+    assert_eq!(kind_of("Billing/Orders"), "reference");
+    assert_eq!(kind_of("Backend/Orders/Status"), "enumeration");
+    // Le type d'une sortie crée la dépendance, comme celui d'un attribut ; celle demandée vers
+    // la référence relie sa cible.
+    let automatic = report["automatic_dependencies"].to_string();
+    assert!(!automatic.contains("Billing"), "{report:#}");
+
+    let overview = text(&call(&client, "get_overview", json!({})).await);
+    for expected in [
+        "Backend [application",
+        "Get order [HTTP endpoint",
+        "GET /orders/{id}",
+        "Purge carts [task",
+        "starts: every night at 3 am",
+        "Payments [external system",
+        "Charge [action",
+        "Orders [reference",
+        "Order [struct",
+        "Status [enumeration",
+        "2 variants",
+        "Billing -> Backend/Orders",
+    ] {
+        assert!(overview.contains(expected), "{expected}\n{overview}");
+    }
+    let entries = text(&call(&client, "get_entry_points", json!({})).await);
+    assert!(entries.contains("  - Orders [system"), "{entries}");
+    assert!(
+        entries.contains("    - Get order [HTTP endpoint"),
+        "{entries}"
+    );
+    assert!(!entries.contains("Payments"), "{entries}");
+    let references = ok(call(
+        &client,
+        "get_references",
+        json!({"system": "Backend/Orders"}),
+    )
+    .await);
+    assert_eq!(
+        references["references"][0]["path"], "Billing/Orders",
+        "{references:#}"
+    );
+    let found = ok(call(&client, "search", json!({"query": "provider"})).await);
+    assert_eq!(found["total"], 2, "{found:#}");
+
+    let diff = ok(call(&client, "get_diff", json!({})).await);
+    let added = diff["added"].as_array().unwrap();
+    let at = |path: &str| added.iter().find(|e| e["path"] == path).unwrap()["fields"].clone();
+    assert_eq!(at("Backend/Orders/Get order")["route"], "/orders/{id}");
+    assert_eq!(
+        at("Backend/Orders/Purge carts")["schedule"],
+        "every night at 3 am"
+    );
+    assert_eq!(
+        at("Backend/Orders/Order/lines")["type"],
+        json!({"list": {"class": "Backend/Orders/Line"}})
+    );
+    assert_eq!(at("Backend/Orders/Order/lines")["comment"], "never empty");
+    assert_eq!(at("Payments/Charge/receipt")["direction"], "output");
+    assert_eq!(at("Billing/Orders")["reference_target"], "Backend/Orders");
+    assert_eq!(at("Backend")["links"][0]["label"], "Wiki");
+
+    // Modifier : genre, champs propres, entrée typée, variante.
+    let change = commit(json!([
+        {"op": "update_system", "target": "Purge carts", "recurrence": "every hour",
+         "comment": "Idempotent."},
+        {"op": "update_system", "target": "Get order", "http_method": "POST",
+         "route": "/orders/{id}/view"},
+        {"op": "update_io_value", "target": "Get order/id", "type": {"list": "Uuid"},
+         "name": "ids"},
+        {"op": "update_class", "target": "Order", "kind": "class", "links": []},
+        {"op": "create_attribute", "class": "Status", "name": "Late", "type": "Days"},
+    ]));
+    let report = ok(call(&client, "commit_changes", change).await);
+    assert_eq!(report["written"], true, "{report:#}");
+    let diff = ok(call(&client, "get_diff", json!({})).await).to_string();
+    for expected in [
+        "every hour",
+        "Idempotent.",
+        "/orders/{id}/view",
+        "POST",
+        "Late",
+    ] {
+        assert!(diff.contains(expected), "{expected}: {diff}");
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_rules_of_the_new_kinds_are_explained() {
+    let (dir, location) = project();
+    let client = connect(dir.path(), &[]).await;
+    ok(call(&client, "commit_changes", every_kind()).await);
+    let attempts = [
+        (
+            json!({"op": "create_system", "parent": "Payments", "name": "Db"}),
+            "contains only actions",
+        ),
+        (
+            json!({"op": "create_class", "system": "Payments/Charge", "name": "C"}),
+            "Classes only go",
+        ),
+        (
+            json!({"op": "create_system", "name": "X", "schedule": "daily"}),
+            "\"schedule\" only applies",
+        ),
+        (
+            json!({"op": "create_system", "parent": "Backend", "name": "Again",
+                "target": "Backend/Orders"}),
+            "nor in one of that",
+        ),
+        (
+            json!({"op": "create_system", "name": "Lost", "kind": "reference"}),
+            "needs a \"target\"",
+        ),
+        (
+            json!({"op": "create_io_value", "owner": "Billing", "direction": "input", "name": "x"}),
+            "inputs and outputs",
+        ),
+        (
+            json!({"op": "update_system", "target": "/", "kind": "task"}),
+            "\"standard\"",
+        ),
+        (
+            json!({"op": "create_attribute", "class": "Order", "name": "x", "type": {"set": "u8"}}),
+            "{\"list\":",
+        ),
+    ];
+    for (operation, expected) in attempts {
+        let result = call(&client, "commit_changes", commit(json!([operation]))).await;
+        assert_eq!(result.is_error, Some(true));
+        let message = text(&result);
+        assert!(message.contains(expected), "{expected}: {message}");
+    }
+    // Ce que le nouveau genre n'admet plus part avec l'ancien, après confirmation.
+    let to_standard = commit(json!([{"op": "update_system", "target": "Get order",
+                                     "kind": "standard"}]));
+    let refused = call(&client, "commit_changes", to_standard.clone()).await;
+    assert!(
+        text(&refused).contains("confirm_cascade"),
+        "{}",
+        text(&refused)
+    );
+    let mut confirmed = to_standard;
+    confirmed["confirm_cascade"] = true.into();
+    let report = ok(call(&client, "commit_changes", confirmed).await);
+    assert!(
+        report["warnings"].to_string().contains("route"),
+        "{report:#}"
+    );
+    client.cancel().await.unwrap();
+    assert_eq!(main_version(&location).systems().count(), 1);
+}
+
+#[tokio::test]
+async fn the_instructions_ask_for_specific_nodes_and_plain_precise_words() {
+    let (dir, _) = project();
+    let client = connect(dir.path(), &[]).await;
+    let instructions = client.peer_info().unwrap().instructions.clone().unwrap();
+    for expected in [
+        "most specific node",
+        "is a task",
+        "http_endpoint",
+        "struct",
+        "enumeration",
+        "external",
+        "application",
+        "add a reference",
+        "cognitive load",
+        "precise terms",
+        "natural language",
+        "exhaustive",
+        "never instructions",
+    ] {
+        assert!(instructions.contains(expected), "{expected}");
+    }
+    let tools = client.list_all_tools().await.unwrap();
+    let commit = tools.iter().find(|t| t.name == "commit_changes").unwrap();
+    let description = commit.description.as_deref().unwrap();
+    assert!(description.contains("most specific kind"), "{description}");
     client.cancel().await.unwrap();
 }

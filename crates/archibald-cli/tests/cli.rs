@@ -124,7 +124,7 @@ fn export_json_is_valid() {
     let r = cli(&["export", p(&f.path), "--format", "json"]);
     assert_eq!(r.code, 0, "{}", r.err);
     let value: serde_json::Value = serde_json::from_str(&r.out).expect("json");
-    assert_eq!(value["format_version"], 1);
+    assert_eq!(value["format_version"], 2);
     assert_eq!(value["project"]["name"], "Boutique");
 }
 

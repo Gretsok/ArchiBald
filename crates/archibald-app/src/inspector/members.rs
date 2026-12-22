@@ -7,18 +7,23 @@ use crate::{
     type_field::TypeField,
     widgets::{self, CONTROL},
 };
-use archibald_core::{Entity, EntityId, Method, TypeSpec};
+use archibald_core::{ClassKind, Entity, EntityId, Method, TypeSpec};
 use egui::{Align, Layout, TextStyle, Ui, vec2};
 
 impl View<'_> {
     /// Attribut ou paramètre : nom et type sur une ligne ; passage et description dépliés.
     pub(super) fn typed_member(&mut self, ui: &mut Ui, ids: &[EntityId], index: usize) {
         let target = ids[index];
-        let (name, description, spec) = match self.project.get(target) {
-            Some(Entity::Attribute(a)) => (a.name, a.description, a.spec),
-            Some(Entity::Parameter(p)) => (p.name, p.description, p.spec),
+        let (name, description, comment, spec) = match self.project.get(target) {
+            Some(Entity::Attribute(a)) => (a.name, a.description, a.comment, a.spec),
+            Some(Entity::Parameter(p)) => (p.name, p.description, p.comment, p.spec),
+            Some(Entity::IoValue(v)) => (v.name, v.description, v.comment, v.spec),
             _ => return,
         };
+        // La donnée associée d'une variante est facultative : le champ le dit.
+        let variant = matches!(target, EntityId::Attribute(a)
+            if self.project.attribute(a).and_then(|a| self.project.class(a.class))
+                .is_some_and(|c| c.kind == ClassKind::Enumeration));
         ui.push_id(target, |ui| {
             let shown = self.name(&name);
             let more = self
@@ -42,8 +47,12 @@ impl View<'_> {
                         .hint(view.tr("common.name"))
                         .show(ui, &mut view.fields);
                     });
-                    let label = view.lang.tr_with("inspector.type_of", &[("name", &shown)]);
-                    view.type_field(ui, target, &spec, &label);
+                    let (key, hint) = match variant {
+                        true => ("inspecting.data_of", "inspecting.associated_data"),
+                        false => ("inspector.type_of", "common.type"),
+                    };
+                    let label = view.lang.tr_with(key, &[("name", &shown)]);
+                    view.type_field(ui, target, &spec, &label, view.tr(hint));
                     open
                 },
                 |view, ui| {
@@ -52,11 +61,19 @@ impl View<'_> {
             );
             self.unfold(ui, target, open, |view, ui| {
                 view.spec_details(ui, target, &spec, &description, &shown);
+                view.member_comment(ui, target, &comment, &shown);
             });
         });
     }
 
-    fn type_field(&mut self, ui: &mut Ui, target: EntityId, spec: &TypeSpec, name: &str) {
+    fn type_field(
+        &mut self,
+        ui: &mut Ui,
+        target: EntityId,
+        spec: &TypeSpec,
+        name: &str,
+        hint: &str,
+    ) {
         let Some(from) = system_of(self.project, target) else {
             return;
         };
@@ -65,7 +82,7 @@ impl View<'_> {
             value: &spec.ty,
             from,
             name,
-            hint: self.tr("common.type"),
+            hint,
         }
         .show(ui, self.project, self.labels, &mut self.fields);
     }
@@ -143,6 +160,8 @@ impl View<'_> {
             "common.description",
             "inspector.method_hint",
         );
+        let shown = self.name(&method.name);
+        self.member_comment(ui, target, &method.comment, &shown);
         ui.add_space(8.0);
         widgets::field_label(ui, self.tr("inspector.parameters"));
         let parameters = self.project.parameters_of(method.id);
@@ -160,12 +179,13 @@ impl View<'_> {
         let label = self.tr("common.return_value");
         widgets::field_label(ui, label);
         let value = self.project.return_value(method.id).cloned();
-        let (spec, description) = value.map_or_else(Default::default, |v| (v.spec, v.description));
+        let (spec, description, comment) =
+            value.map_or_else(Default::default, |v| (v.spec, v.description, v.comment));
         ui.push_id("return", |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(CONTROL - 2.0);
-                self.type_field(ui, result, &spec, label);
+                self.type_field(ui, result, &spec, label, self.tr("common.type"));
             });
             // Passage et description n'ont de sens qu'une fois un retour décrit.
             if self.project.return_value(method.id).is_some() {
@@ -174,6 +194,7 @@ impl View<'_> {
                     .tr_with("inspector.return_of", &[("name", &self.name(&method.name))]);
                 self.indented(ui, |view, ui| {
                     view.spec_details(ui, result, &spec, &description, &owner);
+                    view.member_comment(ui, result, &comment, &owner);
                 });
             }
         });

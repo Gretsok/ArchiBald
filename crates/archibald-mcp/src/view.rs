@@ -1,7 +1,10 @@
 //! Ce que l'IA lit du projet, hors specs : arborescence, recherche, différences, diagnostics.
 
 use crate::{
-    refs::{describe_entity, kind_label, path_of, system_of, uuid_of},
+    refs::{
+        class_kind_label, describe_entity, kind_label, path_of, precise_label, system_kind_label,
+        system_of, uuid_of,
+    },
     text::{SHORT, fold, one_line},
 };
 use archibald_core::*;
@@ -71,20 +74,78 @@ pub fn overview(project: &Project, scope: SystemId, depth: Option<usize>) -> Str
     out
 }
 
+/// Ce qui distingue un nœud de son genre, sur sa ligne : cible, déclenchement, route, entrées.
+fn particulars(project: &Project, system: &System) -> String {
+    let mut parts = Vec::new();
+    match system.kind {
+        SystemKind::Reference => {
+            let target = system.target.map(|t| {
+                let kind = precise_label(project, EntityId::System(t));
+                format!(
+                    "to {kind} \"{}\" ({t})",
+                    path_of(project, EntityId::System(t))
+                )
+            });
+            parts.push(target.unwrap_or_else(|| "without target".into()));
+        }
+        SystemKind::Task => {
+            for (label, text) in [
+                ("starts", &system.schedule),
+                ("repeats", &system.recurrence),
+            ] {
+                if !text.trim().is_empty() {
+                    parts.push(format!("{label}: {}", summary(text)));
+                }
+            }
+        }
+        SystemKind::HttpEndpoint => {
+            let method = match system.http_method {
+                HttpMethod::Unspecified => "",
+                HttpMethod::Get => "GET ",
+                HttpMethod::Post => "POST ",
+                HttpMethod::Put => "PUT ",
+                HttpMethod::Patch => "PATCH ",
+                HttpMethod::Delete => "DELETE ",
+                HttpMethod::Head => "HEAD ",
+                HttpMethod::Options => "OPTIONS ",
+            };
+            let route = summary(&system.route);
+            let route = if route.is_empty() { "no route" } else { &route };
+            parts.push(format!("{method}{route}"));
+        }
+        _ => {}
+    }
+    if system.kind.has_io() {
+        let count = |d| project.io_values(system.id, d).len();
+        let (inputs, outputs) = (count(IoDirection::Input), count(IoDirection::Output));
+        if inputs + outputs > 0 {
+            parts.push(format!("{inputs} inputs, {outputs} outputs"));
+        }
+    }
+    if system.strict_dependencies {
+        parts.push("strict dependencies".into());
+    }
+    let references = project.references_to(system.id).len();
+    if references > 0 {
+        parts.push(format!("referenced {references} times"));
+    }
+    match parts.is_empty() {
+        true => String::new(),
+        false => format!(" ({})", parts.join("; ")),
+    }
+}
+
 fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize, depth: usize) {
     let Some(system) = project.system(id) else {
         return;
     };
     let indent = "  ".repeat(level);
-    let strict = if system.strict_dependencies {
-        " (strict dependencies)"
-    } else {
-        ""
-    };
     let _ = writeln!(
         out,
-        "{indent}- {} [system {id}]{strict}{}",
+        "{indent}- {} [{} {id}]{}{}",
         shown(&system.name),
+        system_kind_label(system.kind),
+        particulars(project, system),
         with_summary(&system.description)
     );
     let classes: Vec<_> = project.classes_of(id).collect();
@@ -119,13 +180,19 @@ fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize,
         );
     }
     for c in classes {
+        let attributes = project.attributes_of(c.id).len();
+        let methods = project.methods_of(c.id).len();
+        let content = match c.kind {
+            ClassKind::Enumeration if methods == 0 => format!("{attributes} variants"),
+            ClassKind::Enumeration => format!("{attributes} variants, {methods} methods"),
+            _ => format!("{attributes} attributes, {methods} methods"),
+        };
         let _ = writeln!(
             out,
-            "{indent}  - {} [class {}] ({} attributes, {} methods){}",
+            "{indent}  - {} [{} {}] ({content}){}",
             shown(&c.name),
+            class_kind_label(c.kind),
             c.id,
-            project.attributes_of(c.id).len(),
-            project.methods_of(c.id).len(),
             with_summary(&c.description)
         );
     }
@@ -133,11 +200,16 @@ fn write_system(out: &mut String, project: &Project, id: SystemId, level: usize,
 
 /// « genre "chemin" », là où l'identifiant ne servirait à rien.
 pub fn named(project: &Project, id: EntityId) -> String {
-    format!("{} \"{}\"", kind_label(id), path_of(project, id))
+    format!(
+        "{} \"{}\"",
+        precise_label(project, id),
+        path_of(project, id)
+    )
 }
 
 pub fn entity_json(project: &Project, id: EntityId) -> Value {
-    let mut value = json!({ "kind": kind_label(id), "path": path_of(project, id) });
+    let kind = precise_label(project, id);
+    let mut value = json!({ "kind": kind, "path": path_of(project, id) });
     if let Some(uuid) = uuid_of(id) {
         value["id"] = uuid.to_string().into();
     }
@@ -162,7 +234,22 @@ fn texts(entity: &Entity) -> Option<(&str, &str)> {
     })
 }
 
-/// Entités dont le nom ou la description contient tous les mots, les noms d'abord.
+/// Textes où l'on cherche aussi, sans qu'ils fassent un nom : commentaire, route.
+fn more_texts(entity: &Entity) -> String {
+    match entity {
+        Entity::System(e) => format!("{} {}", e.comment, e.route),
+        Entity::Class(e) => e.comment.clone(),
+        Entity::Attribute(e) => e.comment.clone(),
+        Entity::Method(e) => e.comment.clone(),
+        Entity::Parameter(e) => e.comment.clone(),
+        Entity::IoValue(e) => e.comment.clone(),
+        Entity::ReturnValue(e) => e.comment.clone(),
+        _ => String::new(),
+    }
+}
+
+/// Entités dont le nom, la description, le commentaire ou la route contient tous les mots, les
+/// noms d'abord.
 pub fn search(project: &Project, query: &str, limit: usize) -> Value {
     let words: Vec<_> = query.split_whitespace().map(fold).collect();
     let mut hits = Vec::new();
@@ -171,7 +258,11 @@ pub fn search(project: &Project, query: &str, limit: usize) -> Value {
             continue;
         };
         let name = fold(name);
-        let all = format!("{name} {}", fold(description));
+        let all = format!(
+            "{name} {} {}",
+            fold(description),
+            fold(&more_texts(&entity))
+        );
         if !words.is_empty() && words.iter().all(|w| all.contains(w)) {
             let rank = if name == fold(query.trim()) {
                 0
@@ -269,6 +360,7 @@ fn holder(entity: &Entity) -> Option<EntityId> {
         Entity::Parameter(e) => EntityId::Method(e.method),
         Entity::ReturnValue(e) => EntityId::Method(e.method),
         Entity::MetadataValue(e) => EntityId::System(e.system),
+        Entity::IoValue(e) => EntityId::System(e.owner),
         _ => return None,
     })
 }
@@ -310,6 +402,85 @@ pub fn change_lines(changes: &ChangeSet, names: &[&Project]) -> Vec<String> {
         };
         out.push(format!("{verb} {what}"));
     }
+    out
+}
+
+/// Points d'entrée de `scope`, sous les systèmes qui les contiennent : l'arbre est élagué de ce
+/// qui n'en mène à aucun.
+pub fn entry_points(project: &Project, scope: SystemId) -> String {
+    let mut out = format!(
+        "Entry points (tasks and HTTP endpoints) of {}, under the systems that contain them. Each \
+         line: name [kind id] (details) — description.\n\n",
+        named(project, EntityId::System(scope))
+    );
+    // Systèmes déjà écrits sur le chemin courant, du plus haut au plus bas.
+    let mut written: Vec<SystemId> = Vec::new();
+    let mut count = 0;
+    for entry in project.entry_points() {
+        if entry == scope || !project.is_ancestor_or_self(scope, entry) {
+            continue;
+        }
+        count += 1;
+        let mut chain: Vec<_> = project
+            .ancestors_or_self(entry)
+            .map(|s| s.id)
+            .take_while(|&s| s != scope)
+            .collect();
+        chain.reverse();
+        let shared = written
+            .iter()
+            .zip(&chain)
+            .take_while(|(a, b)| a == b)
+            .count();
+        written.truncate(shared);
+        for (level, &id) in chain.iter().enumerate().skip(shared) {
+            write_entry(&mut out, project, id, level);
+            written.push(id);
+        }
+    }
+    if count == 0 {
+        out += "- none\n";
+    }
+    out
+}
+
+fn write_entry(out: &mut String, project: &Project, id: SystemId, level: usize) {
+    let Some(system) = project.system(id) else {
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "{}- {} [{} {id}]{}{}",
+        "  ".repeat(level),
+        shown(&system.name),
+        system_kind_label(system.kind),
+        particulars(project, system),
+        with_summary(&system.description)
+    );
+}
+
+/// Les références d'un système ; pour une référence, sa cible et les autres renvois vers elle.
+pub fn references(project: &Project, system: SystemId) -> Value {
+    let target = project.resolve(system);
+    let place = |id: SystemId| {
+        let mut entry = entity_json(project, EntityId::System(id));
+        let parent = project.system(id).and_then(|s| s.parent);
+        if let Some(parent) = parent {
+            entry["in_graph_of"] = path_of(project, EntityId::System(parent)).into();
+        }
+        entry
+    };
+    let all: Vec<_> = project
+        .references_to(target)
+        .into_iter()
+        .map(place)
+        .collect();
+    let mut out = json!({ "system": entity_json(project, EntityId::System(target)) });
+    if target != system {
+        out["asked"] = entity_json(project, EntityId::System(system));
+    }
+    out["count"] = all.len().into();
+    out["references"] = all.into();
     out
 }
 
@@ -388,5 +559,85 @@ mod tests {
         let edited = renamed(&p, "Invoice", |c| c.name = "Bill".into());
         let all = changes(&p, &edited);
         assert!(all.len() == 1 && all[0].starts_with("modified class \"Billing/Bill\""));
+    }
+
+    #[test]
+    fn overview_shows_kinds_and_what_sets_them_apart() {
+        let p = crate::plan::tests::with_kinds();
+        let text = overview(&p, p.root(), None);
+        for expected in [
+            "- Backend [application ",
+            "- Get invoice [HTTP endpoint ",
+            "(GET /invoices/{id}; 1 inputs, 1 outputs)",
+            "- Purge [task ",
+            "starts: every night at 3 am; repeats: every 5 minutes",
+            "- Stripe [external system ",
+            "- Charge [action ",
+            "- Billing [reference ",
+            "to system \"Billing\"",
+            "referenced 1 times",
+        ] {
+            assert!(text.contains(expected), "{expected}\n{text}");
+        }
+    }
+
+    #[test]
+    fn entry_points_are_listed_under_their_systems() {
+        let p = crate::plan::tests::after(
+            &crate::plan::tests::with_kinds(),
+            serde_json::json!([{"op": "create_system", "parent": "Billing/Common",
+                                "name": "Remind", "kind": "task"}]),
+        );
+        let text = entry_points(&p, p.root());
+        let lines: Vec<_> = text.lines().skip(2).collect();
+        let starts = |line: &str, start: &str| line.trim_start().starts_with(start);
+        assert!(starts(lines[0], "- Backend [application"), "{text}");
+        assert!(
+            lines[1].starts_with("  - Get invoice [HTTP endpoint"),
+            "{text}"
+        );
+        assert!(lines[2].starts_with("  - Purge [task"), "{text}");
+        assert!(lines[3].starts_with("- Billing [system"), "{text}");
+        assert!(lines[4].starts_with("  - Common [system"), "{text}");
+        assert!(lines[5].starts_with("    - Remind [task"), "{text}");
+        assert_eq!(lines.len(), 6, "{text}");
+        let EntityId::System(stripe) = find(&p, "Stripe") else {
+            panic!()
+        };
+        assert!(entry_points(&p, stripe).contains("- none"));
+    }
+
+    fn find(p: &Project, path: &str) -> EntityId {
+        crate::refs::resolve(p, &Default::default(), path, &crate::refs::Kind::ALL).unwrap()
+    }
+
+    #[test]
+    fn references_of_a_system_or_of_its_reference() {
+        let p = crate::plan::tests::with_kinds();
+        let EntityId::System(billing) = find(&p, "/Billing") else {
+            panic!()
+        };
+        let found = references(&p, billing);
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["references"][0]["path"], "Catalog/Billing");
+        assert_eq!(found["references"][0]["kind"], "reference");
+        assert_eq!(found["references"][0]["in_graph_of"], "Catalog");
+        let EntityId::System(reference) = find(&p, "Catalog/Billing") else {
+            panic!()
+        };
+        let same = references(&p, reference);
+        assert_eq!(same["system"]["path"], "Billing");
+        assert_eq!(same["asked"]["path"], "Catalog/Billing");
+        assert_eq!(same["count"], 1);
+    }
+
+    #[test]
+    fn search_reads_comments_and_routes() {
+        let p = crate::plan::tests::with_kinds();
+        assert_eq!(search(&p, "cluster", 10)["results"][0]["path"], "Backend");
+        assert_eq!(
+            search(&p, "/invoices", 10)["results"][0]["kind"],
+            "HTTP endpoint"
+        );
     }
 }

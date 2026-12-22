@@ -1938,3 +1938,405 @@ fn postgres_members_write_data_but_not_settings() {
     let mut c = pg.admin.connect(postgres::NoTls).unwrap();
     c.batch_execute(&format!("DROP ROLE {role}")).unwrap();
 }
+
+// --- Genres de nœuds, entrées et sorties, liens, collections (format 5) ---
+
+/// Tout ce que le format 5 ajoute, sur le projet d'exemple : chaque genre de système, chaque
+/// genre de classe, des commentaires partout, des liens de contexte, des entrées et sorties, et
+/// des types imbriqués qui visent des classes en profondeur.
+struct Kinds {
+    project: Project,
+    s: Sample,
+    action: SystemId,
+    reference: SystemId,
+    io_in: IoValueId,
+    record: ClassId,
+}
+
+fn link(kind: LinkKind, target: &str, label: &str) -> ContextLink {
+    ContextLink {
+        id: ContextLinkId::new(),
+        kind,
+        target: target.into(),
+        label: label.into(),
+    }
+}
+
+fn kinds() -> Kinds {
+    let s = sample();
+    let mut project = s.project.clone();
+    let root = s.root;
+    let mut app = System::new(Some(root), "Serveur", Position::new(5.0, 5.0));
+    app.kind = SystemKind::Application;
+    app.comment = "Un seul exécutable.\nDeux lignes, des \"guillemets\" et l'apostrophe.".into();
+    app.links = vec![
+        link(LinkKind::Url, "https://example.com/doc?a=1&b=2", "Doc"),
+        link(LinkKind::LocalPath, "docs/serveur.md", ""),
+        link(LinkKind::Url, "https://example.com/second", "Deuxième"),
+    ];
+    let mut external = System::new(Some(root), "Paiement", Position::default());
+    external.kind = SystemKind::External;
+    let mut action = System::new(Some(external.id), "Payer", Position::new(1.0, 2.0));
+    action.kind = SystemKind::Action;
+    action.input = "Un montant et une carte".into();
+    action.output = "Un reçu".into();
+    let mut task = System::new(Some(app.id), "Purge", Position::default());
+    task.kind = SystemKind::Task;
+    task.schedule = "Chaque nuit à 3 h".into();
+    task.recurrence = "toutes les 5 min".into();
+    task.input = "rien".into();
+    let mut endpoint = System::new(Some(app.id), "Commande", Position::default());
+    endpoint.kind = SystemKind::HttpEndpoint;
+    endpoint.http_method = HttpMethod::Patch;
+    endpoint.route = "/commandes/{id}".into();
+    endpoint.output = "La commande".into();
+    let mut reference = System::new(Some(s.b), "Vers Payer", Position::new(-3.0, 4.0));
+    reference.kind = SystemKind::Reference;
+    reference.target = Some(action.id);
+    reference.comment = "renvoi".into();
+
+    let mut record = Class::new(app.id, "Reçu", Position::default());
+    record.kind = ClassKind::Struct;
+    record.comment = "Des données, sans comportement".into();
+    record.links = vec![link(LinkKind::Url, "https://example.com/recu", "")];
+    let mut state = Class::new(app.id, "État", Position::default());
+    state.kind = ClassKind::Enumeration;
+    let variant = Attribute {
+        id: AttributeId::new(),
+        class: state.id,
+        name: "Payé".into(),
+        description: String::new(),
+        comment: "variante avec donnée".into(),
+        spec: TypeSpec {
+            ty: TypeRef::Class(record.id),
+            passing: Passing::Unspecified,
+        },
+        order: 0,
+    };
+    // Dictionnaire de listes : les classes visées en profondeur doivent survivre.
+    let nested = TypeRef::Map(
+        Box::new(TypeRef::External("String".into())),
+        Box::new(TypeRef::List(Box::new(TypeRef::Class(s.c2)))),
+    );
+    let collection = Attribute {
+        id: AttributeId::new(),
+        class: record.id,
+        name: "lignes".into(),
+        description: String::new(),
+        comment: "commentaire d'attribut".into(),
+        spec: TypeSpec {
+            ty: nested.clone(),
+            passing: Passing::Reference,
+        },
+        order: 0,
+    };
+    let io_in = IoValue {
+        id: IoValueId::new(),
+        owner: action.id,
+        direction: IoDirection::Input,
+        name: "montant".into(),
+        description: "en centimes".into(),
+        comment: "jamais négatif".into(),
+        spec: TypeSpec {
+            ty: TypeRef::External("u64".into()),
+            passing: Passing::Copy,
+        },
+        order: 0,
+    };
+    let io_list = IoValue {
+        id: IoValueId::new(),
+        owner: action.id,
+        direction: IoDirection::Input,
+        name: "articles".into(),
+        description: String::new(),
+        comment: String::new(),
+        spec: TypeSpec {
+            ty: TypeRef::List(Box::new(TypeRef::Class(record.id))),
+            passing: Passing::Unspecified,
+        },
+        order: 1,
+    };
+    let io_out = IoValue {
+        id: IoValueId::new(),
+        owner: endpoint.id,
+        direction: IoDirection::Output,
+        name: "reçu".into(),
+        description: String::new(),
+        comment: String::new(),
+        spec: TypeSpec {
+            ty: TypeRef::Class(record.id),
+            passing: Passing::Reference,
+        },
+        order: 0,
+    };
+    let io_untyped = IoValue {
+        id: IoValueId::new(),
+        owner: task.id,
+        direction: IoDirection::Output,
+        name: "journal".into(),
+        description: String::new(),
+        comment: String::new(),
+        spec: TypeSpec::default(),
+        order: -1,
+    };
+
+    // Commentaires des membres existants.
+    let mut changes = Vec::new();
+    let mut commented = |e: Entity| {
+        let mut after = e.clone();
+        match &mut after {
+            Entity::Attribute(a) => a.comment = "attribut commenté".into(),
+            Entity::Method(m) => m.comment = "méthode commentée".into(),
+            Entity::Parameter(p) => p.comment = "paramètre commenté".into(),
+            Entity::ReturnValue(r) => r.comment = "retour commenté".into(),
+            _ => {}
+        }
+        changes.push(Change::updated(e, after));
+    };
+    commented(s.project.attribute(s.att_class).unwrap().clone().into());
+    commented(s.project.method(s.method).unwrap().clone().into());
+    commented(s.project.parameter(s.param).unwrap().clone().into());
+    commented(Entity::ReturnValue(
+        s.project.return_value(s.method).unwrap().clone(),
+    ));
+    let ids = (action.id, reference.id, io_in.id, record.id);
+    let created: Vec<Entity> = vec![
+        app.into(),
+        external.into(),
+        action.into(),
+        task.into(),
+        endpoint.into(),
+        reference.into(),
+        record.into(),
+        state.into(),
+        variant.into(),
+        collection.into(),
+        io_in.into(),
+        io_list.into(),
+        io_out.into(),
+        io_untyped.into(),
+    ];
+    changes.extend(created.into_iter().map(Change::created));
+    project.apply(&ChangeSet(changes));
+    assert!(project.is_valid());
+    Kinds {
+        project,
+        s,
+        action: ids.0,
+        reference: ids.1,
+        io_in: ids.2,
+        record: ids.3,
+    }
+}
+
+#[test]
+fn roundtrip_every_new_kind_and_field() {
+    each_backend(|env| {
+        let k = kinds();
+        let (mut store, _) = Store::create(&env.location, &k.project).unwrap();
+        assert_eq!(store.load().unwrap().project, k.project);
+        let (_, snapshot) = Store::open(&env.location).unwrap();
+        assert_eq!(snapshot.project, k.project);
+        // L'ordre des liens est celui de la liste.
+        let app = snapshot.project.systems().find(|s| s.name == "Serveur");
+        let targets: Vec<_> = app
+            .unwrap()
+            .links
+            .iter()
+            .map(|l| l.target.as_str())
+            .collect();
+        assert_eq!(targets[1], "docs/serveur.md");
+    });
+}
+
+#[test]
+fn the_deepest_allowed_type_survives() {
+    each_backend(|env| {
+        let k = kinds();
+        let mut store = create(env, &k.project);
+        let mut ty = TypeRef::Class(k.s.c1);
+        while ty.depth() < MAX_TYPE_DEPTH {
+            ty = match ty.depth() % 2 {
+                0 => TypeRef::List(Box::new(ty)),
+                _ => TypeRef::Map(Box::new(ty), Box::new(TypeRef::Class(k.record))),
+            };
+        }
+        let before = k.project.io_value(k.io_in).unwrap().clone();
+        let mut after = before.clone();
+        after.spec.ty = ty;
+        let cs = ChangeSet(vec![Change::updated(before, after)]);
+        store.commit(&cs).unwrap();
+        let mut expected = k.project.clone();
+        expected.apply(&cs);
+        assert_eq!(store.load().unwrap().project, expected);
+    });
+}
+
+#[test]
+fn new_entities_go_through_commits_history_and_transactions() {
+    each_backend(|env| {
+        let k = kinds();
+        let mut store = create(env, &k.project);
+        let mut expected = k.project.clone();
+
+        // Commit direct : changer une valeur, en ajouter une, en supprimer une.
+        let io = expected.io_value(k.io_in).unwrap().clone();
+        let mut changed = io.clone();
+        changed.direction = IoDirection::Output;
+        changed.name = "total".into();
+        changed.spec.ty = TypeRef::List(Box::new(TypeRef::Class(k.s.c1)));
+        let added = IoValue {
+            id: IoValueId::new(),
+            name: "devise".into(),
+            order: 5,
+            ..io.clone()
+        };
+        let cs = ChangeSet(vec![
+            Change::updated(io.clone(), changed.clone()),
+            Change::created(added.clone()),
+        ]);
+        store.commit(&cs).unwrap();
+        expected.apply(&cs);
+        assert_eq!(store.load().unwrap().project, expected);
+        assert_eq!(store.history(None, 1).unwrap()[0].changes, cs);
+        let cs = ChangeSet(vec![Change::deleted(added)]);
+        store.commit(&cs).unwrap();
+        expected.apply(&cs);
+        assert_eq!(store.load().unwrap().project, expected);
+
+        // Une transaction change le genre d'une classe, les liens d'un système et une sortie.
+        let by = sig("Claude", true, "genres");
+        let id = store.begin(&by).unwrap().transaction.id;
+        let class = expected.class(k.record).unwrap().clone();
+        let mut enumeration = class.clone();
+        enumeration.kind = ClassKind::Enumeration;
+        enumeration.links.clear();
+        let action = expected.system(k.action).unwrap().clone();
+        let mut linked = action.clone();
+        linked.links = vec![link(LinkKind::LocalPath, "../ailleurs.txt", "là")];
+        linked.comment = "commenté dans la transaction".into();
+        let cs = ChangeSet(vec![
+            Change::updated(class, enumeration),
+            Change::updated(action, linked),
+        ]);
+        store.commit_to(id, 0, &cs, &by).unwrap();
+        let tx = store.transaction(id).unwrap();
+        let mut seen = expected.clone();
+        seen.apply(&cs);
+        assert_eq!(tx.project, seen);
+        let rev = store.revision().unwrap();
+        store
+            .apply(id, 1, rev, &cs, &sig("Moi", false, ""))
+            .unwrap();
+        expected.apply(&cs);
+        assert_eq!(store.load().unwrap().project, expected);
+        let (_, reopened) = Store::open(&env.location).unwrap();
+        assert_eq!(reopened.project, expected);
+    });
+}
+
+#[test]
+fn a_late_write_to_new_fields_is_merged_with_main() {
+    each_backend(|env| {
+        let k = kinds();
+        let mut late = create(env, &k.project);
+        let mut other = Store::open(&env.location).unwrap().0;
+        // Un autre poste change la route ; on change le commentaire sans le savoir.
+        let endpoint = k.project.systems().find(|s| s.name == "Commande").unwrap();
+        let mut routed = endpoint.clone();
+        routed.route = "/v2/commandes".into();
+        other
+            .commit(&ChangeSet(vec![Change::updated(endpoint.clone(), routed)]))
+            .unwrap();
+        let mut commented = endpoint.clone();
+        commented.comment = "tardif".into();
+        late.commit(&ChangeSet(vec![Change::updated(
+            endpoint.clone(),
+            commented,
+        )]))
+        .unwrap();
+        let p = late.load().unwrap().project;
+        let s = p.system(endpoint.id).unwrap();
+        assert_eq!(
+            (s.route.as_str(), s.comment.as_str()),
+            ("/v2/commandes", "tardif")
+        );
+    });
+}
+
+#[test]
+fn deleting_a_target_in_the_database_takes_its_references() {
+    each_backend(|env| {
+        let k = kinds();
+        create(env, &k.project);
+        let fk = match env.location {
+            Location::Sqlite(_) => "PRAGMA foreign_keys = ON;",
+            Location::Postgres(_) => "",
+        };
+        env.raw(&format!(
+            "{fk} DELETE FROM systems WHERE id = '{}'",
+            k.action
+        ));
+        let p = Store::open(&env.location).unwrap().1.project;
+        assert!(p.system(k.reference).is_none());
+        assert!(p.io_value(k.io_in).is_none());
+    });
+}
+
+#[test]
+fn a_class_deleted_in_the_database_leaves_nested_types_sound() {
+    each_backend(|env| {
+        let k = kinds();
+        create(env, &k.project);
+        let fk = match env.location {
+            Location::Sqlite(_) => "PRAGMA foreign_keys = ON;",
+            Location::Postgres(_) => "",
+        };
+        // Un poste supprime C2 sans rien savoir des types qui le visent en profondeur.
+        env.raw(&format!("{fk} DELETE FROM classes WHERE id = '{}'", k.s.c2));
+        let p = Store::open(&env.location).unwrap().1.project;
+        let collection = p.attributes().find(|a| a.name == "lignes").unwrap();
+        assert_eq!(
+            collection.spec.ty,
+            TypeRef::Map(
+                Box::new(TypeRef::External("String".into())),
+                Box::new(TypeRef::List(Box::new(TypeRef::Unspecified))),
+            )
+        );
+    });
+}
+
+#[test]
+fn only_sqlite_accepts_local_paths() {
+    each_backend(|env| {
+        let store = create(env, &Project::new("p"));
+        let expected = matches!(env.location, Location::Sqlite(_));
+        assert_eq!(store.supports_local_paths(), expected);
+        assert_eq!(env.location.supports_local_paths(), expected);
+    });
+}
+
+#[test]
+fn a_colleague_s_revision_is_seen_without_reloading() {
+    each_backend(|env| {
+        let s = sample();
+        let mut mine = create(env, &s.project);
+        let mut colleague = Store::open(&env.location).unwrap().0;
+        let known = mine.revision().unwrap();
+        colleague
+            .commit_signed(
+                None,
+                &rename(&s.project, s.a, "neuf"),
+                &sig("Léa", false, "m"),
+            )
+            .unwrap();
+        let now = mine.revision().unwrap();
+        assert!(now.number > known.number);
+        let last = mine.history(None, 1).unwrap();
+        assert_eq!(last[0].signature.author, "Léa");
+        assert_eq!(
+            mine.load().unwrap().project.system(s.a).unwrap().name,
+            "neuf"
+        );
+    });
+}

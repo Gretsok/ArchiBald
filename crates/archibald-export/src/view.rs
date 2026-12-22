@@ -1,8 +1,9 @@
 //! Requêtes partagées par les deux formats : ordre, chemins, métadonnées, systèmes externes.
 
 use archibald_core::{
-    Class, Dependency, Diagnostic, DiagnosticKind, MetadataContent, MetadataField, MetadataKind,
-    MetadataValue, Position, Project, System, SystemId, diagnose,
+    Class, ClassKind, Dependency, Diagnostic, DiagnosticKind, HttpMethod, MetadataContent,
+    MetadataField, MetadataKind, MetadataValue, Position, Project, System, SystemId, SystemKind,
+    diagnose,
 };
 use archibald_i18n::Lang;
 use std::collections::{BTreeMap, HashMap};
@@ -59,13 +60,109 @@ pub(crate) fn path_names(project: &Project, id: SystemId) -> Vec<&str> {
     v
 }
 
-/// Chemin complet lisible : `Projet / Parent / Système`.
+/// Chemin complet lisible : `Projet / Parent / Système`. Une référence sans nom à elle se nomme
+/// d'après sa cible : `Projet / Parent / → Projet / Cible`.
 pub fn path_label(project: &Project, id: SystemId, lang: Lang) -> String {
-    path_names(project, id)
-        .into_iter()
-        .map(|n| display_name(lang, n))
-        .collect::<Vec<_>>()
-        .join(" / ")
+    let mut names: Vec<_> = project
+        .ancestors_or_self(id)
+        .map(|s| match reference_target(s) {
+            Some(target) if s.name.trim().is_empty() && project.system(target).is_some() => {
+                format!("→ {}", path_label(project, target, lang))
+            }
+            _ => display_name(lang, &s.name),
+        })
+        .collect();
+    names.reverse();
+    names.join(" / ")
+}
+
+/// Nom d'un système suivi de son genre, `Serveur (application)` ; une référence se lit `→ chemin
+/// de la cible`. Pour les listes et les arbres, où chaque nœud n'a qu'une ligne.
+pub fn system_label(project: &Project, id: SystemId, lang: Lang) -> String {
+    let Some(s) = project.system(id) else {
+        return display_name(lang, "");
+    };
+    if let Some(target) = reference_target(s).filter(|t| project.system(*t).is_some()) {
+        return format!("→ {}", path_label(project, target, lang));
+    }
+    let name = display_name(lang, &s.name);
+    match system_kind_tag(s.kind) {
+        Some(tag) => format!("{name} ({})", lang.tr(tag)),
+        None => name,
+    }
+}
+
+/// Genre en minuscules, à la suite d'un nom ; `None` pour le système classique et la référence.
+pub(crate) fn system_kind_tag(kind: SystemKind) -> Option<&'static str> {
+    Some(match kind {
+        SystemKind::Standard | SystemKind::Reference => return None,
+        SystemKind::Application => "export.tag_application",
+        SystemKind::External => "export.tag_external",
+        SystemKind::Action => "export.tag_action",
+        SystemKind::Task => "export.tag_task",
+        SystemKind::HttpEndpoint => "export.tag_http_endpoint",
+    })
+}
+
+/// Cible d'une référence ; `None` pour tout autre système.
+pub(crate) fn reference_target(s: &System) -> Option<SystemId> {
+    (s.kind == SystemKind::Reference)
+        .then_some(s.target)
+        .flatten()
+}
+
+/// Libellé d'un genre de système, en tête de section ou de ligne de changement ; `None` pour le
+/// système classique, qui n'en porte pas.
+pub(crate) fn system_kind_key(kind: SystemKind) -> Option<&'static str> {
+    Some(match kind {
+        SystemKind::Standard => return None,
+        SystemKind::Application => "export.kind_application",
+        SystemKind::External => "export.kind_external",
+        SystemKind::Action => "export.kind_action",
+        SystemKind::Task => "export.kind_task",
+        SystemKind::HttpEndpoint => "export.kind_http_endpoint",
+        SystemKind::Reference => "export.kind_reference",
+    })
+}
+
+pub(crate) fn class_kind_key(kind: ClassKind) -> &'static str {
+    match kind {
+        ClassKind::Class => "export.class_label",
+        ClassKind::Struct => "export.kind_struct",
+        ClassKind::Enumeration => "export.kind_enumeration",
+    }
+}
+
+/// Méthode HTTP telle qu'elle s'écrit dans une requête ; `None` si elle n'est pas précisée.
+pub(crate) fn http_method_text(method: HttpMethod) -> Option<&'static str> {
+    Some(match method {
+        HttpMethod::Unspecified => return None,
+        HttpMethod::Get => "GET",
+        HttpMethod::Post => "POST",
+        HttpMethod::Put => "PUT",
+        HttpMethod::Patch => "PATCH",
+        HttpMethod::Delete => "DELETE",
+        HttpMethod::Head => "HEAD",
+        HttpMethod::Options => "OPTIONS",
+    })
+}
+
+/// Application la plus proche qui contient `id`, lui-même exclu.
+pub(crate) fn application_of(project: &Project, id: SystemId) -> Option<&System> {
+    project
+        .ancestors_or_self(id)
+        .skip(1)
+        .find(|s| s.kind == SystemKind::Application)
+}
+
+/// Périmètre réel d'un export : un identifiant inconnu donne la racine, une référence sa cible.
+pub(crate) fn effective_scope(project: &Project, scope: SystemId) -> SystemId {
+    let scope = project.resolve(scope);
+    if project.system(scope).is_some() {
+        scope
+    } else {
+        project.root()
+    }
 }
 
 pub(crate) fn in_subtree(project: &Project, scope: SystemId, id: SystemId) -> bool {
@@ -219,11 +316,19 @@ pub(crate) fn externals(project: &Project, scope: SystemId) -> Vec<External<'_>>
             found.entry(d.to).or_default();
         }
     }
-    for (_, owner, target) in project.type_references() {
-        let (Some(owner), Some(target)) = (project.class(owner), project.class(target)) else {
+    for s in subtree(project, scope) {
+        // Une référence montre sa cible ici : hors du périmètre, elle doit au moins y être nommée.
+        if let Some(target) = reference_target(s).filter(|t| !inside(*t))
+            && project.system(target).is_some()
+        {
+            found.entry(target).or_default();
+        }
+    }
+    for (_, user, target) in project.type_uses() {
+        let Some(target) = project.class(target) else {
             continue;
         };
-        if inside(owner.system) && !inside(target.system) {
+        if inside(user) && !inside(target.system) {
             let classes = found.entry(target.system).or_default();
             if !classes.iter().any(|c| c.id == target.id) {
                 classes.push(target);

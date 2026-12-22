@@ -1,10 +1,14 @@
 //! Description lisible de ce qu'un `ChangeSet` modifie : lignes détaillées pour l'affichage,
 //! résumé d'une ligne pour les commits sans message.
 
-use crate::view::{display_name, fill, path_label};
+use crate::view::{
+    class_kind_key, display_name, fill, http_method_text, path_label, reference_target,
+    system_kind_key,
+};
 use archibald_core::{
-    Change, ChangeSet, ClassId, Entity, EntityId, Field, MetadataContent, MetadataKind,
-    MetadataScope, MethodId, Passing, Project, SystemId, TypeRef,
+    Change, ChangeSet, ClassId, ClassKind, Entity, EntityId, Field, IoDirection, LinkKind,
+    MetadataContent, MetadataKind, MetadataScope, MethodId, Passing, Project, System, SystemId,
+    SystemKind, TypeRef,
 };
 use archibald_i18n::Lang;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -76,6 +80,14 @@ impl Ctx<'_> {
         ))
     }
 
+    /// Nom d'un système ; une référence sans nom à elle se nomme d'après sa cible.
+    fn system_name(&self, s: &System) -> String {
+        match reference_target(s).and_then(|t| self.system_path(t)) {
+            Some(target) if s.name.trim().is_empty() => format!("→ {target}"),
+            _ => self.name(&s.name),
+        }
+    }
+
     /// Chemin lisible d'une entité d'après son contenu : fonctionne aussi pour une entité absente
     /// des projets, tant que ce qui la contient y est.
     pub fn path_of(&self, e: &Entity) -> String {
@@ -84,7 +96,10 @@ impl Ctx<'_> {
             None => self.name(name),
         };
         match e {
-            Entity::System(s) => under(s.parent.and_then(|p| self.system_path(p)), &s.name),
+            Entity::System(s) => match s.parent.and_then(|p| self.system_path(p)) {
+                Some(p) => format!("{p} / {}", self.system_name(s)),
+                None => self.system_name(s),
+            },
             Entity::Class(c) => under(self.system_path(c.system), &c.name),
             Entity::Attribute(a) => under(self.class_path(a.class), &a.name),
             Entity::Method(m) => under(self.class_path(m.class), &m.name),
@@ -119,7 +134,7 @@ impl Ctx<'_> {
     /// Nom court, sans chemin.
     fn short_name(&self, e: &Entity) -> String {
         match e {
-            Entity::System(s) => self.name(&s.name),
+            Entity::System(s) => self.system_name(s),
             Entity::Class(c) => self.name(&c.name),
             Entity::Attribute(a) => self.name(&a.name),
             Entity::Method(m) => self.name(&m.name),
@@ -188,6 +203,36 @@ impl Ctx<'_> {
                 Some(self.yes_no(s.strict_dependencies))
             }
             (Entity::System(s), Field::Position) => pos(s.position),
+            (Entity::System(s), Field::Kind) => Some(
+                self.t(system_kind_key(s.kind).unwrap_or("export.kind_system"))
+                    .to_owned(),
+            ),
+            (Entity::System(s), Field::Comment) => text(&s.comment),
+            (Entity::System(s), Field::Links) => self.links_text(&s.links),
+            (Entity::System(s), Field::Target) => reference_target(s).and_then(system),
+            (Entity::System(s), Field::Input) => text(&s.input),
+            (Entity::System(s), Field::Output) => text(&s.output),
+            (Entity::System(s), Field::Schedule) => text(&s.schedule),
+            (Entity::System(s), Field::Recurrence) => text(&s.recurrence),
+            (Entity::System(s), Field::HttpMethod) => {
+                http_method_text(s.http_method).map(str::to_owned)
+            }
+            (Entity::System(s), Field::Route) => text(&s.route),
+            (Entity::Class(c), Field::Kind) => Some(self.t(class_kind_key(c.kind)).to_owned()),
+            (Entity::Class(c), Field::Comment) => text(&c.comment),
+            (Entity::Class(c), Field::Links) => self.links_text(&c.links),
+            (Entity::Attribute(a), Field::Comment) => text(&a.comment),
+            (Entity::Method(m), Field::Comment) => text(&m.comment),
+            (Entity::Parameter(p), Field::Comment) => text(&p.comment),
+            (Entity::ReturnValue(r), Field::Comment) => text(&r.comment),
+            (Entity::IoValue(v), Field::Comment) => text(&v.comment),
+            (Entity::IoValue(v), Field::Direction) => Some(
+                self.t(match v.direction {
+                    IoDirection::Input => "export.kind_input",
+                    IoDirection::Output => "export.kind_output",
+                })
+                .to_owned(),
+            ),
             (Entity::Class(c), Field::Name) => text(&c.name),
             (Entity::Class(c), Field::Description) => text(&c.description),
             (Entity::Class(c), Field::Owner) => system(c.system),
@@ -256,6 +301,36 @@ impl Ctx<'_> {
         }
     }
 
+    /// `libellé (cible)`, séparés par des virgules ; `None` sans lien.
+    fn links_text(&self, links: &[archibald_core::ContextLink]) -> Option<String> {
+        let items: Vec<_> = links
+            .iter()
+            .map(|l| {
+                let target = match l.kind {
+                    LinkKind::Url => l.target.clone(),
+                    LinkKind::LocalPath => {
+                        format!("{} ({})", l.target, self.t("export.link_local"))
+                    }
+                };
+                if l.label.trim().is_empty() {
+                    target
+                } else {
+                    format!("{} ({target})", l.label)
+                }
+            })
+            .collect();
+        (!items.is_empty()).then(|| items.join(", "))
+    }
+
+    /// Libellé d'un champ pour cette entité : le genre d'un système ou d'une classe n'est pas le
+    /// type d'un champ de métadonnées.
+    pub fn label_in(&self, e: &Entity, field: Field) -> &'static str {
+        match (e, field) {
+            (Entity::System(_) | Entity::Class(_), Field::Kind) => self.t("export.fl_node_kind"),
+            _ => self.label_of(field),
+        }
+    }
+
     fn scope_text(&self, scope: MetadataScope) -> String {
         self.t(match scope {
             MetadataScope::Descendants => "export.scope_descendants",
@@ -303,6 +378,16 @@ pub(crate) fn fields_of(e: &Entity) -> &'static [Field] {
             Field::Name,
             Field::Description,
             Field::Owner,
+            Field::Kind,
+            Field::Comment,
+            Field::Links,
+            Field::Target,
+            Field::Input,
+            Field::Output,
+            Field::Schedule,
+            Field::Recurrence,
+            Field::HttpMethod,
+            Field::Route,
             Field::StrictDependencies,
             Field::Position,
         ],
@@ -310,6 +395,9 @@ pub(crate) fn fields_of(e: &Entity) -> &'static [Field] {
             Field::Name,
             Field::Description,
             Field::Owner,
+            Field::Kind,
+            Field::Comment,
+            Field::Links,
             Field::AttributesExhaustive,
             Field::MethodsExhaustive,
             Field::Position,
@@ -325,15 +413,35 @@ pub(crate) fn fields_of(e: &Entity) -> &'static [Field] {
         ],
         Entity::MetadataValue(_) => &[Field::Content],
         Entity::Dependency(_) => &[Field::From, Field::To, Field::Description],
-        Entity::Attribute(_) | Entity::Parameter(_) | Entity::IoValue(_) => &[
+        Entity::Attribute(_) | Entity::Parameter(_) => &[
             Field::Name,
             Field::Description,
+            Field::Comment,
             Field::Type,
             Field::Passing,
             Field::Order,
         ],
-        Entity::Method(_) => &[Field::Name, Field::Description, Field::Order],
-        Entity::ReturnValue(_) => &[Field::Description, Field::Type, Field::Passing],
+        Entity::IoValue(_) => &[
+            Field::Name,
+            Field::Description,
+            Field::Comment,
+            Field::Direction,
+            Field::Type,
+            Field::Passing,
+            Field::Order,
+        ],
+        Entity::Method(_) => &[
+            Field::Name,
+            Field::Description,
+            Field::Comment,
+            Field::Order,
+        ],
+        Entity::ReturnValue(_) => &[
+            Field::Description,
+            Field::Comment,
+            Field::Type,
+            Field::Passing,
+        ],
     }
 }
 
@@ -344,7 +452,7 @@ pub(crate) fn diff(ctx: &Ctx, before: &Entity, after: &Entity) -> Vec<FieldChang
         .filter_map(|&f| {
             let (b, a) = (ctx.value_of(before, f), ctx.value_of(after, f));
             (b != a).then(|| FieldChange {
-                label: ctx.label_of(f).to_owned(),
+                label: ctx.label_in(after, f).to_owned(),
                 before: b,
                 after: a,
             })
@@ -355,21 +463,42 @@ pub(crate) fn diff(ctx: &Ctx, before: &Entity, after: &Entity) -> Vec<FieldChang
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Kind {
     System,
+    Application,
+    External,
+    Action,
+    Task,
+    HttpEndpoint,
+    Reference,
     Class,
+    Struct,
+    Enumeration,
     Attribute,
     Method,
     Parameter,
     Return,
+    Input,
+    Output,
     Dependency,
     Field,
     Value,
-    IoValue,
 }
 
 fn kind_of(e: &Entity) -> Kind {
     match e {
-        Entity::System(_) => Kind::System,
-        Entity::Class(_) => Kind::Class,
+        Entity::System(s) => match s.kind {
+            SystemKind::Standard => Kind::System,
+            SystemKind::Application => Kind::Application,
+            SystemKind::External => Kind::External,
+            SystemKind::Action => Kind::Action,
+            SystemKind::Task => Kind::Task,
+            SystemKind::HttpEndpoint => Kind::HttpEndpoint,
+            SystemKind::Reference => Kind::Reference,
+        },
+        Entity::Class(c) => match c.kind {
+            ClassKind::Class => Kind::Class,
+            ClassKind::Struct => Kind::Struct,
+            ClassKind::Enumeration => Kind::Enumeration,
+        },
         Entity::Attribute(_) => Kind::Attribute,
         Entity::Method(_) => Kind::Method,
         Entity::Parameter(_) => Kind::Parameter,
@@ -377,13 +506,26 @@ fn kind_of(e: &Entity) -> Kind {
         Entity::Dependency(_) => Kind::Dependency,
         Entity::MetadataField(_) => Kind::Field,
         Entity::MetadataValue(_) => Kind::Value,
-        Entity::IoValue(_) => Kind::IoValue,
+        Entity::IoValue(v) => match v.direction {
+            IoDirection::Input => Kind::Input,
+            IoDirection::Output => Kind::Output,
+        },
     }
 }
 
 fn kind_label_key(k: Kind) -> &'static str {
     match k {
         Kind::System => "export.kind_system",
+        Kind::Application => "export.kind_application",
+        Kind::External => "export.kind_external",
+        Kind::Action => "export.kind_action",
+        Kind::Task => "export.kind_task",
+        Kind::HttpEndpoint => "export.kind_http_endpoint",
+        Kind::Reference => "export.kind_reference",
+        Kind::Struct => "export.kind_struct",
+        Kind::Enumeration => "export.kind_enumeration",
+        Kind::Input => "export.kind_input",
+        Kind::Output => "export.kind_output",
         Kind::Class => "export.kind_class",
         Kind::Attribute => "export.kind_attribute",
         Kind::Method => "export.kind_method",
@@ -392,13 +534,31 @@ fn kind_label_key(k: Kind) -> &'static str {
         Kind::Dependency => "export.kind_dependency",
         Kind::Field => "export.kind_field",
         Kind::Value => "export.kind_value",
-        Kind::IoValue => "export.kind_io_value",
     }
 }
 
 fn item_keys(k: Kind) -> (&'static str, &'static str) {
     match k {
         Kind::System => ("export.item_system_one", "export.item_system_many"),
+        Kind::Application => (
+            "export.item_application_one",
+            "export.item_application_many",
+        ),
+        Kind::External => ("export.item_external_one", "export.item_external_many"),
+        Kind::Action => ("export.item_action_one", "export.item_action_many"),
+        Kind::Task => ("export.item_task_one", "export.item_task_many"),
+        Kind::HttpEndpoint => (
+            "export.item_http_endpoint_one",
+            "export.item_http_endpoint_many",
+        ),
+        Kind::Reference => ("export.item_reference_one", "export.item_reference_many"),
+        Kind::Struct => ("export.item_struct_one", "export.item_struct_many"),
+        Kind::Enumeration => (
+            "export.item_enumeration_one",
+            "export.item_enumeration_many",
+        ),
+        Kind::Input => ("export.item_input_one", "export.item_input_many"),
+        Kind::Output => ("export.item_output_one", "export.item_output_many"),
         Kind::Class => ("export.item_class_one", "export.item_class_many"),
         Kind::Attribute => ("export.item_attribute_one", "export.item_attribute_many"),
         Kind::Method => ("export.item_method_one", "export.item_method_many"),
@@ -407,7 +567,6 @@ fn item_keys(k: Kind) -> (&'static str, &'static str) {
         Kind::Dependency => ("export.item_dependency_one", "export.item_dependency_many"),
         Kind::Field => ("export.item_field_one", "export.item_field_many"),
         Kind::Value => ("export.item_value_one", "export.item_value_many"),
-        Kind::IoValue => ("export.item_io_value_one", "export.item_io_value_many"),
     }
 }
 
@@ -438,6 +597,7 @@ struct Item<'a> {
 
 enum Fold {
     No,
+    IntoSystem(SystemId),
     IntoClass(ClassId),
     IntoMethod(MethodId),
     Hidden,
@@ -477,6 +637,14 @@ pub fn describe_changes(
         (classes, methods)
     };
     let (whole_classes, _) = whole(true);
+    let whole_systems: HashSet<SystemId> = items
+        .iter()
+        .filter(|i| i.action != ChangeAction::Modified)
+        .filter_map(|i| match i.entity {
+            Entity::System(s) => Some(s.id),
+            _ => None,
+        })
+        .collect();
     let (_, whole_methods) = whole(false);
     let mut class_of_method = HashMap::new();
     for item in &items {
@@ -502,6 +670,7 @@ pub fn describe_changes(
             }
         };
         match i.entity {
+            Entity::IoValue(v) if whole_systems.contains(&v.owner) => Fold::IntoSystem(v.owner),
             Entity::Attribute(a) if whole_classes.contains(&a.class) => Fold::IntoClass(a.class),
             Entity::Method(m) if whole_classes.contains(&m.class) => Fold::IntoClass(m.class),
             Entity::Parameter(p) => of_method(p.method),
@@ -511,10 +680,12 @@ pub fn describe_changes(
     };
 
     // Rangés une fois pour toutes : un gros système supprimé compte des milliers de membres.
+    let mut members_of_system: HashMap<SystemId, Vec<&Entity>> = HashMap::new();
     let mut members_of_class: HashMap<ClassId, Vec<&Entity>> = HashMap::new();
     let mut members_of_method: HashMap<MethodId, Vec<&Entity>> = HashMap::new();
     for item in &items {
         match fold(item) {
+            Fold::IntoSystem(id) => members_of_system.entry(id).or_default().push(item.entity),
             Fold::IntoClass(id) => members_of_class.entry(id).or_default().push(item.entity),
             Fold::IntoMethod(id) => members_of_method.entry(id).or_default().push(item.entity),
             Fold::No | Fold::Hidden => {}
@@ -565,6 +736,19 @@ pub fn describe_changes(
             });
         };
         match item.entity {
+            Entity::System(s) if item.action != ChangeAction::Modified => {
+                let members = members_of_system.get(&s.id).map_or(&[][..], Vec::as_slice);
+                let ctx = &ctx;
+                let values = |direction| {
+                    let names = members.iter().filter_map(move |e| match e {
+                        Entity::IoValue(v) if v.direction == direction => Some(ctx.name(&v.name)),
+                        _ => None,
+                    });
+                    names.collect::<Vec<_>>()
+                };
+                member_detail("export.inputs_label", values(IoDirection::Input));
+                member_detail("export.outputs_label", values(IoDirection::Output));
+            }
             Entity::Class(c) if item.action != ChangeAction::Modified => {
                 let members = members_of_class.get(&c.id).map_or(&[][..], Vec::as_slice);
                 let attributes = members.iter().filter_map(|e| match e {

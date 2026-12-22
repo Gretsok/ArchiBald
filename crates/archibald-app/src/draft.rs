@@ -6,9 +6,10 @@
 
 use crate::types::ClassLabels;
 use archibald_core::{
-    Attribute, AttributeId, Command, Entity, EntityId, MetadataContent, MetadataField,
-    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, MetadataScope, Method,
-    MethodId, Parameter, ParameterId, Project, ReturnValue, SystemId, TypeRef, TypeSpec,
+    Attribute, AttributeId, Command, ContextLink, ContextLinkId, Entity, EntityId, IoDirection,
+    IoValue, IoValueId, LinkKind, MetadataContent, MetadataField, MetadataFieldId, MetadataKind,
+    MetadataOption, MetadataOptionId, MetadataScope, Method, MethodId, Parameter, ParameterId,
+    Project, ReturnValue, SystemId, TypeRef, TypeSpec,
 };
 
 /// Propriété éditée d'un élément. Les variantes `New…` sont les champs d'ajout rapide : `target`
@@ -17,6 +18,19 @@ use archibald_core::{
 pub enum Slot {
     Name,
     Description,
+    /// Notes libres pour l'IA, sur un nœud ou un membre.
+    Comment,
+    /// Entrée et sortie d'une action ou d'un point d'entrée, en langage naturel.
+    Input,
+    Output,
+    /// Quand se lance une tâche, et sa répétition.
+    Schedule,
+    Recurrence,
+    /// Route d'un point d'entrée HTTP.
+    Route,
+    /// Cible (URL ou chemin) et libellé d'un lien de contexte d'un système ou d'une classe.
+    LinkTarget(ContextLinkId),
+    LinkLabel(ContextLinkId),
     Type,
     /// Valeur de métadonnée en texte libre.
     Value,
@@ -29,6 +43,10 @@ pub enum Slot {
     /// Champ propre au système.
     NewOwnField,
     NewOption,
+    /// Valeur d'entrée ou de sortie typée (`nom: Type`) d'un système qui en a.
+    NewIoValue(IoDirection),
+    /// Lien de contexte d'un système ou d'une classe : on tape sa cible.
+    NewLink(LinkKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -106,7 +124,14 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
     let FieldKey { target, slot } = draft.key;
     let text = draft.text.trim();
     match slot {
-        Slot::Name | Slot::Description => {
+        Slot::Name
+        | Slot::Description
+        | Slot::Comment
+        | Slot::Input
+        | Slot::Output
+        | Slot::Schedule
+        | Slot::Recurrence
+        | Slot::Route => {
             let before = project.get(target);
             let mut entity = before
                 .clone()
@@ -135,7 +160,46 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
                 text.clone_into(&mut o.label);
             }
         }),
+        Slot::LinkTarget(link) => with_links(project, target, |links| {
+            // Un lien sans cible ne mènerait nulle part : l'ancienne reste.
+            if text.is_empty() {
+                return;
+            }
+            if let Some(l) = links.iter_mut().find(|l| l.id == link) {
+                text.clone_into(&mut l.target);
+            }
+        }),
+        Slot::LinkLabel(link) => with_links(project, target, |links| {
+            if let Some(l) = links.iter_mut().find(|l| l.id == link) {
+                text.clone_into(&mut l.label);
+            }
+        }),
         _ if text.is_empty() => None,
+        Slot::NewLink(kind) => with_links(project, target, |links| {
+            links.push(ContextLink {
+                id: ContextLinkId::new(),
+                kind,
+                target: text.to_owned(),
+                label: String::new(),
+            });
+        }),
+        Slot::NewIoValue(direction) => {
+            let EntityId::System(owner) = target else {
+                return None;
+            };
+            let (name, spec) = split_typed(project, labels, target, text)?;
+            let last = project.io_values(owner, direction).last().map(|v| v.order);
+            create(IoValue {
+                id: IoValueId::new(),
+                owner,
+                direction,
+                name,
+                description: String::new(),
+                comment: String::new(),
+                spec,
+                order: next(last),
+            })
+        }
         Slot::NewOption => with_options(project, target, |options| {
             options.push(MetadataOption {
                 id: MetadataOptionId::new(),
@@ -226,7 +290,8 @@ fn create(entity: impl Into<Entity>) -> Option<Command> {
 fn put(before: Option<Entity>, entity: Entity) -> Option<Command> {
     let empty_return = matches!(
         &entity,
-        Entity::ReturnValue(r) if r.spec == TypeSpec::default() && r.description.is_empty()
+        Entity::ReturnValue(r)
+            if r.spec == TypeSpec::default() && r.description.is_empty() && r.comment.is_empty()
     );
     match before {
         Some(before) if before == entity => None,
@@ -254,28 +319,60 @@ fn default_return_value(project: &Project, id: EntityId) -> Option<Entity> {
 fn text_of(entity: &mut Entity, slot: Slot) -> Option<&mut String> {
     Some(match (entity, slot) {
         (Entity::System(e), Slot::Name) => &mut e.name,
-        (Entity::System(e), _) => &mut e.description,
+        (Entity::System(e), Slot::Description) => &mut e.description,
+        (Entity::System(e), Slot::Comment) => &mut e.comment,
+        (Entity::System(e), Slot::Input) => &mut e.input,
+        (Entity::System(e), Slot::Output) => &mut e.output,
+        (Entity::System(e), Slot::Schedule) => &mut e.schedule,
+        (Entity::System(e), Slot::Recurrence) => &mut e.recurrence,
+        (Entity::System(e), Slot::Route) => &mut e.route,
         (Entity::MetadataField(e), Slot::Name) => &mut e.name,
-        (Entity::MetadataField(e), _) => &mut e.description,
+        (Entity::MetadataField(e), Slot::Description) => &mut e.description,
         (Entity::Class(e), Slot::Name) => &mut e.name,
-        (Entity::Class(e), _) => &mut e.description,
+        (Entity::Class(e), Slot::Description) => &mut e.description,
+        (Entity::Class(e), Slot::Comment) => &mut e.comment,
         (Entity::Attribute(e), Slot::Name) => &mut e.name,
-        (Entity::Attribute(e), _) => &mut e.description,
+        (Entity::Attribute(e), Slot::Description) => &mut e.description,
+        (Entity::Attribute(e), Slot::Comment) => &mut e.comment,
         (Entity::Method(e), Slot::Name) => &mut e.name,
-        (Entity::Method(e), _) => &mut e.description,
+        (Entity::Method(e), Slot::Description) => &mut e.description,
+        (Entity::Method(e), Slot::Comment) => &mut e.comment,
         (Entity::Parameter(e), Slot::Name) => &mut e.name,
-        (Entity::Parameter(e), _) => &mut e.description,
+        (Entity::Parameter(e), Slot::Description) => &mut e.description,
+        (Entity::Parameter(e), Slot::Comment) => &mut e.comment,
+        (Entity::IoValue(e), Slot::Name) => &mut e.name,
+        (Entity::IoValue(e), Slot::Description) => &mut e.description,
+        (Entity::IoValue(e), Slot::Comment) => &mut e.comment,
         (Entity::Dependency(e), Slot::Description) => &mut e.description,
         (Entity::ReturnValue(e), Slot::Description) => &mut e.description,
+        (Entity::ReturnValue(e), Slot::Comment) => &mut e.comment,
         _ => return None,
     })
 }
 
-/// Système de la classe qui possède cet élément.
+/// Système de l'élément qui porte un type : celui de sa classe, ou le propriétaire d'une entrée
+/// ou d'une sortie. Pour un système, lui-même.
 pub fn system_of(project: &Project, id: EntityId) -> Option<SystemId> {
-    project
-        .class(project.owning_class(id)?)
-        .map(|class| class.system)
+    match id {
+        EntityId::System(system) => project.system(system).map(|s| s.id),
+        _ => project.type_user(id),
+    }
+}
+
+/// Modifie les liens de contexte d'un système ou d'une classe.
+pub fn with_links(
+    project: &Project,
+    target: EntityId,
+    edit: impl FnOnce(&mut Vec<ContextLink>),
+) -> Option<Command> {
+    let before = project.get(target)?;
+    let mut entity = before.clone();
+    match &mut entity {
+        Entity::System(e) => edit(&mut e.links),
+        Entity::Class(e) => edit(&mut e.links),
+        _ => return None,
+    }
+    put(Some(before), entity)
 }
 
 /// Modifie le type ou le passage d'un attribut, d'un paramètre ou d'un retour.
@@ -292,6 +389,7 @@ pub fn with_type_spec(
         Entity::Attribute(e) => &mut e.spec,
         Entity::Parameter(e) => &mut e.spec,
         Entity::ReturnValue(e) => &mut e.spec,
+        Entity::IoValue(e) => &mut e.spec,
         _ => return None,
     });
     put(before, entity)
@@ -474,5 +572,125 @@ mod tests {
         f.workspace.execute(Command::Delete(vec![class])).unwrap();
         assert!(!f.type_in(class, Slot::Name, "Fantôme"));
         assert!(!f.type_in(class, Slot::NewAttribute, "x: y"));
+    }
+
+    /// Une action dans la racine, prête à recevoir entrées et sorties.
+    fn action(f: &mut Fixture) -> SystemId {
+        let mut system =
+            archibald_core::System::new(Some(f.project().root()), "Payer", Position::default());
+        system.kind = archibald_core::SystemKind::Action;
+        let id = system.id;
+        f.workspace.execute(Command::Create(system.into())).unwrap();
+        id
+    }
+
+    #[test]
+    fn comments_reach_nodes_and_members() {
+        let mut f = Fixture::new();
+        let class = EntityId::Class(f.class);
+        assert!(f.type_in(class, Slot::Comment, " Garder l'ordre d'ajout. "));
+        assert_eq!(
+            f.project().class(f.class).unwrap().comment,
+            "Garder l'ordre d'ajout."
+        );
+        f.type_in(class, Slot::NewAttribute, "total: u32");
+        let attribute = f.project().attributes_of(f.class)[0].id;
+        assert!(f.type_in(EntityId::Attribute(attribute), Slot::Comment, "TTC"));
+        assert_eq!(f.project().attribute(attribute).unwrap().comment, "TTC");
+        f.type_in(class, Slot::NewMethod, "payer");
+        let method = f.project().methods_of(f.class)[0].id;
+        let result = EntityId::ReturnValue(method);
+        assert!(f.type_in(result, Slot::Comment, "Jamais vide"));
+        assert!(
+            f.project().return_value(method).is_some(),
+            "a comment alone keeps it"
+        );
+        assert!(f.type_in(result, Slot::Comment, ""));
+        assert!(f.project().return_value(method).is_none());
+        let root = f.project().root();
+        assert!(f.type_in(EntityId::System(root), Slot::Comment, "Projet d'école"));
+        assert_eq!(f.project().system(root).unwrap().comment, "Projet d'école");
+    }
+
+    #[test]
+    fn inputs_and_outputs_are_typed_values_and_free_text() {
+        let mut f = Fixture::new();
+        let owner = action(&mut f);
+        let target = EntityId::System(owner);
+        assert!(f.type_in(target, Slot::Input, "Le panier validé"));
+        assert!(f.type_in(
+            target,
+            Slot::NewIoValue(IoDirection::Input),
+            "panier: Panier"
+        ));
+        assert!(f.type_in(target, Slot::NewIoValue(IoDirection::Input), "code"));
+        assert!(f.type_in(
+            target,
+            Slot::NewIoValue(IoDirection::Output),
+            "reçu: List<Panier>"
+        ));
+        let system = f.project().system(owner).unwrap().clone();
+        assert_eq!(system.input, "Le panier validé");
+        let inputs = f.project().io_values(owner, IoDirection::Input);
+        let names: Vec<_> = inputs.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, ["panier", "code"]);
+        assert_eq!(inputs[0].spec.ty, TypeRef::Class(f.class));
+        let output = f.project().io_values(owner, IoDirection::Output)[0].clone();
+        assert_eq!(
+            output.spec.ty,
+            TypeRef::List(Box::new(TypeRef::Class(f.class)))
+        );
+        let value = EntityId::IoValue(output.id);
+        assert!(f.type_in(value, Slot::Type, "Map<String, Panier>"));
+        assert!(f.type_in(value, Slot::Comment, "Signé"));
+        assert!(f.type_in(value, Slot::Name, "reçus"));
+        let output = f.project().io_value(output.id).unwrap();
+        assert_eq!(
+            (output.name.as_str(), output.comment.as_str()),
+            ("reçus", "Signé")
+        );
+    }
+
+    #[test]
+    fn entry_point_fields_are_written() {
+        let mut f = Fixture::new();
+        let owner = action(&mut f);
+        let mut system = f.project().system(owner).unwrap().clone();
+        system.kind = archibald_core::SystemKind::Task;
+        f.workspace.execute(Command::Update(system.into())).unwrap();
+        let target = EntityId::System(owner);
+        assert!(f.type_in(target, Slot::Schedule, "chaque nuit à 3 h"));
+        assert!(f.type_in(target, Slot::Recurrence, "toutes les 5 min"));
+        let system = f.project().system(owner).unwrap();
+        assert_eq!(system.schedule, "chaque nuit à 3 h");
+        assert_eq!(system.recurrence, "toutes les 5 min");
+    }
+
+    #[test]
+    fn context_links_are_added_edited_and_never_emptied() {
+        let mut f = Fixture::new();
+        let class = EntityId::Class(f.class);
+        assert!(f.type_in(
+            class,
+            Slot::NewLink(LinkKind::Url),
+            "https://exemple.fr/doc"
+        ));
+        assert!(f.type_in(class, Slot::NewLink(LinkKind::LocalPath), "docs/panier.md"));
+        assert!(!f.type_in(class, Slot::NewLink(LinkKind::Url), "  "));
+        let links = f.project().class(f.class).unwrap().links.clone();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[1].kind, LinkKind::LocalPath);
+        assert!(f.type_in(class, Slot::LinkLabel(links[0].id), "Documentation"));
+        assert!(!f.type_in(class, Slot::LinkTarget(links[0].id), ""));
+        assert!(f.type_in(
+            class,
+            Slot::LinkTarget(links[0].id),
+            "https://exemple.fr/v2"
+        ));
+        let link = &f.project().class(f.class).unwrap().links[0];
+        assert_eq!(
+            (link.label.as_str(), link.target.as_str()),
+            ("Documentation", "https://exemple.fr/v2")
+        );
     }
 }
