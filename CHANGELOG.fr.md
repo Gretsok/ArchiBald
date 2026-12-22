@@ -8,10 +8,45 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ### Ajouts
 
+- **De nouveaux genres de nœuds, reconnaissables au premier coup d'œil.** En plus des systèmes :
+  l'**application** (un tout qui tourne en un seul exécutable), le **système externe** (un service
+  hors du projet), l'**action** (ce qu'un système sait faire), la **tâche** (prévue, répétée) et
+  l'**endpoint HTTP**. Ils se créent depuis le menu du graphe, la touche N ou la barre du haut ;
+  l'inspecteur change le genre d'un nœud existant.
+- **Des actions dans les systèmes.** Une action a son entrée et sa sortie, en valeurs typées, en
+  texte libre ou les deux, et peut avoir ses dépendances. La carte d'un système liste ses premières
+  actions.
+- **Tous les points d'entrée au même endroit.** Ctrl+Maj+E montre les tâches et les endpoints HTTP
+  du projet, rangés par application et par système. Filtrez par nom, route ou moment, puis Entrée
+  vous mène au nœud.
+- **Renvoyer à un système d'un autre graphe.** « Nouveau renvoi… » pose un nœud qui désigne un
+  système décrit ailleurs, sans le recopier. Un double-clic y mène ; « Voir les références », dans
+  le menu du système visé, liste tous ses renvois.
+- **Structures et énumérations**, à côté des classes. Comme une classe, elles peuvent être
+  marquées exhaustives ou laissées à compléter par l'IA.
+- **Tableaux et dictionnaires.** Un type peut s'écrire `List<Commande>` ou `Map<String, Prix>`,
+  imbriqué au besoin. La dépendance vers le système de la classe s'ajoute aussi toute seule.
+- **Des commentaires partout.** Chaque nœud, attribut, méthode, paramètre, retour, entrée et sortie
+  accepte des notes libres, transmises à l'IA avec les specs.
+- **Des liens de contexte sur chaque nœud** : pages web et, pour un projet enregistré dans un
+  fichier, chemins de fichiers relatifs à son dossier.
+- **Rafraîchir à la demande.** Le bouton « Rafraîchir » ou F5 relit tout de suite le projet quand
+  vous savez qu'un collègue vient de le modifier.
+- **Les IA connaissent ces nouveautés.** Par le serveur MCP, elles lisent et créent tous ces nœuds,
+  avec la consigne de choisir toujours le plus précis et d'écrire des textes exacts et faciles à
+  lire.
 - **Choisir ce que fait la molette de la souris.** Sur Mac, une souris à défilement fluide (Magic
   Mouse, souris Logitech) passe pour un pavé tactile : sa molette déplaçait le graphe au lieu de
   zoomer. « Réglages > Molette de la souris » la règle sur « Zoome », « Déplace le graphe » ou
   « Automatique », comme avant. Maj déplace toujours, pincer zoome toujours.
+
+### Changements
+
+- **Le format des projets change.** Ouvrir un projet d'une version précédente propose de le mettre
+  à jour, en gardant une copie si vous voulez. Sur PostgreSQL, le responsable doit ensuite redonner
+  leurs droits aux membres avec `archibald-cli grants <rôle>`.
+- **Les exports décrivent tous les nouveaux nœuds**, avec une section « Points d'entrée ». Le JSON
+  passe en version 2 : les champs de la version 1 gardent leur nom et leur sens.
 
 ## [0.2.0] - 2026-12-19
 

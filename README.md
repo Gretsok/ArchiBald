@@ -50,6 +50,13 @@ Attributes, methods, parameters and return types. Give an attribute the type of 
 another system and ArchiBald adds the missing dependency for you. Mark a list as exhaustive when
 nothing else should be added.
 
+### Show where the program starts
+
+Mark whatever runs as a single executable as an **application**, third-party services as **external
+systems**, and place scheduled **tasks** and **HTTP endpoints** where they live.
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> lists all these entry points. **Actions** say what each
+system can do, with their input and output.
+
 ### Work on it together, live
 
 ![Several people on one project: the history lists a class added by Malik, a system changed by Léa and Claude's podcasts applied by Camille, while a banner announces "Project updated outside this window"](docs/images/en/team.png)

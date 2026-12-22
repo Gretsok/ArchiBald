@@ -50,6 +50,13 @@ Attributs, méthodes, paramètres et types de retour. Donnez à un attribut le t
 d'un autre système : ArchiBald ajoute la dépendance qui manquait. Cochez « Liste exhaustive »
 quand rien d'autre ne doit être ajouté.
 
+### Montrer par où le programme démarre
+
+Marquez ce qui tourne en un seul exécutable comme une **application**, les services tiers comme
+**systèmes externes**, et posez les **tâches** planifiées et les **endpoints HTTP** là où ils vivent.
+<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>E</kbd> liste tous ces points d'entrée. Les **actions** disent ce
+que chaque système sait faire, avec leur entrée et leur sortie.
+
 ### Travailler ensemble, en direct
 
 ![Plusieurs personnes sur un même projet : l'historique montre une classe ajoutée par Malik, un système modifié par Léa et les podcasts de Claude appliqués par Camille, pendant qu'un bandeau annonce « Projet mis à jour hors de cette fenêtre »](docs/images/fr/team.png)

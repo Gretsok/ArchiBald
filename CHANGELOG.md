@@ -8,10 +8,43 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ### Added
 
+- **New kinds of nodes, easy to tell apart at a glance.** Besides systems, you can now add an
+  **application** (a whole that runs as a single executable), an **external system** (a service
+  outside the project), an **action** (something a system can do), a **task** (scheduled,
+  repeating) and an **HTTP endpoint**. Create them from the graph's menu, the N key or the top
+  bar; the inspector changes the kind of an existing node.
+- **Actions inside systems.** An action has an input and an output, as typed values, free text or
+  both, and can have its own dependencies. A system's card lists its first actions.
+- **Every entry point in one place.** Ctrl+Shift+E shows the project's tasks and HTTP endpoints,
+  sorted by application and system. Filter by name, route or schedule, then press Enter to go to
+  the node.
+- **Refer to a system from another graph.** "New reference…" adds a node that points to a system
+  described elsewhere, without copying it. Double-click to go there; "Show references", in the
+  target's menu, lists every reference to it.
+- **Structures and enumerations**, alongside classes. Like a class, they can be marked exhaustive
+  or left for the AI to complete.
+- **Arrays and dictionaries.** A type can be written `List<Order>` or `Map<String, Price>`, nested
+  if needed. The dependency on the class's system is still added for you.
+- **Comments everywhere.** Every node, attribute, method, parameter, return value, input and output
+  takes free-form notes, passed on to the AI with the specs.
+- **Context links on every node**: web pages and, for a project saved in a file, file paths
+  relative to its folder.
+- **Refresh on demand.** The "Refresh" button or F5 reloads the project right away when you know a
+  colleague has just changed it.
+- **AIs know about all this.** Through the MCP server they read and create all these nodes, and are
+  told to always pick the most specific one and to write precise, easy-to-read text.
 - **Choose what the mouse wheel does.** On a Mac, a mouse with smooth scrolling (Magic Mouse,
   Logitech mice) looks like a trackpad, so its wheel panned the graph instead of zooming.
   "Settings > Mouse wheel" sets it to "Zooms", "Pans the graph" or "Automatic", as before. Shift
   still pans and pinching still zooms.
+
+### Changed
+
+- **The project format changes.** Opening a project from an earlier version offers to update it,
+  keeping a copy if you like. On PostgreSQL, the maintainer must then grant members their rights
+  again with `archibald-cli grants <role>`.
+- **Exports describe all the new nodes**, with an "Entry points" section. JSON moves to version 2:
+  version 1 fields keep their names and meaning.
 
 ## [0.2.0] - 2026-12-19
 
