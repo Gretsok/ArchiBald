@@ -134,3 +134,133 @@ pub fn library() -> Project {
     );
     b.done()
 }
+
+pub struct Shop {
+    pub project: Project,
+    pub server: SystemId,
+    pub orders: SystemId,
+    pub accounting: SystemId,
+    pub reference: SystemId,
+    pub create: SystemId,
+}
+
+/// Boutique servie par une application : tous les genres de nœuds et de données, entrées et
+/// sorties, collections, notes de l'auteur, liens de contexte, renvoi, système externe.
+pub fn shop() -> Shop {
+    let mut b = Build::new("Boutique", "Vente de livres en ligne.");
+    let root = b.root;
+    let server = b.node(
+        root,
+        SystemKind::Application,
+        "Serveur",
+        "Le binaire de la boutique.",
+    );
+    let wiki = b.link(LinkKind::Url, "https://wiki.example/serveur", "Wiki");
+    let doc = b.link(LinkKind::LocalPath, "docs/serveur.md", "");
+    b.edit(server, |s| {
+        s.comment = "Déployé dans un seul conteneur.\nPas de file de messages.".into();
+        s.links = vec![wiki, doc];
+    });
+    let orders = b.system(server, "Commandes", "Crée et suit les commandes.");
+    let finance = b.system(root, "Finances", "");
+    let accounting = b.system(finance, "Comptabilité", "Tient le grand livre.");
+    let reference = b.reference(server, accounting);
+    let stripe = b.node(
+        root,
+        SystemKind::External,
+        "Stripe",
+        "Prestataire de paiement par carte.",
+    );
+    let charge = b.node(stripe, SystemKind::Action, "Débiter", "Débite une carte.");
+    b.io(
+        charge,
+        IoDirection::Input,
+        "montant",
+        by(Passing::Copy, ext("u64")),
+        "En centimes.",
+    );
+    b.edit(charge, |s| s.output = "L'identifiant du paiement.".into());
+    b.depends(orders, stripe, "Encaisse la commande.");
+
+    let line = b.class(orders, "Ligne", "", (true, false));
+    b.edit_class(line, |c| c.kind = ClassKind::Struct);
+    b.attribute(line, "isbn", ext("String"), "");
+    b.attribute(line, "quantité", by(Passing::Copy, ext("u32")), "");
+    let status = b.class(orders, "Statut", "", (true, false));
+    b.edit_class(status, |c| {
+        c.kind = ClassKind::Enumeration;
+        c.comment = "Ordre de vie d'une commande.".into();
+    });
+    b.attribute(status, "EnAttente", TypeSpec::default(), "");
+    b.attribute(
+        status,
+        "Payée",
+        ext("String"),
+        "Porte l'identifiant du paiement.",
+    );
+    b.attribute(status, "Expédiée", TypeSpec::default(), "");
+    let order = b.class(orders, "Commande", "Agrégat racine.", (false, false));
+    b.attribute(order, "lignes", list(own(line)), "");
+    b.attribute(order, "statut", own(status), "");
+    b.comment("statut", "Ne revient jamais en arrière.");
+    b.attribute(order, "remises", map(ext("String"), ext("u32")), "");
+
+    let create = b.node(
+        orders,
+        SystemKind::HttpEndpoint,
+        "Créer une commande",
+        "Enregistre une commande à payer.",
+    );
+    b.edit(create, |s| {
+        s.http_method = HttpMethod::Post;
+        s.route = "/commandes".into();
+        s.input = "Le panier validé du client.".into();
+    });
+    b.io(create, IoDirection::Input, "lignes", list(own(line)), "");
+    b.io(create, IoDirection::Output, "commande", own(order), "");
+    b.comment("commande", "Renvoyée avec son identifiant.");
+    let remind = b.node(
+        orders,
+        SystemKind::Task,
+        "Relancer les paniers",
+        "Écrit aux clients qui n'ont pas payé.",
+    );
+    b.edit(remind, |s| {
+        s.schedule = "Chaque nuit à 3 h".into();
+        s.recurrence = "Toutes les 24 h".into();
+        s.output = "Un courriel par panier abandonné.".into();
+    });
+    let check = b.node(
+        orders,
+        SystemKind::Action,
+        "Valider",
+        "Vérifie le stock avant paiement.",
+    );
+    b.io(
+        check,
+        IoDirection::Input,
+        "quantités",
+        map(ext("String"), ext("u32")),
+        "Par ISBN.",
+    );
+    b.edit(check, |s| s.output = "Vrai si tout est disponible.".into());
+    let tools = b.system(root, "Outils", "Utilitaires d'exploitation.");
+    let health = b.node(
+        tools,
+        SystemKind::HttpEndpoint,
+        "Santé",
+        "Répond si le service vit.",
+    );
+    b.edit(health, |s| {
+        s.http_method = HttpMethod::Get;
+        s.route = "/sante".into();
+    });
+    Shop {
+        project: b.done(),
+        server,
+        orders,
+        accounting,
+        reference,
+        create,
+    }
+}

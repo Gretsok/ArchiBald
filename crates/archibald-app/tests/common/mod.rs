@@ -62,11 +62,13 @@ impl Files for FakeFiles {
     }
 }
 
+/// Un vrai projet d'un format plus ancien, ou le numéro d'un format plus récent.
 fn set_format(path: &Path, format: i64) {
-    let conn = rusqlite::Connection::open(path).unwrap();
     if format < archibald_store::FORMAT {
-        conn.execute_batch("DROP TABLE archibald_meta").unwrap();
+        archibald_store::rewrite_sqlite_at_format(path, format).unwrap();
+        return;
     }
+    let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute("UPDATE schema_version SET version = ?1", [format])
         .unwrap();
 }
@@ -330,6 +332,17 @@ impl App {
 
     /// Laisse l'interface et le fil de la base finir.
     pub fn settle(&mut self) {
+        // Les événements en attente (un clic) peuvent ouvrir un projet. L'indicateur d'ouverture
+        // redessine sans fin : `run` épuiserait ses images avant que la base ait répondu, d'autant
+        // plus vite que les tests tournent en parallèle.
+        self.harness.run_steps(3);
+        for _ in 0..1000 {
+            if !self.harness.state().is_opening() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.harness.step();
+        }
         self.harness.run();
         for _ in 0..200 {
             let editor = self.harness.state().editor();

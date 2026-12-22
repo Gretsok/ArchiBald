@@ -40,6 +40,86 @@ impl Build {
         id
     }
 
+    /// Un nœud d'un genre donné.
+    pub fn node(
+        &mut self,
+        parent: SystemId,
+        kind: SystemKind,
+        name: &str,
+        description: &str,
+    ) -> SystemId {
+        let id = self.system(parent, name, description);
+        self.edit(id, |s| s.kind = kind);
+        id
+    }
+
+    pub fn edit(&mut self, id: SystemId, f: impl FnOnce(&mut System)) {
+        let found = self.entities.iter_mut().find_map(|e| match e {
+            Entity::System(s) if s.id == id => Some(s),
+            _ => None,
+        });
+        f(found.expect("system"));
+    }
+
+    pub fn edit_class(&mut self, id: ClassId, f: impl FnOnce(&mut Class)) {
+        let found = self.entities.iter_mut().find_map(|e| match e {
+            Entity::Class(c) if c.id == id => Some(c),
+            _ => None,
+        });
+        f(found.expect("class"));
+    }
+
+    /// Commentaire du dernier élément ajouté dont le nom est `name` (membre ou valeur).
+    pub fn comment(&mut self, name: &str, text: &str) {
+        let found = self.entities.iter_mut().rev().find_map(|e| match e {
+            Entity::Attribute(a) if a.name == name => Some(&mut a.comment),
+            Entity::Method(m) if m.name == name => Some(&mut m.comment),
+            Entity::Parameter(p) if p.name == name => Some(&mut p.comment),
+            Entity::IoValue(v) if v.name == name => Some(&mut v.comment),
+            _ => None,
+        });
+        *found.expect(name) = text.into();
+    }
+
+    pub fn reference(&mut self, parent: SystemId, target: SystemId) -> SystemId {
+        let id = self.node(parent, SystemKind::Reference, "", "");
+        self.edit(id, |s| s.target = Some(target));
+        id
+    }
+
+    pub fn link(&mut self, kind: LinkKind, target: &str, label: &str) -> ContextLink {
+        ContextLink {
+            id: ContextLinkId(self.id()),
+            kind,
+            target: target.into(),
+            label: label.into(),
+        }
+    }
+
+    pub fn io(
+        &mut self,
+        owner: SystemId,
+        direction: IoDirection,
+        name: &str,
+        spec: TypeSpec,
+        description: &str,
+    ) {
+        let id = IoValueId(self.id());
+        self.entities.push(
+            IoValue {
+                id,
+                owner,
+                direction,
+                name: name.into(),
+                description: description.into(),
+                comment: String::new(),
+                spec,
+                order: self.next as i32,
+            }
+            .into(),
+        );
+    }
+
     pub fn strict(&mut self, id: SystemId) {
         for e in &mut self.entities {
             if let Entity::System(s) = e
@@ -141,6 +221,7 @@ impl Build {
                 description: description.into(),
                 spec,
                 order: self.next as i32,
+                comment: String::new(),
             }
             .into(),
         );
@@ -162,6 +243,7 @@ impl Build {
                 name: name.into(),
                 description: description.into(),
                 order: self.next as i32,
+                comment: String::new(),
             }
             .into(),
         );
@@ -175,6 +257,7 @@ impl Build {
                     description: String::new(),
                     spec: spec.clone(),
                     order: self.next as i32,
+                    comment: String::new(),
                 }
                 .into(),
             );
@@ -185,6 +268,7 @@ impl Build {
                     method,
                     description: String::new(),
                     spec,
+                    comment: String::new(),
                 }
                 .into(),
             );
@@ -206,6 +290,20 @@ pub fn ext(name: &str) -> TypeSpec {
 pub fn own(class: ClassId) -> TypeSpec {
     TypeSpec {
         ty: TypeRef::Class(class),
+        passing: Passing::Unspecified,
+    }
+}
+
+pub fn list(item: TypeSpec) -> TypeSpec {
+    TypeSpec {
+        ty: TypeRef::List(Box::new(item.ty)),
+        passing: Passing::Unspecified,
+    }
+}
+
+pub fn map(key: TypeSpec, value: TypeSpec) -> TypeSpec {
+    TypeSpec {
+        ty: TypeRef::Map(Box::new(key.ty), Box::new(value.ty)),
         passing: Passing::Unspecified,
     }
 }

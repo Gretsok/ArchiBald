@@ -89,6 +89,7 @@ pub fn node_of(project: &Project, id: EntityId) -> Option<(SystemId, NodeId)> {
         EntityId::System(system) | EntityId::MetadataValue(system, _) => system,
         EntityId::MetadataField(field) => project.metadata_field(field)?.owner,
         EntityId::Dependency(dependency) => project.dependency(dependency)?.from,
+        EntityId::IoValue(value) => project.io_value(value)?.owner,
         EntityId::Class(_)
         | EntityId::Attribute(_)
         | EntityId::Method(_)
@@ -177,6 +178,7 @@ mod tests {
                 description: String::new(),
                 spec: TypeSpec::default(),
                 order: 0,
+                comment: String::new(),
             },
         );
         let diff = ProjectDiff::between(&before, &after);

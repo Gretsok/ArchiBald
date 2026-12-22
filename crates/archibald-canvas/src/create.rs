@@ -5,8 +5,8 @@ use crate::{
     geometry::{free_spot, snap_pos, tame},
 };
 use archibald_core::{
-    Attribute, AttributeId, Class, ClassId, Command, Dependency, DependencyId, EntityId, Method,
-    MethodId, NodeId, Position, Project, System, SystemId, TypeSpec,
+    Attribute, AttributeId, Class, ClassId, ClassKind, Command, Dependency, DependencyId, EntityId,
+    Method, MethodId, NodeId, Position, Project, System, SystemId, SystemKind, TypeSpec,
 };
 use egui::{Pos2, Rect, Vec2, vec2};
 use std::collections::HashSet;
@@ -18,28 +18,128 @@ const NEW_CLASS: Vec2 = vec2(176.0, 80.0);
 pub(crate) const GUESS_SYSTEM: Vec2 = vec2(240.0, 140.0);
 pub(crate) const GUESS_CLASS: Vec2 = vec2(240.0, 200.0);
 
-impl CanvasState {
-    /// Crée un système dans un emplacement libre près du centre de la vue, le sélectionne et
-    /// demande son nom.
-    pub fn create_system(&mut self, input: &CanvasInput<'_>) -> Vec<CanvasEvent> {
-        let at = self.free_place(input, NEW_SYSTEM);
-        self.create_system_at(input, at)
+/// Genre de nœud que le graphe propose de créer. Un renvoi demande en plus une cible : le graphe
+/// le signale (`CanvasEvent::NewReference`) et l'application la fait choisir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NewNode {
+    System(SystemKind),
+    Class(ClassKind),
+}
+
+impl NewNode {
+    /// Dans l'ordre des menus : les plus courants d'abord.
+    pub const ALL: [Self; 10] = [
+        Self::System(SystemKind::Standard),
+        Self::Class(ClassKind::Class),
+        Self::System(SystemKind::Action),
+        Self::System(SystemKind::Application),
+        Self::System(SystemKind::External),
+        Self::System(SystemKind::Task),
+        Self::System(SystemKind::HttpEndpoint),
+        Self::Class(ClassKind::Struct),
+        Self::Class(ClassKind::Enumeration),
+        Self::System(SystemKind::Reference),
+    ];
+
+    /// Nom donné au nœud créé (clé de traduction), qui sert aussi d'entrée de menu.
+    pub fn name_key(self) -> &'static str {
+        match self {
+            Self::System(SystemKind::Standard) => "canvas.new_system",
+            Self::System(SystemKind::Reference) => "node.new_reference",
+            Self::System(SystemKind::Application) => "node.new_application",
+            Self::System(SystemKind::External) => "node.new_external",
+            Self::System(SystemKind::Action) => "node.new_action",
+            Self::System(SystemKind::Task) => "node.new_task",
+            Self::System(SystemKind::HttpEndpoint) => "node.new_endpoint",
+            Self::Class(ClassKind::Class) => "canvas.new_class",
+            Self::Class(ClassKind::Struct) => "node.new_struct",
+            Self::Class(ClassKind::Enumeration) => "node.new_enum",
+        }
     }
 
-    /// Comme [`CanvasState::create_system`], pour une classe.
+    /// Touche du graphe qui le crée directement.
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Self::System(SystemKind::Standard) => "S",
+            Self::Class(ClassKind::Class) => "C",
+            Self::System(SystemKind::Action) => "A",
+            _ => "",
+        }
+    }
+
+    fn size(self) -> Vec2 {
+        match self {
+            Self::System(_) => NEW_SYSTEM,
+            Self::Class(_) => NEW_CLASS,
+        }
+    }
+}
+
+/// Ce qu'on peut créer dans le graphe de `graph`, selon les règles de son genre : rien n'est
+/// proposé qui serait refusé.
+pub fn creatable(project: &Project, graph: SystemId) -> Vec<NewNode> {
+    let Some(kind) = project.system(graph).map(|s| s.kind) else {
+        return Vec::new();
+    };
+    let allowed = |new: &NewNode| match *new {
+        NewNode::System(child) => kind.accepts_child(child),
+        NewNode::Class(_) => kind.accepts_classes(),
+    };
+    NewNode::ALL.into_iter().filter(allowed).collect()
+}
+
+impl CanvasState {
+    /// Crée un système dans un emplacement libre près du centre de la vue, le sélectionne et
+    /// demande son nom. Là où un système classique est refusé (dans un système externe), crée le
+    /// premier genre permis ; rien si aucun ne l'est.
+    pub fn create_system(&mut self, input: &CanvasInput<'_>) -> Vec<CanvasEvent> {
+        let allowed = creatable(input.project, input.graph);
+        let found = allowed
+            .into_iter()
+            .find(|n| matches!(n, NewNode::System(_)));
+        found.map_or_else(Vec::new, |new| self.create_node(input, new))
+    }
+
+    /// Comme [`CanvasState::create_system`], pour une classe ; rien là où une classe est refusée.
     pub fn create_class(&mut self, input: &CanvasInput<'_>) -> Vec<CanvasEvent> {
-        let at = self.free_place(input, NEW_CLASS);
-        self.create_class_at(input, at)
+        self.create_node(input, NewNode::Class(ClassKind::Class))
+    }
+
+    /// Crée un nœud de ce genre près du centre de la vue ; rien s'il est refusé ici.
+    pub fn create_node(&mut self, input: &CanvasInput<'_>, new: NewNode) -> Vec<CanvasEvent> {
+        let at = self.free_place(input, new.size());
+        self.create_node_at(input, new, at)
     }
 
     /// `at` : coin haut-gauche.
-    pub(crate) fn create_system_at(
+    pub(crate) fn create_node_at(
         &mut self,
         input: &CanvasInput<'_>,
+        new: NewNode,
         at: Pos2,
     ) -> Vec<CanvasEvent> {
-        let name = free_name(input.lang.tr("canvas.new_system"), &names(input));
-        let system = System::new(Some(input.graph), name, Position::new(at.x, at.y));
+        if !creatable(input.project, input.graph).contains(&new) {
+            return Vec::new();
+        }
+        if new == NewNode::System(SystemKind::Reference) {
+            return vec![CanvasEvent::NewReference(Position::new(at.x, at.y))];
+        }
+        let name = free_name(input.lang.tr(new.name_key()), &names(input));
+        match new {
+            NewNode::System(kind) => self.create_system_at(input, kind, name, at),
+            NewNode::Class(kind) => self.create_class_at(input, kind, name, at),
+        }
+    }
+
+    fn create_system_at(
+        &mut self,
+        input: &CanvasInput<'_>,
+        kind: SystemKind,
+        name: String,
+        at: Pos2,
+    ) -> Vec<CanvasEvent> {
+        let mut system = System::new(Some(input.graph), name, Position::new(at.x, at.y));
+        system.kind = kind;
         self.select_when_ready(
             input.graph,
             Selection::node(NodeId::System(system.id)),
@@ -52,13 +152,15 @@ impl CanvasState {
         ]
     }
 
-    pub(crate) fn create_class_at(
+    fn create_class_at(
         &mut self,
         input: &CanvasInput<'_>,
+        kind: ClassKind,
+        name: String,
         at: Pos2,
     ) -> Vec<CanvasEvent> {
-        let name = free_name(input.lang.tr("canvas.new_class"), &names(input));
-        let class = Class::new(input.graph, name, Position::new(at.x, at.y));
+        let mut class = Class::new(input.graph, name, Position::new(at.x, at.y));
+        class.kind = kind;
         self.select_when_ready(input.graph, Selection::node(NodeId::Class(class.id)), false);
         let id = EntityId::Class(class.id);
         vec![
@@ -67,7 +169,8 @@ impl CanvasState {
         ]
     }
 
-    /// Crée la dépendance et la sélectionne. Rien si elle n'est pas permise.
+    /// Crée la dépendance et la sélectionne. Rien si elle n'est pas permise. Une référence
+    /// prête son extrémité à sa cible : c'est elle qui dépend, ou dont on dépend.
     pub(crate) fn create_dependency(
         &mut self,
         input: &CanvasInput<'_>,
@@ -77,6 +180,7 @@ impl CanvasState {
         if link_problem(input.project, from, NodeId::System(to)).is_some() {
             return Vec::new();
         }
+        let (from, to) = (input.project.resolve(from), input.project.resolve(to));
         let dependency = Dependency {
             id: DependencyId::new(),
             from,
@@ -107,9 +211,8 @@ impl CanvasState {
 }
 
 /// Coin haut-gauche d'un nouveau nœud centré sur `pointer`.
-pub(crate) fn corner_under(pointer: Pos2, system: bool) -> Pos2 {
-    let size = if system { NEW_SYSTEM } else { NEW_CLASS };
-    snap_pos(pointer - size / 2.0)
+pub(crate) fn corner_under(pointer: Pos2, new: NewNode) -> Pos2 {
+    snap_pos(pointer - new.size() / 2.0)
 }
 
 fn names<'a>(input: &CanvasInput<'a>) -> HashSet<&'a str> {
@@ -133,6 +236,16 @@ pub(crate) fn link_problem(project: &Project, from: SystemId, to: NodeId) -> Opt
     let NodeId::System(to) = to else {
         return Some("canvas.link_to_class");
     };
+    let (from, to) = (project.resolve(from), project.resolve(to));
+    // Une référence sans cible ne représente plus rien.
+    let lost = |id| {
+        project
+            .system(id)
+            .is_none_or(|s| s.kind == SystemKind::Reference)
+    };
+    if lost(from) || lost(to) {
+        return Some("node.link_lost_reference");
+    }
     if to == from {
         return Some("canvas.link_to_self");
     }
@@ -153,6 +266,7 @@ pub(crate) fn add_attribute(input: &CanvasInput<'_>, class: ClassId) -> Vec<Canv
         description: String::new(),
         spec: TypeSpec::default(),
         order: existing.last().map_or(0, |a| a.order.saturating_add(1)),
+        comment: String::new(),
     };
     let id = EntityId::Attribute(attribute.id);
     vec![
@@ -170,6 +284,7 @@ pub(crate) fn add_method(input: &CanvasInput<'_>, class: ClassId) -> Vec<CanvasE
         name: free_name(input.lang.tr("canvas.new_method"), &taken),
         description: String::new(),
         order: existing.last().map_or(0, |m| m.order.saturating_add(1)),
+        comment: String::new(),
     };
     let id = EntityId::Method(method.id);
     vec![
@@ -231,5 +346,50 @@ mod tests {
         assert_eq!(problem(ia, ia), Some("canvas.link_to_self"));
         assert_eq!(problem(ia, ia1), Some("canvas.link_to_family"));
         assert!(matches!(reversed(&project, id), Some(Command::Update(_))));
+    }
+
+    #[test]
+    fn a_link_to_or_from_a_reference_is_the_link_of_its_target() {
+        let root = System::new(None, "P", Position::default());
+        let a = System::new(Some(root.id), "A", Position::default());
+        let b = System::new(Some(root.id), "B", Position::default());
+        let b1 = System::new(Some(b.id), "B1", Position::default());
+        let mut to_b1 = System::new(Some(a.id), "", Position::default());
+        to_b1.kind = SystemKind::Reference;
+        to_b1.target = Some(b1.id);
+        let mut lost = System::new(Some(a.id), "", Position::default());
+        lost.kind = SystemKind::Reference;
+        let (ib, ib1, iref, ilost) = (b.id, b1.id, to_b1.id, lost.id);
+        let entities = [
+            root.into(),
+            a.into(),
+            b.into(),
+            b1.into(),
+            to_b1.into(),
+            lost.into(),
+        ];
+        let project = Project::from_entities(entities).expect("one root");
+        let problem = |from, to| link_problem(&project, from, NodeId::System(to));
+        assert_eq!(problem(iref, ib1), Some("canvas.link_to_self"));
+        assert_eq!(problem(iref, ib), Some("canvas.link_to_family"));
+        assert_eq!(problem(ilost, ib), Some("node.link_lost_reference"));
+    }
+
+    #[test]
+    fn only_what_the_graph_accepts_is_offered() {
+        let root = System::new(None, "P", Position::default());
+        let mut bank = System::new(Some(root.id), "Banque", Position::default());
+        bank.kind = SystemKind::External;
+        let mut action = System::new(Some(root.id), "Payer", Position::default());
+        action.kind = SystemKind::Action;
+        let (root_id, ib, ia) = (root.id, bank.id, action.id);
+        let project =
+            Project::from_entities([root.into(), bank.into(), action.into()]).expect("racine");
+        assert_eq!(creatable(&project, root_id), NewNode::ALL);
+        assert_eq!(
+            creatable(&project, ib),
+            [NewNode::System(SystemKind::Action)]
+        );
+        assert!(creatable(&project, ia).is_empty());
     }
 }

@@ -124,7 +124,7 @@ fn export_json_is_valid() {
     let r = cli(&["export", p(&f.path), "--format", "json"]);
     assert_eq!(r.code, 0, "{}", r.err);
     let value: serde_json::Value = serde_json::from_str(&r.out).expect("json");
-    assert_eq!(value["format_version"], 1);
+    assert_eq!(value["format_version"], 2);
     assert_eq!(value["project"]["name"], "Boutique");
 }
 
@@ -996,12 +996,9 @@ fn reading_commands_leave_the_file_untouched() {
 
 // --- Versions : droits, figeage, mise à jour ---
 
-/// Un projet tel que l'écrivait la version d'avant les paramètres (format 3) : le format 4 n'a fait
-/// qu'ajouter la table `archibald_meta`.
+/// Un projet tel que l'écrivait la version d'avant les paramètres (format 3).
 fn old_format(f: &Fixture) {
-    let conn = rusqlite::Connection::open(&f.path).expect("open sqlite");
-    conn.execute_batch("DROP TABLE archibald_meta; UPDATE schema_version SET version = 3;")
-        .expect("downgrade");
+    archibald_store::rewrite_sqlite_at_format(&f.path, 3).expect("downgrade");
 }
 
 #[test]

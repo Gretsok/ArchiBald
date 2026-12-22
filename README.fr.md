@@ -48,7 +48,27 @@ définis une fois (couche, équipe, criticité…) se remplissent dans tout ce q
 
 Attributs, méthodes, paramètres et types de retour. Donnez à un attribut le type d'une classe
 d'un autre système : ArchiBald ajoute la dépendance qui manquait. Cochez « Liste exhaustive »
-quand rien d'autre ne doit être ajouté.
+quand rien d'autre ne doit être ajouté. Les **structures**, les **énumérations** et les
+collections (`List<Piste>`, `Map<Devise, Montant>`) se décrivent de la même façon.
+
+### Dire le reste avec vos mots
+
+Tout ne tient pas dans un schéma. Ajoutez un **commentaire** à n'importe quel nœud ou attribut,
+et des **liens de contexte** vers une page web ou un fichier du projet. Votre assistant IA les
+reçoit avec les specs.
+
+### Montrer par où le programme démarre
+
+![Dans le service d'abonnements : un endpoint HTTP et une tâche planifiée appellent deux actions, qui s'appuient sur des renvois vers Comptes et Paiement ; en dessous, une structure et une énumération](docs/images/fr/nodes.png)
+
+Marquez ce qui tourne en un seul exécutable comme une **application**, les services tiers comme
+**systèmes externes**, et posez les **tâches** planifiées et les **endpoints HTTP** là où ils vivent.
+<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>E</kbd> liste tous ces points d'entrée. Les **actions** disent ce
+que chaque système sait faire, avec leur entrée et leur sortie. Chaque genre se reconnaît à sa
+forme et à son icône.
+
+Besoin d'un système décrit ailleurs ? Posez un **renvoi** : il le désigne sans le recopier, et un
+double-clic y mène.
 
 ### Travailler ensemble, en direct
 
@@ -56,7 +76,7 @@ quand rien d'autre ne doit être ajouté.
 
 Placez le projet dans une base PostgreSQL partagée, et toute l'équipe l'ouvre en même temps, où
 qu'elle soit. Ce que les autres changent apparaît en deux secondes environ, sans déplacer votre
-vue ni interrompre ce que vous tapez. L'assistant IA de chacun peut s'y connecter aussi.
+vue ni interrompre ce que vous tapez ; <kbd>F5</kbd> le demande tout de suite. L'assistant IA de chacun peut s'y connecter aussi.
 
 - **Les modifications se combinent.** Deux personnes qui changent des champs différents d'un même
   système gardent chacune leur travail. Sur le même champ, la dernière modification l'emporte, et
@@ -134,7 +154,8 @@ que vous avez téléchargé ; le lanceur vérifie ce qu'il installe.
 3. Sélectionnez un système et appuyez sur <kbd>D</kbd> pour le relier à un système dont il
    dépend, puis dites pourquoi dans le panneau de droite.
 4. <kbd>Entrée</kbd> ouvre un système ; ajoutez-y des classes avec **Nouvelle classe**
-   (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>N</kbd>). <kbd>Retour arrière</kbd> remonte d'un niveau.
+   (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>N</kbd>), ou un autre genre de nœud avec <kbd>N</kbd>.
+   <kbd>Retour arrière</kbd> remonte d'un niveau.
 5. Cliquez sur **Exporter pour l'IA** (<kbd>Ctrl</kbd>+<kbd>E</kbd>) et copiez les specs dans
    votre assistant.
 
@@ -156,7 +177,8 @@ claude mcp add archibald -- /chemin/vers/archibald-mcp /chemin/vers/mon-projet.a
 
 Par défaut, l'IA n'écrit que dans sa propre transaction : rien n'entre dans votre projet tant que
 vous ne l'avez pas relu et appliqué. `--read-only` la limite à la lecture, `--allow-apply` la
-laisse appliquer elle-même son travail (l'historique permet toujours de l'annuler). Les options et
+laisse appliquer elle-même son travail (l'historique permet toujours de l'annuler). Le serveur lui
+demande de choisir toujours le genre de nœud le plus précis et d'écrire des textes faciles à lire. Les options et
 les limites du serveur sont décrites dans
 [crates/archibald-mcp/README.md](crates/archibald-mcp/README.md).
 

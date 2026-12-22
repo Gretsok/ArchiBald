@@ -1,4 +1,4 @@
-use crate::{Dependency, Entity, EntityId, SystemId};
+use crate::{Dependency, Entity, EntityId, SystemId, SystemKind};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
@@ -125,9 +125,15 @@ pub(crate) fn arrange(
             Some(EntityId::System(id)) => Some(id),
             _ => None,
         };
-        let top_down = (rank, system.map_or(0, &depth_after));
+        // Une référence arrive après sa cible et part avant elle, quelle que soit leur hauteur.
+        let reference = matches!(
+            change.after.as_ref().or(change.before.as_ref()),
+            Some(Entity::System(s)) if s.kind == SystemKind::Reference
+        );
+        let top_down = (rank, reference, system.map_or(0, &depth_after));
         let bottom_up = (
             Reverse(rank),
+            !reference,
             Reverse(system.map_or(0, |s| depth(&deleted, s))),
         );
         let (phase, descending, ascending) = match (&change.before, &change.after) {
@@ -152,8 +158,9 @@ fn rank(id: EntityId) -> u8 {
         EntityId::Attribute(_) => 4,
         EntityId::Parameter(_) => 5,
         EntityId::ReturnValue(_) => 6,
-        EntityId::MetadataValue(..) => 7,
-        EntityId::Dependency(_) => 8,
+        EntityId::IoValue(_) => 7,
+        EntityId::MetadataValue(..) => 8,
+        EntityId::Dependency(_) => 9,
     }
 }
 

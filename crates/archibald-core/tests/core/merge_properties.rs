@@ -31,6 +31,7 @@ fn owners(entity: &Entity) -> Vec<EntityId> {
         Entity::Method(e) => vec![EntityId::Class(e.class)],
         Entity::Parameter(e) => vec![EntityId::Method(e.method)],
         Entity::ReturnValue(e) => vec![EntityId::Method(e.method)],
+        Entity::IoValue(e) => vec![EntityId::System(e.owner)],
     }
 }
 
@@ -57,10 +58,10 @@ fn apply_like_database(start: &Project, changes: &ChangeSet, pairs: bool) -> Pro
         assert_ne!(change.before, change.after);
         project.apply(&ChangeSet(vec![change.clone()]));
         for entity in all(&project) {
-            let class = entity.type_spec().and_then(TypeSpec::class);
+            let classes = entity.type_spec().map(TypeSpec::classes);
             for id in owners(&entity)
                 .into_iter()
-                .chain(class.map(EntityId::Class))
+                .chain(classes.unwrap_or_default().into_iter().map(EntityId::Class))
             {
                 assert!(project.get(id).is_some(), "{entity:?} vise {id:?}, absent");
             }
@@ -82,7 +83,7 @@ fn swaps_pairs(changes: &ChangeSet) -> bool {
     moved.count() > 1
 }
 
-fn check_merged(target: &Project, changes: &ChangeSet) -> Project {
+pub(crate) fn check_merged(target: &Project, changes: &ChangeSet) -> Project {
     let merged = apply_like_database(target, changes, true);
     // Même en chemin, aucun système ne se retrouve dans une boucle, hors d'atteinte de la racine.
     let mut step = target.clone();

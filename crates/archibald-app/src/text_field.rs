@@ -33,6 +33,7 @@ pub struct Field<'a> {
     /// Garder le focus après Entrée, pour enchaîner les ajouts.
     repeat: bool,
     strong: bool,
+    font: Option<egui::FontSelection>,
 }
 
 impl<'a> Field<'a> {
@@ -45,6 +46,7 @@ impl<'a> Field<'a> {
             multiline: false,
             repeat: false,
             strong: false,
+            font: None,
         }
     }
 
@@ -67,6 +69,12 @@ impl<'a> Field<'a> {
     /// Texte plus grand, pour le nom de l'élément affiché.
     pub fn strong(mut self) -> Self {
         self.strong = true;
+        self
+    }
+
+    /// Police du texte saisi (chasse fixe pour une route, un type).
+    pub fn font(mut self, font: impl Into<egui::FontSelection>) -> Self {
+        self.font = Some(font.into());
         self
     }
 
@@ -95,6 +103,9 @@ impl<'a> Field<'a> {
         } else {
             TextEdit::singleline(&mut text)
         };
+        if let Some(font) = self.font {
+            edit = edit.font(font);
+        }
         let margin = if self.strong {
             edit = edit.font(egui::FontId::new(18.0, archibald_canvas::theme::display()));
             egui::Margin::symmetric(10, 6)

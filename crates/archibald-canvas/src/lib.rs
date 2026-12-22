@@ -12,6 +12,7 @@ mod clipboard;
 mod content;
 mod create;
 mod geometry;
+pub mod glyph;
 mod interaction;
 mod keyboard;
 mod layout;
@@ -38,9 +39,13 @@ use text::{Advances, AtlasWatch, FontMeasure, NodeText};
 use theme::Palette;
 
 pub use clipboard::{DraggedNodes, move_into};
+pub use create::{NewNode, creatable};
 pub use menu::command_key;
 
 /// Ce que l'utilisateur a demandé pendant cette image.
+// Quelques événements par image tout au plus : mettre la commande en boîte compliquerait chaque
+// émetteur sans rien gagner.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum CanvasEvent {
     Execute(Command),
@@ -49,6 +54,16 @@ pub enum CanvasEvent {
     OpenParent,
     /// Donner le focus au champ « nom » de cet élément dans l'inspecteur (après création, F2).
     Rename(EntityId),
+    /// Aller à la cible de cette référence (double-clic sur un nœud référence). Porte la
+    /// référence elle-même : l'application la résout (`Project::resolve`) et ouvre le graphe qui
+    /// contient la cible.
+    OpenReferenceTarget(SystemId),
+    /// Montrer toutes les références qui visent ce système (menu contextuel du système
+    /// référencé ; `Project::references_to`).
+    ShowReferences(SystemId),
+    /// Créer un renvoi à cet endroit (coin haut-gauche, coordonnées du graphe) : l'application
+    /// fait choisir sa cible, puis le crée en une seule commande.
+    NewReference(archibald_core::Position),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -401,6 +416,7 @@ impl CanvasState {
         pencil.painter.rect_filled(view, 0, input.palette.table);
         pencil.grid();
         let mut light = self.highlight(ui, scene, &pencil);
+        light.motion = input.motion;
         light.faded = self.cut_nodes(input.project);
         light.faded.extend(self.gesture.dropping());
         light.target = (self.gesture.drop_target()).and_then(|id| scene.rank(NodeId::System(id)));

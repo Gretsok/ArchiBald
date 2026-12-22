@@ -68,7 +68,11 @@ fn system_entry(project: &Project, id: SystemId, lang: Lang) -> Entry {
     let place = system.and_then(|s| s.parent);
     Entry {
         target: EntityId::System(id),
-        kind: "common.system",
+        // Une tâche, un renvoi… se disent tels quels ; le système classique reste « système ».
+        kind: match system.map(|s| s.kind) {
+            None | Some(archibald_core::SystemKind::Standard) => "common.system",
+            Some(kind) => crate::kinds::label_key(kind),
+        },
         name: display_name(lang, system.map_or("", |s| &s.name)),
         place: place.map_or(String::new(), |p| path_label(project, p, lang)),
     }
@@ -103,6 +107,8 @@ pub fn dependency_targets(project: &Project, from: SystemId, lang: Lang) -> Vec<
     };
     project
         .systems()
+        // Un renvoi n'est jamais le bout d'une dépendance : on relie sa cible.
+        .filter(|s| s.kind != archibald_core::SystemKind::Reference)
         .map(|s| s.id)
         .filter(|to| {
             !project.is_ancestor_or_self(*to, from)
@@ -182,6 +188,18 @@ mod tests {
         assert_eq!(second.name, "Kappa", "found through its system");
         assert_eq!(second.place, "P / Alpha / Bêta");
         assert_eq!(filter(&entries, "", 2).len(), 2);
+    }
+
+    #[test]
+    fn the_kind_of_a_node_is_named() {
+        let (mut p, [a, ..], _) = fixture();
+        let mut task = System::new(Some(a), "Purger", Position::default());
+        task.kind = archibald_core::SystemKind::Task;
+        add(&mut p, task);
+        let entries = all_entries(&p, Lang::Fr);
+        let kind = |name| entries.iter().find(|e| e.name == name).unwrap().kind;
+        assert_eq!(kind("Purger"), "nodes.task");
+        assert_eq!(kind("Alpha"), "common.system");
     }
 
     #[test]

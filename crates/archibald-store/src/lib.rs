@@ -48,6 +48,15 @@ impl Location {
             Self::Postgres(c) => format!("{}@{}:{}/{}", c.user, c.host, c.port, c.database),
         }
     }
+
+    /// Le moteur accepte-t-il les liens de contexte vers un chemin local ([`LinkKind::LocalPath`]) ?
+    /// Seulement SQLite : le chemin est relatif au dossier du fichier de projet, qu'une base
+    /// partagée n'a pas. L'interface ne les propose qu'ici ; la base ne les refuse jamais.
+    ///
+    /// [`LinkKind::LocalPath`]: archibald_core::LinkKind::LocalPath
+    pub fn supports_local_paths(&self) -> bool {
+        matches!(self, Self::Sqlite(_))
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -514,6 +523,11 @@ impl Store {
         })
     }
 
+    /// Comme [`Location::supports_local_paths`], pour le projet ouvert.
+    pub fn supports_local_paths(&self) -> bool {
+        self.conn.dialect() == Dialect::Sqlite
+    }
+
     /// Lecture légère, appelée régulièrement pour savoir si la version locale est périmée.
     /// [`StoreError::NewerSchema`] si une version plus récente a mis le projet à jour entre-temps.
     pub fn revision(&mut self) -> Result<Revision, StoreError> {
@@ -609,6 +623,51 @@ impl Store {
 
 /// Recrée dans `dest` le schéma de `version`, puis y copie chaque table, d'un seul instantané.
 /// Sert pour PostgreSQL ; marche depuis n'importe quel moteur.
+/// Pour les tests des autres crates : crée en `path` (absent ou vide) un vrai projet SQLite au
+/// format `format`, tel qu'une version de l'époque l'aurait écrit (ses migrations, ses colonnes).
+/// Reste juste à chaque nouvelle migration. Refuse un projet que ce format ne sait pas exprimer.
+#[doc(hidden)]
+pub fn create_sqlite_at_format(
+    path: &Path,
+    project: &Project,
+    format: i64,
+) -> Result<(), StoreError> {
+    let count = usize::try_from(format)
+        .ok()
+        .filter(|n| (1..=schema::MIGRATIONS.len()).contains(n))
+        .ok_or_else(|| StoreError::Corrupt(format!("unknown format {format}")))?;
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > 0) {
+        return Err(StoreError::AlreadyExists);
+    }
+    let mut conn = Conn::open_sqlite(path, FileAccess::Create)?;
+    conn.batch("PRAGMA foreign_keys = ON")?;
+    conn.transaction(TxMode::Write, |c| {
+        for script in &schema::MIGRATIONS[..count] {
+            c.batch(script)?;
+        }
+        repo::initialize_legacy(c, project, now_ms())
+    })
+}
+
+/// Pour les tests des autres crates : réécrit le projet SQLite de `path` au format `format`
+/// ([`create_sqlite_at_format`]). L'historique et les transactions ne sont pas gardés.
+#[doc(hidden)]
+pub fn rewrite_sqlite_at_format(path: &Path, format: i64) -> Result<(), StoreError> {
+    let (store, snapshot) = Store::open_read_only(&Location::Sqlite(path.to_owned()))?;
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(StoreError::InvalidLocation(e.to_string()));
+            }
+            _ => {}
+        }
+    }
+    create_sqlite_at_format(path, &snapshot.project, format)
+}
+
 fn copy_to_sqlite(source: &mut Conn, version: i64, dest: &Path) -> Result<(), StoreError> {
     let mut options = std::fs::OpenOptions::new();
     options
@@ -741,6 +800,151 @@ mod tests {
         assert_eq!(loc.display_name(), "u@h:1/d");
     }
 
+    /// Écrit `project` comme le faisait une version de l'époque, dans une base déjà migrée.
+    fn write_legacy(c: &mut Conn, project: &Project) -> Result<(), StoreError> {
+        repo::initialize_legacy(c, project, 42)
+    }
+
+    /// Un projet écrit par une version au format 4 (genres, commentaires, liens, entrées et
+    /// sorties encore inconnus) se relit à l'identique, avant et après la mise à jour, puis reçoit
+    /// les nouveaux champs.
+    #[test]
+    fn v4_project_reads_identically_and_takes_the_new_fields() {
+        use archibald_core::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v4.archibald");
+        let mut project = Project::new("format 4");
+        let a = System::new(Some(project.root()), "A", Position::new(1.0, 2.0));
+        let b = System::new(Some(project.root()), "B", Position::default());
+        let c1 = Class::new(a.id, "C1", Position::default());
+        let c2 = Class::new(b.id, "C2", Position::default());
+        let att = Attribute {
+            id: AttributeId::new(),
+            class: c1.id,
+            name: "c2".into(),
+            description: "vers C2".into(),
+            comment: String::new(),
+            spec: TypeSpec {
+                ty: TypeRef::Class(c2.id),
+                passing: Passing::Reference,
+            },
+            order: 0,
+        };
+        let method = Method {
+            id: MethodId::new(),
+            class: c1.id,
+            name: "run".into(),
+            description: String::new(),
+            comment: String::new(),
+            order: 0,
+        };
+        let param = Parameter {
+            id: ParameterId::new(),
+            method: method.id,
+            name: "n".into(),
+            description: String::new(),
+            comment: String::new(),
+            spec: TypeSpec {
+                ty: TypeRef::External("u32".into()),
+                passing: Passing::Copy,
+            },
+            order: 0,
+        };
+        let ret = ReturnValue {
+            method: method.id,
+            description: "le résultat".into(),
+            comment: String::new(),
+            spec: TypeSpec {
+                ty: TypeRef::Class(c2.id),
+                passing: Passing::Unspecified,
+            },
+        };
+        let dep = Dependency {
+            id: DependencyId::new(),
+            from: a.id,
+            to: b.id,
+            description: "A utilise B".into(),
+        };
+        let entities: Vec<Entity> = vec![
+            a.clone().into(),
+            b.into(),
+            c1.into(),
+            c2.clone().into(),
+            att.into(),
+            method.into(),
+            param.into(),
+            Entity::ReturnValue(ret),
+            dep.into(),
+        ];
+        project.apply(&ChangeSet(
+            entities.into_iter().map(Change::created).collect(),
+        ));
+        {
+            let mut conn = Conn::open_sqlite(&path, FileAccess::Create).unwrap();
+            conn.tune_sqlite().unwrap();
+            conn.transaction(TxMode::Write, |c| {
+                for script in &schema::MIGRATIONS[..4] {
+                    c.batch(script)?;
+                }
+                write_legacy(c, &project)
+            })
+            .unwrap();
+            assert_eq!(schema::read_version(&mut conn).unwrap(), 4);
+        }
+        let location = Location::Sqlite(path.clone());
+        let bytes = std::fs::read(&path).unwrap();
+        let (_, snapshot) = Store::open_read_only(&location).unwrap();
+        assert_eq!(snapshot.project, project);
+        assert!(std::fs::read(&path).unwrap() == bytes);
+        assert!(matches!(
+            Store::open(&location),
+            Err(StoreError::OutdatedSchema { found: 4 })
+        ));
+        Store::upgrade(&location).unwrap();
+        let (mut store, snapshot) = Store::open(&location).unwrap();
+        assert_eq!(snapshot.project, project);
+        assert_eq!(store.info().unwrap().format, crate::FORMAT);
+
+        // Les nouveaux champs s'écrivent sur le projet monté de version.
+        let mut app = a.clone();
+        app.kind = SystemKind::Application;
+        app.comment = "désormais une application".into();
+        app.links = vec![ContextLink {
+            id: ContextLinkId::new(),
+            kind: LinkKind::LocalPath,
+            target: "notes.md".into(),
+            label: String::new(),
+        }];
+        let mut action = System::new(Some(a.id), "Agir", Position::default());
+        action.kind = SystemKind::Action;
+        action.input = "un ordre".into();
+        let io = IoValue {
+            id: IoValueId::new(),
+            owner: action.id,
+            direction: IoDirection::Output,
+            name: "résultats".into(),
+            description: String::new(),
+            comment: "en vrac".into(),
+            spec: TypeSpec {
+                ty: TypeRef::List(Box::new(TypeRef::Class(c2.id))),
+                passing: Passing::Unspecified,
+            },
+            order: 0,
+        };
+        let mut record = c2.clone();
+        record.kind = ClassKind::Struct;
+        let cs = ChangeSet(vec![
+            Change::updated(a, app),
+            Change::created(action),
+            Change::created(io),
+            Change::updated(c2, record),
+        ]);
+        store.commit(&cs).unwrap();
+        project.apply(&cs);
+        drop(store);
+        assert_eq!(Store::open(&location).unwrap().1.project, project);
+    }
+
     /// Base réellement créée en V1 (sans historique), puis ouverte par le code courant.
     #[test]
     fn v1_database_is_upgraded_on_request() {
@@ -755,7 +959,7 @@ mod tests {
             conn.tune_sqlite().unwrap();
             conn.transaction(TxMode::Write, |c| {
                 c.batch(schema::MIGRATIONS[0])?;
-                repo::initialize(c, &project, 42).map(|_| ())
+                write_legacy(c, &project)
             })
             .unwrap();
             assert_eq!(schema::read_version(&mut conn).unwrap(), 1);
@@ -837,7 +1041,7 @@ mod tests {
             conn.transaction(TxMode::Write, |c| {
                 c.batch(schema::MIGRATIONS[0])?;
                 c.batch(schema::MIGRATIONS[1])?;
-                repo::initialize(c, &project, 42)?;
+                write_legacy(c, &project)?;
                 // Le champ tel qu'une version 2 l'écrivait, sans portée.
                 c.batch(&format!(
                     "INSERT INTO metadata_fields \

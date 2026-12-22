@@ -5,8 +5,8 @@ use crate::{
     draft::FieldKey,
     settings::{Motion, ThemeChoice, Wheel},
 };
-use archibald_canvas::Selection;
-use archibald_core::{Command, EntityId, NodeId, SystemId};
+use archibald_canvas::{NewNode, Selection};
+use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
 use archibald_i18n::Lang;
 use archibald_store::{Location, LoggedCommit, TransactionId};
 use std::path::PathBuf;
@@ -32,7 +32,19 @@ pub enum Action {
     Redo,
     NewSystem,
     NewClass,
+    /// Crée dans le graphe ouvert un nœud de ce genre ; un renvoi fait d'abord choisir sa cible.
+    NewNode(NewNode),
+    /// Fait choisir la cible d'un renvoi à créer dans le graphe ouvert, à cet endroit.
+    NewReference(Position),
     OpenGraph(SystemId),
+    /// Va à la cible de ce renvoi : son graphe, elle sélectionnée et cadrée.
+    GoToTarget(SystemId),
+    /// Montre les renvois qui visent ce système.
+    ShowReferences(SystemId),
+    /// La fenêtre des points d'entrée.
+    ShowEntryPoints,
+    /// Relit tout de suite le projet depuis la base.
+    Refresh,
     /// Montre l'élément dans son graphe et le sélectionne.
     Reveal(EntityId),
     /// Ouvre ce graphe avec cette sélection.

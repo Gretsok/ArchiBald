@@ -30,7 +30,7 @@ pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> 
     let label = |fields: &[Field]| {
         fields
             .iter()
-            .map(|f| ctx.label_of(*f))
+            .map(|f| any.map_or_else(|| ctx.label_of(*f), |e| ctx.label_in(e, *f)))
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -59,7 +59,7 @@ pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> 
                     fields_of(entity)
                         .iter()
                         .copied()
-                        .filter(|f| changed.iter().any(|c| c.label == ctx.label_of(*f)))
+                        .filter(|f| changed.iter().any(|c| c.label == ctx.label_in(entity, *f)))
                         .collect()
                 }
                 None => fields_of(entity).to_vec(),
@@ -77,7 +77,7 @@ pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> 
                 fill(
                     lang,
                     "export.labeled",
-                    &[("label", ctx.label_of(*f)), ("value", &value)],
+                    &[("label", ctx.label_in(entity, *f)), ("value", &value)],
                 )
             })
             .collect::<Vec<_>>()
@@ -104,6 +104,11 @@ fn error_text(e: &CommandError, lang: Lang) -> &'static str {
         CommandError::MetadataNotApplicable => "export.err_metadata_not_applicable",
         CommandError::MetadataTypeMismatch => "export.err_metadata_mismatch",
         CommandError::OwnerIsFixed => "export.err_owner_fixed",
+        CommandError::KindNotAllowedHere => "export.err_kind_not_allowed",
+        CommandError::InvalidReference => "export.err_invalid_reference",
+        CommandError::ReferenceAboveTarget => "export.err_reference_above_target",
+        CommandError::ReferenceNotAnEndpoint => "export.err_reference_endpoint",
+        CommandError::TypeTooDeep => "export.err_type_too_deep",
     };
     lang.tr(key)
 }

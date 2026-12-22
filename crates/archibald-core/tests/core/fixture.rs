@@ -71,6 +71,7 @@ impl Fixture {
             class,
             name: name.into(),
             description: String::new(),
+            comment: String::new(),
             order: 0,
         };
         let id = method.id;
@@ -84,6 +85,7 @@ impl Fixture {
             method,
             name: name.into(),
             description: String::new(),
+            comment: String::new(),
             spec: spec(ty),
             order: 0,
         };
@@ -96,6 +98,7 @@ impl Fixture {
         self.create(ReturnValue {
             method,
             description: String::new(),
+            comment: String::new(),
             spec: spec(ty),
         });
     }
@@ -153,6 +156,45 @@ impl Fixture {
         self.update(class)
     }
 
+    /// Système d'un genre donné, décrit.
+    pub fn kind(&mut self, parent: SystemId, name: &str, kind: SystemKind) -> SystemId {
+        let mut system = System::new(Some(parent), name, Position::default());
+        system.description = "Fait son travail".into();
+        system.kind = kind;
+        let id = system.id;
+        self.create(system);
+        id
+    }
+
+    /// Référence à `target`, placée dans `parent`.
+    pub fn reference(&mut self, parent: SystemId, target: SystemId) -> SystemId {
+        let system = reference(parent, target);
+        let id = system.id;
+        self.create(system);
+        id
+    }
+
+    /// Valeur d'entrée ou de sortie de `owner`.
+    pub fn io(
+        &mut self,
+        owner: SystemId,
+        direction: IoDirection,
+        name: &str,
+        ty: TypeRef,
+    ) -> IoValueId {
+        let value = io_value(owner, direction, name, ty);
+        let id = value.id;
+        self.create(value);
+        id
+    }
+
+    /// Change le genre d'un système existant.
+    pub fn set_kind(&mut self, id: SystemId, kind: SystemKind) -> ChangeSet {
+        let mut system = self.project().system(id).expect("système").clone();
+        system.kind = kind;
+        self.update(system)
+    }
+
     /// Couples de systèmes reliés par une dépendance.
     pub fn links(&self) -> Vec<(SystemId, SystemId)> {
         let links = self.project().dependencies();
@@ -173,6 +215,27 @@ pub fn attribute(class: ClassId, name: &str, ty: TypeRef) -> Attribute {
         class,
         name: name.into(),
         description: String::new(),
+        comment: String::new(),
+        spec: spec(ty),
+        order: 0,
+    }
+}
+
+pub fn reference(parent: SystemId, target: SystemId) -> System {
+    let mut system = System::new(Some(parent), "", Position::default());
+    system.kind = SystemKind::Reference;
+    system.target = Some(target);
+    system
+}
+
+pub fn io_value(owner: SystemId, direction: IoDirection, name: &str, ty: TypeRef) -> IoValue {
+    IoValue {
+        id: IoValueId::new(),
+        owner,
+        direction,
+        name: name.into(),
+        description: String::new(),
+        comment: String::new(),
         spec: spec(ty),
         order: 0,
     }

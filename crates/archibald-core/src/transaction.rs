@@ -6,6 +6,7 @@
 
 use crate::*;
 use std::cmp::Reverse;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
 
 type Outcome = Result<(), CommandError>;
@@ -53,7 +54,10 @@ impl Transaction<'_> {
     /// Crée ou remplace ; sans effet si l'entité est déjà ainsi.
     fn put(&mut self, mut entity: Entity) {
         match &mut entity {
-            Entity::System(e) => e.position = e.position.sanitized(),
+            Entity::System(e) => {
+                e.position = e.position.sanitized();
+                e.clear_foreign_fields();
+            }
             Entity::Class(e) => e.position = e.position.sanitized(),
             _ => {}
         }
@@ -107,6 +111,9 @@ impl Transaction<'_> {
         }
         let id = entity.id();
         self.put(entity);
+        if let EntityId::System(system) = id {
+            self.check_placements(&[system])?;
+        }
         self.satisfy_type_of(id);
         Ok(())
     }
@@ -118,11 +125,19 @@ impl Transaction<'_> {
             return Ok(());
         }
         check_owner(&before, &entity)?;
+        let entity = match (&before, entity) {
+            (Entity::System(old), Entity::System(mut new)) => {
+                // Quitter le genre référence oublie la cible : elle ne s'applique plus.
+                if old.kind != new.kind && new.kind != SystemKind::Reference {
+                    new.target = None;
+                }
+                Entity::System(new)
+            }
+            (_, entity) => entity,
+        };
         self.check(&entity)?;
         match (&before, &entity) {
-            (Entity::System(old), Entity::System(new)) if old.parent != new.parent => {
-                self.move_system(new.clone())
-            }
+            (Entity::System(old), Entity::System(new)) => self.update_system(old, new.clone()),
             (Entity::Class(old), Entity::Class(new)) if old.system != new.system => {
                 self.move_class(new.clone());
                 Ok(())
@@ -143,8 +158,8 @@ impl Transaction<'_> {
             }
             _ => {
                 // Un simple renommage ne ressuscite pas une dépendance retirée exprès.
-                let class = |e: &Entity| e.type_spec().and_then(TypeSpec::class);
-                let retyped = class(&before) != class(&entity);
+                let classes = |e: &Entity| e.type_spec().map(TypeSpec::classes);
+                let retyped = classes(&before) != classes(&entity);
                 self.put(entity);
                 if retyped {
                     self.satisfy_type_of(id);
@@ -157,11 +172,12 @@ impl Transaction<'_> {
     /// Règles communes à la création et à la modification.
     fn check(&self, entity: &Entity) -> Outcome {
         match entity {
-            Entity::System(e) => e
-                .parent
-                .map_or(Ok(()), |p| self.require(EntityId::System(p))),
+            Entity::System(e) => self.check_system(e),
             Entity::MetadataField(e) => {
                 self.require(EntityId::System(e.owner))?;
+                if self.kind_of(e.owner) == Some(SystemKind::Reference) {
+                    return Err(CommandError::KindNotAllowedHere);
+                }
                 self.check_options(e)
             }
             Entity::MetadataValue(e) => {
@@ -172,16 +188,107 @@ impl Transaction<'_> {
                 }
             }
             Entity::Dependency(e) => self.check_dependency(e),
-            Entity::Class(e) => self.require(EntityId::System(e.system)),
+            Entity::Class(e) => {
+                self.require(EntityId::System(e.system))?;
+                self.require_kind(e.system, SystemKind::accepts_classes)
+            }
             Entity::Attribute(e) => self.require(EntityId::Class(e.class)),
             Entity::Method(e) => self.require(EntityId::Class(e.class)),
             Entity::Parameter(e) => self.require(EntityId::Method(e.method)),
             Entity::ReturnValue(e) => self.require(EntityId::Method(e.method)),
+            Entity::IoValue(e) => {
+                self.require(EntityId::System(e.owner))?;
+                self.require_kind(e.owner, SystemKind::has_io)
+            }
         }?;
-        match entity.type_spec().and_then(TypeSpec::class) {
-            Some(class) => self.require(EntityId::Class(class)),
-            None => Ok(()),
+        let Some(spec) = entity.type_spec() else {
+            return Ok(());
+        };
+        if spec.ty.depth() > MAX_TYPE_DEPTH {
+            return Err(CommandError::TypeTooDeep);
         }
+        spec.classes()
+            .into_iter()
+            .try_for_each(|class| self.require(EntityId::Class(class)))
+    }
+
+    fn kind_of(&self, system: SystemId) -> Option<SystemKind> {
+        self.project.system(system).map(|s| s.kind)
+    }
+
+    /// Le genre de `system` doit admettre ce qu'on y met.
+    fn require_kind(&self, system: SystemId, admits: impl Fn(SystemKind) -> bool) -> Outcome {
+        match self.kind_of(system).is_some_and(admits) {
+            true => Ok(()),
+            false => Err(CommandError::KindNotAllowedHere),
+        }
+    }
+
+    /// Parent, genre, contenu et cible d'un système créé ou modifié. La place d'une référence par
+    /// rapport à sa cible se contrôle une fois en place ([`Transaction::check_placements`]).
+    fn check_system(&self, system: &System) -> Outcome {
+        let project = &*self.project;
+        match system.parent {
+            Some(parent) => {
+                self.require(EntityId::System(parent))?;
+                self.require_kind(parent, |k| k.accepts_child(system.kind))?;
+            }
+            // La racine reste un système classique.
+            None if system.kind != SystemKind::Standard => return Err(CommandError::RootIsFixed),
+            None => {}
+        }
+        let children = project.child_systems(system.id);
+        if children
+            .map(|c| c.kind)
+            .any(|k| !system.kind.accepts_child(k))
+            || !system.kind.accepts_classes() && project.classes_of(system.id).next().is_some()
+        {
+            return Err(CommandError::KindNotAllowedHere);
+        }
+        match (system.kind, system.target) {
+            (SystemKind::Reference, Some(target)) => {
+                self.require(EntityId::System(target))?;
+                // Une cible ne mène nulle part plus loin : un système visé ne devient pas
+                // lui-même une référence.
+                let invalid = target == project.root()
+                    || self.kind_of(target) == Some(SystemKind::Reference)
+                    || target == system.id
+                    || !project.references_to(system.id).is_empty();
+                match invalid {
+                    true => Err(CommandError::InvalidReference),
+                    false => Ok(()),
+                }
+            }
+            (SystemKind::Reference, None) | (_, Some(_)) => Err(CommandError::InvalidReference),
+            (_, None) => Ok(()),
+        }
+    }
+
+    /// Une référence n'est jamais plus haut que sa cible : son parent n'est ni le parent de la
+    /// cible ni l'un de ses ancêtres. À contrôler pour ces systèmes une fois en place, comme pour
+    /// toute référence qui les vise.
+    fn check_placements(&self, systems: &[SystemId]) -> Outcome {
+        let project = &*self.project;
+        let above = |reference: SystemId| {
+            let Some(r) = project.system(reference) else {
+                return false;
+            };
+            let target = r.target.and_then(|t| project.system(t));
+            match (r.parent, target.and_then(|t| t.parent)) {
+                (Some(place), Some(target_place)) => {
+                    project.is_ancestor_or_self(place, target_place)
+                }
+                _ => false,
+            }
+        };
+        for id in systems {
+            let own = (self.kind_of(*id) == Some(SystemKind::Reference)).then_some(*id);
+            let pointing = project.references_to(*id).into_iter();
+            if own.into_iter().chain(pointing).any(above) {
+                return Err(CommandError::ReferenceAboveTarget);
+            }
+        }
+        Ok(())
     }
 
     fn require(&self, id: EntityId) -> Outcome {
@@ -217,7 +324,10 @@ impl Transaction<'_> {
         self.require(EntityId::System(from))?;
         self.require(EntityId::System(to))?;
         let project = &self.project;
-        if from == to {
+        let reference = |id| self.kind_of(id) == Some(SystemKind::Reference);
+        if reference(from) || reference(to) {
+            Err(CommandError::ReferenceNotAnEndpoint)
+        } else if from == to {
             Err(CommandError::SelfDependency)
         } else if project.is_ancestor_or_self(from, to) || project.is_ancestor_or_self(to, from) {
             Err(CommandError::DependencyAcrossHierarchy)
@@ -225,6 +335,49 @@ impl Transaction<'_> {
             Err(CommandError::DuplicateDependency)
         } else {
             Ok(())
+        }
+    }
+
+    /// Change le genre, la cible ou la place d'un système, et efface dans la même étape ce que
+    /// son nouveau genre n'admet plus.
+    fn update_system(&mut self, old: &System, new: System) -> Outcome {
+        let id = new.id;
+        if old.kind != new.kind {
+            let project = &*self.project;
+            // Les valeurs avant les champs qu'elles renseignent.
+            let mut stale = Vec::new();
+            let mut fields = Vec::new();
+            if !new.kind.has_io() {
+                stale.extend(project.io_value_ids(id).map(EntityId::IoValue));
+            }
+            if new.kind == SystemKind::Reference {
+                let links = project.dependencies_touching(id);
+                stale.extend(links.map(|d| EntityId::Dependency(d.id)));
+                let values = project.values_of_system(id);
+                stale.extend(values.map(|v| EntityId::MetadataValue(v.system, v.field)));
+                for scope in [MetadataScope::Descendants, MetadataScope::Own] {
+                    for field in project.fields_of(id, scope) {
+                        let values = project.values_of_field(field.id);
+                        stale.extend(values.map(|v| EntityId::MetadataValue(v.system, v.field)));
+                        fields.push(EntityId::MetadataField(field.id));
+                    }
+                }
+            }
+            stale
+                .into_iter()
+                .chain(fields)
+                .for_each(|id| self.remove(id));
+        }
+        match old.parent != new.parent {
+            true => {
+                self.move_system(new)?;
+                let subtree = self.project.subtree(id);
+                self.check_placements(&subtree)
+            }
+            false => {
+                self.put(new.into());
+                self.check_placements(&[id])
+            }
         }
     }
 
@@ -289,8 +442,10 @@ impl Transaction<'_> {
         }
         // À l'intérieur du sous-arbre, le déplacement ne change rien.
         let classes = subtree.iter().flat_map(|s| project.classes_of(*s));
+        let inputs = subtree.iter().flat_map(|s| io_references_of(project, *s));
         let crossing: Vec<_> = classes
             .flat_map(|c| references_of(project, c.id))
+            .chain(inputs)
             .filter(|(from, to)| moved.contains(from) != moved.contains(to))
             .collect();
 
@@ -310,14 +465,16 @@ impl Transaction<'_> {
 
     fn satisfy_type_of(&mut self, id: EntityId) {
         let project = &*self.project;
-        let entity = project.get(id);
-        let target = entity
-            .and_then(|e| e.type_spec()?.class())
-            .and_then(|c| project.class(c));
-        let owner = project.owning_class(id).and_then(|c| project.class(c));
-        if let (Some(owner), Some(target)) = (owner, target) {
-            self.satisfy([(owner.system, target.system)]);
-        }
+        let (Some(user), Some(entity)) = (project.type_user(id), project.get(id)) else {
+            return;
+        };
+        let classes = entity
+            .type_spec()
+            .map(TypeSpec::classes)
+            .unwrap_or_default();
+        let targets = classes.into_iter().filter_map(|c| project.class(c));
+        let pairs: Vec<_> = targets.map(|t| (user, t.system)).collect();
+        self.satisfy(pairs);
     }
 
     /// Crée les dépendances qui manquent à ces couples (système utilisateur, système du type).
@@ -398,22 +555,28 @@ impl Transaction<'_> {
         let mut order: Vec<_> = doomed.iter().copied().collect();
         order.sort_by_cached_key(|id| (deletion_rank(project, *id), *id));
 
-        // Les types qui survivent lâchent leur classe avant qu'elle ne disparaisse.
-        let mut freed = Vec::new();
+        // Les types qui survivent lâchent leurs classes avant qu'elles ne disparaissent.
+        let mut freed: BTreeMap<EntityId, Entity> = BTreeMap::new();
         for id in &order {
             let EntityId::Class(class) = *id else {
                 continue;
             };
             let name = project.class(class).map_or("", |c| &c.name);
             let survivors = project.typed_by(class).filter(|id| !doomed.contains(id));
-            for mut entity in survivors.filter_map(|id| project.get(id)) {
+            for survivor in survivors {
+                let entity = match freed.entry(survivor) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => match project.get(survivor) {
+                        Some(entity) => entry.insert(entity),
+                        None => continue,
+                    },
+                };
                 if let Some(spec) = entity.type_spec_mut() {
-                    spec.ty = TypeRef::External(name.to_owned());
+                    spec.ty = spec.ty.without_class(class, name);
                 }
-                freed.push(entity);
             }
         }
-        freed.into_iter().for_each(|entity| self.put(entity));
+        freed.into_values().for_each(|entity| self.put(entity));
         order.into_iter().for_each(|id| self.remove(id));
         Ok(())
     }
@@ -433,6 +596,7 @@ fn check_owner(before: &Entity, after: &Entity) -> Outcome {
         (Entity::Attribute(a), Entity::Attribute(b)) => a.class == b.class,
         (Entity::Method(a), Entity::Method(b)) => a.class == b.class,
         (Entity::Parameter(a), Entity::Parameter(b)) => a.method == b.method,
+        (Entity::IoValue(a), Entity::IoValue(b)) => a.owner == b.owner,
         _ => true,
     };
     match same {
@@ -444,14 +608,24 @@ fn check_owner(before: &Entity, after: &Entity) -> Outcome {
 /// Références entrantes et sortantes d'une classe : (système utilisateur, système du type).
 fn references_of(project: &Project, class: ClassId) -> Vec<(SystemId, SystemId)> {
     let system = |id| project.class(id).map(|c| c.system);
+    let Some(home) = system(class) else {
+        return Vec::new();
+    };
     let outgoing = project.types_used_by(class).into_iter();
-    let outgoing = outgoing.map(|target| (class, target));
+    let outgoing = outgoing.filter_map(|target| Some((home, system(target)?)));
     let incoming = project.typed_by(class);
-    let incoming = incoming.filter_map(|id| Some((project.owning_class(id)?, class)));
-    outgoing
-        .chain(incoming)
-        .filter_map(|(from, to)| Some((system(from)?, system(to)?)))
-        .collect()
+    let incoming = incoming.filter_map(|id| Some((project.type_user(id)?, home)));
+    outgoing.chain(incoming).collect()
+}
+
+/// Types visés par les entrées et sorties de `system` : (lui, système du type).
+fn io_references_of(project: &Project, system: SystemId) -> Vec<(SystemId, SystemId)> {
+    let values = project
+        .io_value_ids(system)
+        .filter_map(|id| project.io_value(id));
+    let classes = values.flat_map(|v| v.spec.classes());
+    let targets = classes.filter_map(|c| project.class(c).map(|c| c.system));
+    targets.map(|to| (system, to)).collect()
 }
 
 /// Les enfants d'abord ; parmi les systèmes, les plus profonds d'abord.
@@ -461,11 +635,14 @@ fn deletion_rank(project: &Project, id: EntityId) -> (u8, Reverse<usize>) {
         | EntityId::Dependency(_)
         | EntityId::Attribute(_)
         | EntityId::Parameter(_)
-        | EntityId::ReturnValue(_) => 0,
+        | EntityId::ReturnValue(_)
+        | EntityId::IoValue(_) => 0,
         EntityId::Method(_) => 1,
         EntityId::Class(_) => 2,
         EntityId::MetadataField(_) => 3,
-        EntityId::System(_) => 4,
+        // Une référence part avant sa cible, qu'elle soit plus haut ou plus bas qu'elle.
+        EntityId::System(id) if project.resolve(id) != id => 4,
+        EntityId::System(_) => 5,
     };
     let depth = match id {
         EntityId::System(id) => project.ancestors_or_self(id).count(),

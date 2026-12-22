@@ -1,0 +1,672 @@
+//! L'inspecteur seul, sur un projet en mémoire : chaque genre de nœud, au clavier et à la souris,
+//! et ses captures en clair et en sombre.
+
+#[path = "../../tests/common/gpu.rs"]
+mod gpu;
+
+use super::{Subject, View};
+use crate::{
+    action::Action,
+    draft::{self, Drafts, FieldKey},
+    motion,
+    text_field::{FieldState, validate_orphans},
+    types::ClassLabels,
+};
+use archibald_canvas::theme::{self, Palette};
+use archibald_core::{
+    Attribute, AttributeId, Class, ClassId, ClassKind, Command, CommandError, ContextLink,
+    ContextLinkId, Entity, EntityId, HttpMethod, IoDirection, IoValue, IoValueId, LinkKind,
+    Position, Project, System, SystemId, SystemKind, TypeRef, TypeSpec, Workspace,
+};
+use archibald_i18n::Lang;
+use archibald_store::Location;
+use egui::accesskit::Role;
+use egui_kittest::{Harness, SnapshotResults, kittest::Queryable};
+use std::collections::HashSet;
+
+pub struct Bench {
+    pub workspace: Workspace,
+    drafts: Drafts,
+    focus: Option<FieldKey>,
+    expanded: HashSet<EntityId>,
+    pub subject: Subject,
+    lang: Lang,
+    pub errors: Vec<CommandError>,
+    pub revealed: Vec<EntityId>,
+}
+
+impl Bench {
+    fn project(&self) -> &Project {
+        self.workspace.project()
+    }
+
+    fn execute(&mut self, command: Command) {
+        if let Err(error) = self.workspace.execute(command) {
+            self.errors.push(error);
+        }
+    }
+
+    fn frame(&mut self, ui: &mut egui::Ui) {
+        let labels = ClassLabels::new(self.workspace.project(), self.lang);
+        let palette = Palette::of(ui.ctx());
+        let mut out = Vec::new();
+        let project = self.workspace.project();
+        let mut view = View {
+            project,
+            shown: project,
+            labels: &labels,
+            lang: self.lang,
+            palette,
+            fields: FieldState {
+                drafts: &mut self.drafts,
+                focus: &mut self.focus,
+            },
+            expanded: &mut self.expanded,
+            out: &mut out,
+        };
+        view.show(ui, &self.subject.clone());
+        for action in out {
+            match action {
+                Action::Execute(command) => self.execute(command),
+                Action::Focus(key) => self.focus = Some(key),
+                Action::Reveal(id) => self.revealed.push(id),
+                // Comme l'éditeur : le renvoi mène à sa cible, le même chemin que le double-clic.
+                Action::GoToTarget(reference) => {
+                    let target = self.project().resolve(reference);
+                    self.revealed.push(EntityId::System(target));
+                }
+                _ => {}
+            }
+        }
+        validate_orphans(ui.ctx(), &mut self.drafts);
+        for ready in self.drafts.take_ready() {
+            let labels = ClassLabels::new(self.workspace.project(), self.lang);
+            if let Some(command) = draft::command(self.workspace.project(), &labels, &ready) {
+                self.execute(command);
+            }
+        }
+    }
+}
+
+/// Projet d'exemple : une boutique avec un nœud de chaque genre.
+pub struct Shop {
+    pub project: Project,
+    pub server: SystemId,
+    pub orders: SystemId,
+    pub pay: SystemId,
+    pub reindex: SystemId,
+    pub endpoint: SystemId,
+    pub bank: SystemId,
+    pub reference: SystemId,
+    pub order: ClassId,
+    pub line: ClassId,
+    pub status: ClassId,
+}
+
+fn create(workspace: &mut Workspace, entity: impl Into<Entity>) {
+    workspace.execute(Command::Create(entity.into())).unwrap();
+}
+
+fn system(
+    workspace: &mut Workspace,
+    parent: SystemId,
+    name: &str,
+    kind: SystemKind,
+    edit: impl FnOnce(&mut System),
+) -> SystemId {
+    let mut system = System::new(Some(parent), name, Position::default());
+    system.kind = kind;
+    edit(&mut system);
+    let id = system.id;
+    create(workspace, system);
+    id
+}
+
+fn io(workspace: &mut Workspace, owner: SystemId, direction: IoDirection, name: &str, ty: TypeRef) {
+    let order = workspace.project().io_values(owner, direction).len() as i32;
+    create(
+        workspace,
+        IoValue {
+            id: IoValueId::new(),
+            owner,
+            direction,
+            name: name.into(),
+            description: String::new(),
+            comment: String::new(),
+            spec: TypeSpec {
+                ty,
+                ..TypeSpec::default()
+            },
+            order,
+        },
+    );
+}
+
+fn class(workspace: &mut Workspace, system: SystemId, name: &str, kind: ClassKind) -> ClassId {
+    let mut class = Class::new(system, name, Position::default());
+    class.kind = kind;
+    let id = class.id;
+    create(workspace, class);
+    id
+}
+
+fn attribute(workspace: &mut Workspace, class: ClassId, name: &str, ty: TypeRef, comment: &str) {
+    let order = workspace.project().attributes_of(class).len() as i32;
+    create(
+        workspace,
+        Attribute {
+            id: AttributeId::new(),
+            class,
+            name: name.into(),
+            description: String::new(),
+            comment: comment.into(),
+            spec: TypeSpec {
+                ty,
+                ..TypeSpec::default()
+            },
+            order,
+        },
+    );
+}
+
+pub fn shop() -> Shop {
+    let mut w = Workspace::new(Project::new("Boutique"));
+    let root = w.project().root();
+    let server = system(
+        &mut w,
+        root,
+        "Serveur boutique",
+        SystemKind::Application,
+        |s| {
+            s.description = "Tout ce qui tourne côté serveur".into();
+        },
+    );
+    let orders = system(&mut w, server, "Commandes", SystemKind::Standard, |s| {
+        s.description = "Reçoit et suit les commandes".into();
+        s.comment = "Le module le plus ancien : prudence avec les remises.".into();
+        s.links = vec![
+            ContextLink {
+                id: ContextLinkId::new(),
+                kind: LinkKind::Url,
+                target: "https://wiki.exemple.fr/commandes".into(),
+                label: "Wiki des commandes".into(),
+            },
+            ContextLink {
+                id: ContextLinkId::new(),
+                kind: LinkKind::LocalPath,
+                target: "docs/commandes.md".into(),
+                label: String::new(),
+            },
+        ];
+    });
+    let order = class(&mut w, orders, "Commande", ClassKind::Class);
+    let line = class(&mut w, orders, "Ligne", ClassKind::Struct);
+    let status = class(&mut w, orders, "Statut", ClassKind::Enumeration);
+    attribute(
+        &mut w,
+        order,
+        "lignes",
+        TypeRef::List(Box::new(TypeRef::Class(line))),
+        "",
+    );
+    attribute(
+        &mut w,
+        line,
+        "quantité",
+        TypeRef::External("u32".into()),
+        "Jamais nulle",
+    );
+    attribute(&mut w, status, "EnAttente", TypeRef::Unspecified, "");
+    attribute(
+        &mut w,
+        status,
+        "Expédiée",
+        TypeRef::External("Colis".into()),
+        "",
+    );
+    let pay = system(
+        &mut w,
+        orders,
+        "Payer la commande",
+        SystemKind::Action,
+        |s| {
+            s.description = "Encaisse le montant d'une commande validée".into();
+            s.input = "La commande validée et le moyen de paiement".into();
+            s.output = "Le reçu, ou le motif du refus".into();
+        },
+    );
+    io(
+        &mut w,
+        pay,
+        IoDirection::Input,
+        "commande",
+        TypeRef::Class(order),
+    );
+    io(
+        &mut w,
+        pay,
+        IoDirection::Output,
+        "reçus",
+        TypeRef::Map(
+            Box::new(TypeRef::External("String".into())),
+            Box::new(TypeRef::List(Box::new(TypeRef::Class(line)))),
+        ),
+    );
+    let reindex = system(
+        &mut w,
+        server,
+        "Réindexer le catalogue",
+        SystemKind::Task,
+        |s| {
+            s.schedule = "chaque nuit à 3 h".into();
+            s.recurrence = "toutes les 24 h".into();
+        },
+    );
+    let endpoint = system(
+        &mut w,
+        server,
+        "Passer une commande",
+        SystemKind::HttpEndpoint,
+        |s| {
+            s.http_method = HttpMethod::Post;
+            s.route = "/commandes".into();
+        },
+    );
+    let bank = system(&mut w, root, "Banque", SystemKind::External, |_| {});
+    let office = system(&mut w, root, "Back-office", SystemKind::Standard, |_| {});
+    let reference = system(&mut w, office, "", SystemKind::Reference, |s| {
+        s.target = Some(orders);
+    });
+    Shop {
+        project: w.project().clone(),
+        server,
+        orders,
+        pay,
+        reindex,
+        endpoint,
+        bank,
+        reference,
+        order,
+        line,
+        status,
+    }
+}
+
+pub fn bench(
+    project: Project,
+    subject: Subject,
+    lang: Lang,
+    dark: bool,
+) -> Harness<'static, Bench> {
+    let state = Bench {
+        workspace: Workspace::new(project),
+        drafts: Drafts::default(),
+        focus: None,
+        expanded: HashSet::new(),
+        subject,
+        lang,
+        errors: Vec::new(),
+        revealed: Vec::new(),
+    };
+    let theme = if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    let mut harness = Harness::builder()
+        .with_size([380.0, 1500.0])
+        .with_theme(theme)
+        .with_step_dt(0.01)
+        .with_max_steps(400)
+        .renderer(gpu::renderer())
+        .with_context_setup(|ctx| {
+            theme::install(ctx);
+            motion::set_enabled(ctx, false);
+            super::set_location(
+                ctx,
+                &Location::Sqlite(std::path::PathBuf::from("projets").join("Boutique.archibald")),
+            );
+        })
+        .build_ui_state(
+            |ui, bench: &mut Bench| {
+                egui::Frame::new()
+                    .fill(Palette::of(ui.ctx()).panel)
+                    .show(ui, |ui| bench.frame(ui));
+            },
+            state,
+        );
+    harness.run();
+    harness
+}
+
+fn has_named(h: &Harness<'_, Bench>, role: Role, name: &str) -> usize {
+    h.query_all_by(|n| n.role() == role && n.label().as_deref() == Some(name))
+        .count()
+}
+
+#[test]
+fn every_kind_has_its_own_fields() {
+    let shop = shop();
+    let lang = Lang::Fr;
+    let h = bench(
+        shop.project.clone(),
+        Subject::System(shop.endpoint),
+        lang,
+        false,
+    );
+    assert!(h.query_by_label("Méthode HTTP").is_some());
+    assert!(h.query_by_label_contains("Route").is_some());
+    assert!(h.query_by_label("Quand").is_none());
+
+    let h = bench(
+        shop.project.clone(),
+        Subject::System(shop.reindex),
+        lang,
+        false,
+    );
+    assert!(h.query_by_label("Quand").is_some());
+    assert!(h.query_by_label("Répétition").is_some());
+
+    let h = bench(shop.project.clone(), Subject::System(shop.pay), lang, false);
+    assert_eq!(
+        has_named(&h, Role::MultilineTextInput, "Entrée en langage naturel"),
+        1
+    );
+    assert_eq!(
+        has_named(&h, Role::MultilineTextInput, "Sortie en langage naturel"),
+        1
+    );
+    assert_eq!(has_named(&h, Role::TextInput, "Nom de commande"), 1);
+    assert_eq!(has_named(&h, Role::TextInput, "Type de reçus"), 1);
+
+    let h = bench(
+        shop.project.clone(),
+        Subject::System(shop.reference),
+        lang,
+        false,
+    );
+    assert!(h.query_by_label_contains("Aller à la cible").is_some());
+    assert!(
+        h.query_by_label("Responsabilité").is_none(),
+        "a reference has no description"
+    );
+}
+
+#[test]
+fn comments_and_links_are_on_every_node_and_member() {
+    let shop = shop();
+    let lang = Lang::Fr;
+    for subject in [
+        Subject::System(shop.orders),
+        Subject::System(shop.bank),
+        Subject::System(shop.reference),
+        Subject::Class(shop.order),
+        Subject::Class(shop.status),
+        Subject::Open(shop.project.root()),
+    ] {
+        let h = bench(shop.project.clone(), subject.clone(), lang, false);
+        let comments = h
+            .query_all_by(|n| {
+                n.role() == Role::MultilineTextInput
+                    && n.label().is_some_and(|l| l.starts_with("Commentaire de "))
+            })
+            .count();
+        assert_eq!(comments, 1, "{subject:?}");
+        assert!(h.query_by_label("Lien web").is_some(), "{subject:?}");
+    }
+    // Un membre déplié a son commentaire, nommé d'après lui.
+    let mut h = bench(shop.project.clone(), Subject::Class(shop.line), lang, false);
+    h.get_by_label("Déplier quantité").click();
+    h.run();
+    assert_eq!(
+        has_named(&h, Role::MultilineTextInput, "Commentaire de quantité"),
+        1
+    );
+}
+
+#[test]
+fn a_comment_is_typed_and_written_by_a_command() {
+    let shop = shop();
+    let mut h = bench(shop.project, Subject::Class(shop.order), Lang::Fr, false);
+    h.get_by_label("Commentaire de Commande").click();
+    h.run();
+    h.get_by_label("Commentaire de Commande")
+        .type_text("Toujours en euros");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let class = h.state().project().class(shop.order).unwrap().clone();
+    assert_eq!(class.comment, "Toujours en euros");
+    assert!(h.state().workspace.can_undo());
+}
+
+#[test]
+fn a_kind_change_that_erases_asks_first() {
+    let shop = shop();
+    let mut h = bench(shop.project, Subject::System(shop.reindex), Lang::Fr, false);
+    h.get_by_label("Genre").click();
+    h.run();
+    h.get_by_label("Action").click();
+    h.run();
+    assert_eq!(
+        h.state().project().system(shop.reindex).unwrap().kind,
+        SystemKind::Task,
+        "nothing changes before confirming"
+    );
+    assert!(
+        h.query_by_label_contains("le moment et la répétition")
+            .is_some()
+    );
+    h.get_by_label("Changer le genre").click();
+    h.run();
+    let system = h.state().project().system(shop.reindex).unwrap().clone();
+    assert_eq!(system.kind, SystemKind::Action);
+    assert!(system.schedule.is_empty());
+}
+
+#[test]
+fn only_allowed_kinds_are_offered() {
+    let shop = shop();
+    let mut h = bench(shop.project, Subject::System(shop.orders), Lang::Fr, false);
+    h.get_by_label("Genre").click();
+    h.run();
+    for refused in ["Tâche", "Endpoint HTTP", "Renvoi"] {
+        assert_eq!(has_named(&h, Role::RadioButton, refused), 0, "{refused}");
+    }
+    assert_eq!(has_named(&h, Role::RadioButton, "Application"), 1);
+}
+
+#[test]
+fn a_system_becomes_a_reference_once_its_target_is_chosen() {
+    let mut shop = shop();
+    let mut w = Workspace::new(shop.project.clone());
+    let office = w.project().system(shop.reference).unwrap().parent.unwrap();
+    let draft = system(&mut w, office, "Paiement", SystemKind::Standard, |_| {});
+    shop.project = w.project().clone();
+    let mut h = bench(shop.project, Subject::System(draft), Lang::Fr, false);
+    h.get_by_label("Genre").click();
+    h.run();
+    h.get_by_label("Renvoi").click();
+    h.run();
+    assert_eq!(
+        h.state().project().system(draft).unwrap().kind,
+        SystemKind::Standard
+    );
+    h.get_by_label("Filtrer les systèmes").type_text("Payer");
+    h.run();
+    h.get_by_label_contains("Payer la commande").click();
+    h.run();
+    let system = h.state().project().system(draft).unwrap().clone();
+    assert_eq!(system.kind, SystemKind::Reference);
+    assert_eq!(system.target, Some(shop.pay));
+    assert!(h.state().errors.is_empty(), "{:?}", h.state().errors);
+}
+
+#[test]
+fn go_to_target_reveals_it() {
+    let shop = shop();
+    let mut h = bench(
+        shop.project,
+        Subject::System(shop.reference),
+        Lang::Fr,
+        false,
+    );
+    h.get_by_label("Aller à la cible").click();
+    h.run();
+    assert_eq!(h.state().revealed, [EntityId::System(shop.orders)]);
+}
+
+#[test]
+fn typed_inputs_are_added_with_collections() {
+    let shop = shop();
+    let mut h = bench(shop.project, Subject::System(shop.pay), Lang::Fr, false);
+    h.get_by_label("Ajouter une valeur d'entrée").click();
+    h.run();
+    h.get_by_label("Ajouter une valeur d'entrée")
+        .type_text("lignes: List<Ligne>");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let project = h.state().project();
+    let inputs = project.io_values(shop.pay, IoDirection::Input);
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[1].name, "lignes");
+    assert_eq!(
+        inputs[1].spec.ty,
+        TypeRef::List(Box::new(TypeRef::Class(shop.line)))
+    );
+}
+
+#[test]
+fn a_class_in_a_collection_adds_the_dependency() {
+    let shop = shop();
+    let mut h = bench(shop.project, Subject::System(shop.bank), Lang::Fr, false);
+    let mut w = Workspace::new(h.state().project().clone());
+    let refund = system(&mut w, shop.bank, "Rembourser", SystemKind::Action, |_| {});
+    h.state_mut().workspace = w;
+    h.state_mut().subject = Subject::System(refund);
+    h.run();
+    h.get_by_label("Ajouter une valeur de sortie").click();
+    h.run();
+    h.get_by_label("Ajouter une valeur de sortie")
+        .type_text("lignes: Map<String, List<Ligne>>");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let project = h.state().project();
+    assert!(project.dependency_satisfied(refund, shop.orders));
+    assert!(
+        project
+            .dependencies()
+            .any(|d| d.from == refund && d.to == shop.orders)
+    );
+}
+
+#[test]
+fn context_links_are_added_and_local_paths_only_in_sqlite() {
+    let shop = shop();
+    let mut h = bench(
+        shop.project.clone(),
+        Subject::Class(shop.order),
+        Lang::Fr,
+        false,
+    );
+    assert!(h.query_by_label("Chemin local").is_some());
+    h.get_by_label("Lien web").click();
+    h.run();
+    h.get_by_label("Nouveau lien web")
+        .type_text("https://exemple.fr/doc");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let links = h.state().project().class(shop.order).unwrap().links.clone();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].target, "https://exemple.fr/doc");
+
+    let h = bench(shop.project, Subject::Class(shop.order), Lang::Fr, false);
+    let config = archibald_store::PostgresConfig {
+        host: "h".into(),
+        port: 5432,
+        database: "d".into(),
+        user: "u".into(),
+        password: String::new(),
+        tls: false,
+    };
+    super::set_location(&h.ctx, &Location::Postgres(config));
+    let mut h = h;
+    h.run();
+    assert!(h.query_by_label("Chemin local").is_none());
+}
+
+#[test]
+fn variants_of_an_enumeration_have_their_own_words() {
+    let shop = shop();
+    let h = bench(shop.project, Subject::Class(shop.status), Lang::Fr, false);
+    assert!(h.query_by_label("Variantes").is_some());
+    assert_eq!(
+        has_named(&h, Role::TextInput, "Donnée associée de Expédiée"),
+        1
+    );
+    assert!(h.query_by_label("Méthodes").is_none(), "no behaviour");
+}
+
+#[test]
+fn snapshots_of_every_kind() {
+    let shop = shop();
+    let mut shots = SnapshotResults::new();
+    let subjects = [
+        ("application", Subject::System(shop.server)),
+        ("system", Subject::System(shop.orders)),
+        ("external", Subject::System(shop.bank)),
+        ("action", Subject::System(shop.pay)),
+        ("task", Subject::System(shop.reindex)),
+        ("endpoint", Subject::System(shop.endpoint)),
+        ("reference", Subject::System(shop.reference)),
+        ("class", Subject::Class(shop.order)),
+        ("struct", Subject::Class(shop.line)),
+        ("enumeration", Subject::Class(shop.status)),
+    ];
+    for (name, subject) in subjects {
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            let mut h = bench(shop.project.clone(), subject.clone(), Lang::Fr, dark);
+            h.run();
+            // Même tolérance que les écrans complets (`tests/common`) : le lissage d'un glyphe varie
+            // de quelques pixels d'un système à l'autre.
+            let options = egui_kittest::SnapshotOptions::new()
+                .threshold(1.5)
+                .max_failed_pixels(16);
+            shots.add(h.try_snapshot_options(format!("inspector_{name}_fr_{theme}"), &options));
+        }
+    }
+}
+
+#[test]
+fn a_context_link_opens_and_is_edited_in_place() {
+    let shop = shop();
+    let mut h = bench(shop.project, Subject::System(shop.orders), Lang::Fr, false);
+    h.get_by_label("Ouvrir le lien web Wiki des commandes")
+        .click();
+    h.step();
+    let opened: Vec<_> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(opened, ["https://wiki.exemple.fr/commandes"]);
+    h.run();
+    h.get_by_label("Déplier Wiki des commandes").click();
+    h.run();
+    assert_eq!(
+        has_named(&h, Role::TextInput, "Cible du lien Wiki des commandes"),
+        1
+    );
+    let label = "Libellé du lien Wiki des commandes";
+    h.get_by_label(label).click();
+    h.run();
+    h.get_by_label(label).type_text(" (v2)");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let links = &h.state().project().system(shop.orders).unwrap().links;
+    assert_eq!(links[0].label, "Wiki des commandes (v2)");
+}

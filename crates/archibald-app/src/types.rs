@@ -2,9 +2,12 @@
 //!
 //! Chaque classe du projet a un libellé unique, qualifié par son système (`Paiement / Carte`).
 //! Choisir ce libellé désigne la classe ; tout autre texte est un type externe au projet.
+//!
+//! Les collections s'écrivent `List<T>` et `Map<K, V>`, imbriquées à volonté (jusqu'à
+//! [`MAX_TYPE_DEPTH`]) ; chaque type contenu se lit comme un type simple.
 
 use crate::rank::rank;
-use archibald_core::{ClassId, Project, SystemId, TypeRef};
+use archibald_core::{ClassId, MAX_TYPE_DEPTH, Project, SystemId, TypeRef};
 use archibald_export::{display_name, path_label};
 use archibald_i18n::Lang;
 use std::collections::{BTreeMap, HashMap};
@@ -65,6 +68,12 @@ impl ClassLabels {
                 Some(class) if self.parse(&class.name, from) == *ty => class.name.trim().to_owned(),
                 _ => self.label(*id).to_owned(),
             },
+            TypeRef::List(item) => format!("List<{}>", self.display(project, item, from)),
+            TypeRef::Map(key, value) => format!(
+                "Map<{}, {}>",
+                self.display(project, key, from),
+                self.display(project, value, from)
+            ),
         }
     }
 
@@ -72,9 +81,44 @@ impl ClassLabels {
     /// ou seule de ce nom dans le projet.
     pub fn parse(&self, text: &str, from: SystemId) -> TypeRef {
         let text = text.trim();
-        if text.is_empty() {
-            return TypeRef::Unspecified;
+        match self.parse_nested(text, from, 1) {
+            // Trop profond pour le projet : gardé tel quel plutôt que refusé à l'écriture.
+            Some(ty) if ty.depth() <= MAX_TYPE_DEPTH => ty,
+            _ => TypeRef::External(text.to_owned()),
         }
+    }
+
+    /// `None` : collection mal formée ou trop profonde, le texte entier sera un type externe.
+    fn parse_nested(&self, text: &str, from: SystemId, depth: usize) -> Option<TypeRef> {
+        let text = text.trim();
+        if depth > MAX_TYPE_DEPTH {
+            return None;
+        }
+        if text.is_empty() {
+            return Some(TypeRef::Unspecified);
+        }
+        // Une classe nommée comme une collection reste la classe.
+        if let Some(class) = self.by_label.get(text) {
+            return Some(TypeRef::Class(*class));
+        }
+        if let Some(inner) = collection(text, LIST) {
+            let item = self.parse_nested(non_empty(inner)?, from, depth + 1)?;
+            return Some(TypeRef::List(Box::new(item)));
+        }
+        if let Some(inner) = collection(text, MAP) {
+            let (key, value) = split_top_level(inner)?;
+            let key = self.parse_nested(non_empty(key)?, from, depth + 1)?;
+            let value = self.parse_nested(non_empty(value)?, from, depth + 1)?;
+            return Some(TypeRef::Map(Box::new(key), Box::new(value)));
+        }
+        if text.contains(['<', '>', ',']) && collection_like(text) {
+            // `List<A` ou `Map<A>` : à moitié écrit, mieux vaut ne rien deviner.
+            return None;
+        }
+        Some(self.parse_simple(text, from))
+    }
+
+    fn parse_simple(&self, text: &str, from: SystemId) -> TypeRef {
         if let Some(class) = self.by_label.get(text) {
             return TypeRef::Class(*class);
         }
@@ -103,6 +147,87 @@ impl ClassLabels {
         found.truncate(limit);
         found.into_iter().map(|(_, l, id)| (id, l)).collect()
     }
+}
+
+const LIST: &str = "List";
+const MAP: &str = "Map";
+
+/// Contenu de `Nom<…>`, si le texte est exactement cela.
+fn collection<'t>(text: &'t str, name: &str) -> Option<&'t str> {
+    let inner = text.strip_prefix(name)?.trim_start().strip_prefix('<')?;
+    let inner = inner.strip_suffix('>')?;
+    // `List<A> > B<C>` : le dernier chevron doit fermer le premier.
+    balanced(inner).then_some(inner)
+}
+
+fn collection_like(text: &str) -> bool {
+    [LIST, MAP].iter().any(|name| {
+        text.strip_prefix(name)
+            .is_some_and(|rest| rest.trim_start().starts_with('<'))
+    })
+}
+
+fn non_empty(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Chevrons équilibrés, sans jamais en fermer plus qu'on n'en a ouvert.
+fn balanced(text: &str) -> bool {
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// Coupe `K, V` à son unique virgule de premier niveau : `Map<A, B, C>` n'est pas un dictionnaire.
+fn split_top_level(text: &str) -> Option<(&str, &str)> {
+    let mut depth = 0usize;
+    let mut commas = text.char_indices().filter(|(_, c)| {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        *c == ',' && depth == 0
+    });
+    match (commas.next(), commas.next()) {
+        (Some((index, _)), None) => Some((&text[..index], &text[index + 1..])),
+        _ => None,
+    }
+}
+
+/// Le texte, avec les chevrons encore ouverts refermés : choisir une classe dans `List<Comm`
+/// donne un type complet.
+pub fn closed(text: &str) -> String {
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let mut out = text.to_owned();
+    out.extend(std::iter::repeat_n('>', depth));
+    out
+}
+
+/// Partie du texte en cours d'écriture dans un type : ce qui suit le dernier `<` ou `,`.
+/// Renvoie l'octet où elle commence, espaces de tête exclus, et elle-même.
+pub fn current_part(text: &str) -> (usize, &str) {
+    let start = text.rfind(['<', ',']).map_or(0, |i| i + 1);
+    let part = &text[start..];
+    let trimmed = part.trim_start();
+    (start + part.len() - trimmed.len(), trimmed)
 }
 
 #[cfg(test)]
@@ -199,5 +324,76 @@ mod tests {
         assert_eq!(texts("pri")[..2], ["Catalogue / Prix", "Paiement / Prix"]);
         assert_eq!(texts("").len(), 3);
         assert!(texts("String").is_empty());
+    }
+
+    #[test]
+    fn collections_are_read_at_any_depth() {
+        let f = fixture();
+        let labels = ClassLabels::new(&f.project, Lang::Fr);
+        let parse = |t| labels.parse(t, f.paiement);
+        let produit = class(&f, f.catalogue, "Produit");
+        let list = |t: TypeRef| TypeRef::List(Box::new(t));
+        let map = |k: TypeRef, v: TypeRef| TypeRef::Map(Box::new(k), Box::new(v));
+        let external = |t: &str| TypeRef::External(t.into());
+        assert_eq!(parse("List<Produit>"), list(produit.clone()));
+        assert_eq!(parse(" List < u32 > "), list(external("u32")));
+        assert_eq!(
+            parse("Map<String, List<Catalogue / Produit>>"),
+            map(external("String"), list(produit.clone()))
+        );
+        assert_eq!(
+            parse("Map<Map<A, B>, Produit>"),
+            map(map(external("A"), external("B")), produit)
+        );
+        // Ce qui n'est pas une collection bien formée reste un type externe, tel quel.
+        for text in [
+            "Vec<u8>",
+            "List<>",
+            "List<A",
+            "Map<A>",
+            "Map<A, B, C>",
+            "List<A> > B<C>",
+        ] {
+            assert_eq!(parse(text), external(text), "{text}");
+        }
+        let deep = format!("{}u8{}", "List<".repeat(8), ">".repeat(8));
+        assert_eq!(
+            parse(&deep),
+            external(&deep),
+            "deeper than the project allows"
+        );
+        let deepest = format!("{}u8{}", "List<".repeat(7), ">".repeat(7));
+        assert_eq!(parse(&deepest).depth(), 8);
+    }
+
+    #[test]
+    fn collections_read_back_as_the_same_type() {
+        let f = fixture();
+        let labels = ClassLabels::new(&f.project, Lang::Fr);
+        let prix = class(&f, f.paiement, "Prix");
+        let ty = TypeRef::Map(
+            Box::new(TypeRef::External("String".into())),
+            Box::new(TypeRef::List(Box::new(prix))),
+        );
+        for from in [f.paiement, f.catalogue, f.project.root()] {
+            let text = labels.display(&f.project, &ty, from);
+            assert_eq!(labels.parse(&text, from), ty, "{text}");
+        }
+        assert_eq!(
+            labels.display(&f.project, &ty, f.paiement),
+            "Map<String, List<Prix>>"
+        );
+    }
+
+    #[test]
+    fn the_part_being_typed_is_after_the_last_opening() {
+        assert_eq!(current_part("Comm"), (0, "Comm"));
+        assert_eq!(current_part("List<Comm"), (5, "Comm"));
+        assert_eq!(current_part("Map<String, Comm"), (12, "Comm"));
+        assert_eq!(
+            closed("Map<String, List<Commande"),
+            "Map<String, List<Commande>>"
+        );
+        assert_eq!(closed("List<A>"), "List<A>");
     }
 }

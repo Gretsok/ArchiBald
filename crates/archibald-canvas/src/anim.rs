@@ -25,6 +25,8 @@ pub struct Look {
     pub hover: f32,
     /// 0 pas encore là, 1 en place.
     pub appear: f32,
+    /// Anneau qui part d'un point d'entrée qu'on vient de survoler : de 0 à 1, puis 1 (fini).
+    pub pulse: f32,
 }
 
 impl Look {
@@ -33,6 +35,7 @@ impl Look {
             lift: if selected { 1.0 } else { 0.0 },
             hover: if hovered { 1.0 } else { 0.0 },
             appear: 1.0,
+            pulse: 1.0,
         }
     }
 }
@@ -181,10 +184,15 @@ impl Animations {
         // Rien avant son tour.
         let appear =
             (self.appear.get(&id)).map(|start| ((now - start) as f32 / SPRING).clamp(0.0, 1.0));
+        // Une fois par entrée de survol, sur la durée d'un ressort.
+        let pulse = (self.hover.get(&id))
+            .filter(|t| t.on)
+            .map_or(1.0, |t| ((now - t.since) as f32 / SPRING).clamp(0.0, 1.0));
         Look {
             lift: lift.unwrap_or(still.lift),
             hover: hover.unwrap_or(still.hover),
             appear: appear.unwrap_or(1.0),
+            pulse,
         }
     }
 
@@ -194,6 +202,7 @@ impl Animations {
         !self.appear.is_empty()
             || self.lift.values().any(|t| !t.done(now, LIFT_ON, LIFT_OFF))
             || self.hover.values().any(|t| !t.done(now, HOVER, HOVER))
+            || (self.hover.values()).any(|t| t.on && now - t.since < f64::from(SPRING))
     }
 
     pub fn motion(&self) -> bool {
@@ -422,5 +431,28 @@ mod tests {
         w.frame(SETTLED + 1.0);
         assert_eq!(w.look(0).hover, 0.0);
         assert!(!w.anim.busy());
+    }
+
+    #[test]
+    fn a_hover_sends_one_pulse_then_rests() {
+        let mut w = World::new(1);
+        w.frame(0.0);
+        w.frame(SETTLED);
+        assert_eq!(w.look(0).pulse, 1.0);
+        w.hovered = Some(w.nodes[0].0);
+        w.frame(SETTLED);
+        w.frame(SETTLED + 0.2);
+        let pulse = w.look(0).pulse;
+        assert!(pulse > 0.0 && pulse < 1.0, "{pulse}");
+        assert!(w.anim.busy());
+        w.frame(SETTLED + 0.5);
+        assert_eq!(w.look(0).pulse, 1.0);
+        assert!(!w.anim.busy());
+        // Sans animations, rien.
+        let mut still = World::new(1);
+        still.motion = false;
+        still.hovered = Some(still.nodes[0].0);
+        still.frame(0.0);
+        assert_eq!(still.look(0).pulse, 1.0);
     }
 }

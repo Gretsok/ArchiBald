@@ -4,7 +4,7 @@ use crate::{
     CanvasEvent, CanvasInput, CanvasState, Selection,
     accessibility::Item,
     clipboard::{DraggedNodes, move_into},
-    create::{corner_under, link_problem},
+    create::{NewNode, corner_under, link_problem},
     framing,
     geometry::{GRID, Side, neighbor, snap_pos},
     keyboard::{Action, action},
@@ -13,7 +13,7 @@ use crate::{
     scene::Scene,
     text::FontMeasure,
 };
-use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
+use archibald_core::{Command, EntityId, NodeId, Position, SystemId, SystemKind};
 use egui::{
     CursorIcon, DragAndDrop, Event, EventFilter, FocusDirection, Key, MouseWheelSource,
     MouseWheelUnit, PointerButton, Pos2, Rect, Response, Vec2, pos2,
@@ -246,12 +246,7 @@ impl CanvasState {
             Action::Go { dir, extend } => self.go(t, dir, extend, linking),
             Action::Open => match (linking, self.current) {
                 (Some(from), Some(Item::Node(to))) => self.finish_link(t, from, to),
-                (None, Some(Item::Node(NodeId::System(id)))) => {
-                    t.events.push(CanvasEvent::OpenSystem(id));
-                }
-                (None, Some(Item::Node(NodeId::Class(id)))) => {
-                    t.events.push(CanvasEvent::Rename(EntityId::Class(id)));
-                }
+                (None, Some(Item::Node(id))) => t.events.push(open_event(t.input, id)),
                 _ => {}
             },
             Action::Cancel => match std::mem::take(&mut self.gesture) {
@@ -315,6 +310,14 @@ impl CanvasState {
             Action::NewClass => {
                 let events = self.create_class(t.input);
                 t.events.extend(events);
+            }
+            Action::NewOperation => {
+                let events = self.create_node(t.input, NewNode::System(SystemKind::Action));
+                t.events.extend(events);
+            }
+            Action::NewMenu => {
+                let center = self.camera(graph).center;
+                self.open_menu(Target::Create(center), Some(t.view.center()));
             }
             Action::Link => {
                 if let Some(Item::Node(NodeId::System(from))) = self.current {
@@ -831,7 +834,8 @@ impl CanvasState {
                 self.edge_home = edge.ends(t.scene).map(|(from, _)| from);
             }
             (None, None) if double => {
-                let events = self.create_system_at(t.input, corner_under(at, true));
+                let new = NewNode::System(SystemKind::Standard);
+                let events = self.create_node_at(t.input, new, corner_under(at, new));
                 t.events.extend(events);
             }
             (None, None) if !modifiers.shift && !modifiers.command => {
@@ -842,11 +846,12 @@ impl CanvasState {
         }
     }
 
-    /// Double-clic : ouvre un système, renomme une classe ou le membre visé.
+    /// Double-clic : ouvre un système, va à la cible d'une référence, renomme une classe, une
+    /// feuille ou le membre visé.
     fn open_or_rename(&mut self, t: &mut Turn<'_, '_>, id: NodeId, at: Pos2) {
         self.select_item(Item::Node(id));
         match id {
-            NodeId::System(id) => t.events.push(CanvasEvent::OpenSystem(id)),
+            NodeId::System(_) => t.events.push(open_event(t.input, id)),
             NodeId::Class(_) => {
                 let row = t.scene.rank(id).and_then(|i| {
                     let detailed = self.camera(t.input.graph).zoom >= DETAIL_ZOOM;
@@ -859,10 +864,19 @@ impl CanvasState {
     }
 
     fn show_cursor(&self, t: &Turn<'_, '_>, space: bool) {
+        let reference = self
+            .hovered
+            .and_then(|id| t.scene.rank(id))
+            .is_some_and(|i| {
+                t.scene.content.nodes[i].kind()
+                    == crate::content::Kind::System(SystemKind::Reference)
+            });
         let icon = match &self.gesture {
             Gesture::Move(_) => Some(CursorIcon::Move),
             Gesture::Link { by_key: false, .. } => Some(CursorIcon::Crosshair),
             Gesture::None if space => Some(CursorIcon::Grab),
+            // Une référence mène ailleurs, comme un lien.
+            Gesture::None if reference => Some(CursorIcon::PointingHand),
             _ => None,
         };
         if let Some(icon) = icon {
@@ -1013,16 +1027,41 @@ impl CanvasState {
 }
 
 /// Système sous `at` qui peut recevoir les nœuds tenus. Le nœud le plus haut décide : une classe
-/// posée sur un système ne laisse pas déposer dans celui-ci.
+/// posée sur un système ne laisse pas déposer dans celui-ci. Un système dont le genre refuse
+/// l'un des nœuds (une feuille, un externe pour autre chose qu'une action) n'en reçoit aucun.
 fn drop_target(scene: &Scene, at: Pos2, held: &[(NodeId, Pos2)]) -> Option<SystemId> {
-    let held = |id: NodeId| held.iter().any(|(h, _)| *h == id);
+    use crate::content::Kind;
+    let is_held = |id: NodeId| held.iter().any(|(h, _)| *h == id);
     let top = (0..scene.rects.len())
         .rev()
         .filter(|i| scene.rects[*i].contains(at))
-        .find(|i| !held(scene.content.nodes[*i].id))?;
-    match scene.content.nodes[top].id {
-        NodeId::System(id) => Some(id),
-        NodeId::Class(_) => None,
+        .find(|i| !is_held(scene.content.nodes[*i].id))?;
+    let NodeId::System(id) = scene.content.nodes[top].id else {
+        return None;
+    };
+    let Kind::System(kind) = scene.content.nodes[top].kind() else {
+        return None;
+    };
+    let accepts =
+        |(node, _): &(NodeId, Pos2)| match scene.rank(*node).map(|i| scene.content.nodes[i].kind())
+        {
+            Some(Kind::System(child)) => kind.accepts_child(child),
+            Some(Kind::Class(_)) => kind.accepts_classes(),
+            None => false,
+        };
+    held.iter().all(accepts).then_some(id)
+}
+
+/// Ce qu'« ouvrir » veut dire pour ce nœud : entrer dans un système, aller à la cible d'une
+/// référence, ou nommer une feuille ou une classe dans l'inspecteur.
+fn open_event(input: &CanvasInput<'_>, id: NodeId) -> CanvasEvent {
+    let NodeId::System(system) = id else {
+        return CanvasEvent::Rename(id.into());
+    };
+    match input.project.system(system).map(|s| s.kind) {
+        Some(SystemKind::Reference) => CanvasEvent::OpenReferenceTarget(system),
+        Some(kind) if kind.is_leaf() => CanvasEvent::Rename(id.into()),
+        _ => CanvasEvent::OpenSystem(system),
     }
 }
 

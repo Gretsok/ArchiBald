@@ -76,6 +76,7 @@ impl Shop {
                 description: String::new(),
                 spec: TypeSpec { ty, passing },
                 order,
+                comment: String::new(),
             }
             .into(),
         );
@@ -91,6 +92,7 @@ impl Shop {
                 name: name.into(),
                 description: String::new(),
                 order,
+                comment: String::new(),
             }
             .into(),
         );
@@ -106,6 +108,7 @@ impl Shop {
                         passing: Passing::Reference,
                     },
                     order: i as i32,
+                    comment: String::new(),
                 }
                 .into(),
             );
@@ -119,6 +122,7 @@ impl Shop {
                         ty: ret,
                         passing: Passing::Unspecified,
                     },
+                    comment: String::new(),
                 }
                 .into(),
             );
@@ -128,6 +132,204 @@ impl Shop {
     pub fn project(self) -> Project {
         Project::from_entities(self.entities).expect("exactly one root")
     }
+
+    fn system_mut(&mut self, id: SystemId) -> &mut System {
+        let found = self.entities.iter_mut().find_map(|e| match e {
+            Entity::System(s) if s.id == id => Some(s),
+            _ => None,
+        });
+        found.expect("système connu")
+    }
+
+    pub fn kind(
+        &mut self,
+        parent: SystemId,
+        kind: SystemKind,
+        name: &str,
+        at: (f32, f32),
+    ) -> SystemId {
+        let id = self.system(parent, name, "", at);
+        self.system_mut(id).kind = kind;
+        id
+    }
+
+    pub fn edit(&mut self, id: SystemId, change: impl FnOnce(&mut System)) {
+        change(self.system_mut(id));
+    }
+
+    pub fn reference(&mut self, parent: SystemId, target: SystemId, at: (f32, f32)) -> SystemId {
+        let id = self.kind(parent, SystemKind::Reference, "", at);
+        self.system_mut(id).target = Some(target);
+        id
+    }
+
+    pub fn class_kind(&mut self, class: ClassId, kind: ClassKind, comment: &str) {
+        for e in &mut self.entities {
+            if let Entity::Class(c) = e
+                && c.id == class
+            {
+                c.kind = kind;
+                c.comment = comment.into();
+            }
+        }
+    }
+
+    pub fn io(&mut self, owner: SystemId, direction: IoDirection, name: &str, ty: TypeRef) {
+        let order = self.entities.len() as i32;
+        self.entities.push(
+            IoValue {
+                id: IoValueId::new(),
+                owner,
+                direction,
+                name: name.into(),
+                description: String::new(),
+                comment: String::new(),
+                spec: TypeSpec {
+                    ty,
+                    passing: Passing::Unspecified,
+                },
+                order,
+            }
+            .into(),
+        );
+    }
+}
+
+fn link(target: &str) -> ContextLink {
+    ContextLink {
+        id: ContextLinkId::new(),
+        kind: LinkKind::Url,
+        target: target.into(),
+        label: String::new(),
+    }
+}
+
+pub struct GalleryIds {
+    pub root: SystemId,
+    pub application: SystemId,
+    pub orders: SystemId,
+    pub bank: SystemId,
+    pub action: SystemId,
+    pub task: SystemId,
+    pub endpoint: SystemId,
+    pub reference: SystemId,
+    pub accounting: SystemId,
+    pub back_office: SystemId,
+}
+
+/// Tous les genres de nœuds dans un même graphe : la planche des captures.
+pub fn gallery() -> (Project, GalleryIds) {
+    let mut s = Shop::empty("Boutique");
+    let root = s.root;
+    let application = s.kind(
+        root,
+        SystemKind::Application,
+        "Serveur boutique",
+        (0.0, 0.0),
+    );
+    s.edit(application, |a| {
+        a.description = "Tout ce qui tourne côté serveur.".into()
+    });
+    let api = s.system(application, "API", "", (0.0, 0.0));
+    s.kind(api, SystemKind::HttpEndpoint, "Lister", (0.0, 0.0));
+    s.kind(api, SystemKind::HttpEndpoint, "Détailler", (0.0, 0.0));
+    s.kind(application, SystemKind::Task, "Réindexer", (0.0, 0.0));
+    s.system(application, "Catalogue", "", (0.0, 0.0));
+
+    let orders = s.system(
+        root,
+        "Commandes",
+        "Transforme un panier en commande.",
+        (380.0, 0.0),
+    );
+    for name in ["Valider le panier", "Annuler", "Rembourser", "Exporter"] {
+        s.kind(orders, SystemKind::Action, name, (0.0, 0.0));
+    }
+    s.edit(orders, |o| {
+        o.comment = "Les remboursements passent par la banque.".into();
+        o.links = vec![
+            link("https://exemple.fr/commandes"),
+            link("docs/commandes.md"),
+        ];
+    });
+
+    let bank = s.kind(root, SystemKind::External, "Banque", (760.0, 0.0));
+    s.edit(bank, |b| b.description = "Encaisse les cartes.".into());
+    s.kind(bank, SystemKind::Action, "Payer", (0.0, 0.0));
+    s.edit(bank, |b| b.links = vec![link("https://banque.exemple/api")]);
+
+    let back_office = s.system(root, "Back-office", "", (1140.0, 0.0));
+    let finances = s.system(back_office, "Finances", "", (0.0, 0.0));
+    let accounting = s.system(finances, "Comptabilité", "", (0.0, 0.0));
+
+    let action = s.kind(root, SystemKind::Action, "Calculer les frais", (0.0, 320.0));
+    s.edit(action, |a| {
+        a.input = "l'adresse de livraison".into();
+        a.output = "le montant des frais, en centimes".into();
+    });
+    let task = s.kind(root, SystemKind::Task, "Nettoyage nocturne", (380.0, 320.0));
+    s.edit(task, |t| {
+        t.schedule = "chaque nuit à 3 h".into();
+        t.recurrence = "toutes les 24 h".into();
+    });
+    let endpoint = s.kind(
+        root,
+        SystemKind::HttpEndpoint,
+        "Passer une commande",
+        (760.0, 320.0),
+    );
+    s.edit(endpoint, |e| {
+        e.http_method = HttpMethod::Post;
+        e.route = "/commandes".into();
+    });
+    let reference = s.reference(root, accounting, (1140.0, 320.0));
+
+    let cart = s.class(root, "Panier", (0.0, 600.0), false);
+    let line = s.class(root, "Ligne", (380.0, 600.0), true);
+    let status = s.class(root, "Statut", (760.0, 600.0), true);
+    s.class_kind(line, ClassKind::Struct, "");
+    s.class_kind(status, ClassKind::Enumeration, "Ordre du cycle de vie.");
+    let list = TypeRef::List(Box::new(TypeRef::Class(line)));
+    s.attribute(cart, "lignes", list, Passing::Unspecified);
+    s.attribute(cart, "statut", TypeRef::Class(status), Passing::Unspecified);
+    s.method(cart, "total", &[], external("Montant"));
+    s.attribute(line, "produit", external("String"), Passing::Unspecified);
+    s.attribute(line, "quantite", external("u32"), Passing::Copy);
+    s.attribute(
+        status,
+        "Ouverte",
+        TypeRef::Unspecified,
+        Passing::Unspecified,
+    );
+    s.attribute(status, "Expédiée", external("Colis"), Passing::Unspecified);
+    s.attribute(status, "Annulée", external("String"), Passing::Unspecified);
+    for e in &mut s.entities {
+        if let Entity::Attribute(a) = e
+            && a.name == "lignes"
+        {
+            a.comment = "Dans l'ordre d'ajout.".into();
+        }
+    }
+    s.io(action, IoDirection::Input, "panier", TypeRef::Class(cart));
+
+    s.link(orders, accounting, "déclare les ventes");
+    s.link(endpoint, orders, "crée la commande");
+    s.link(action, bank, "");
+    s.link(task, orders, "purge les paniers");
+
+    let ids = GalleryIds {
+        root,
+        application,
+        orders,
+        bank,
+        action,
+        task,
+        endpoint,
+        reference,
+        accounting,
+        back_office,
+    };
+    (s.project(), ids)
 }
 
 fn external(name: &str) -> TypeRef {
@@ -326,7 +528,17 @@ impl Host {
                         self.graph = parent;
                     }
                 }
-                CanvasEvent::Rename(_) => {}
+                CanvasEvent::OpenReferenceTarget(reference) => {
+                    // Comme l'application : le graphe du parent de la cible.
+                    let target = self.project.resolve(*reference);
+                    let parent = self.project.system(target).and_then(|s| s.parent);
+                    if let Some(parent) = parent {
+                        self.graph = parent;
+                    }
+                }
+                CanvasEvent::Rename(_)
+                | CanvasEvent::ShowReferences(_)
+                | CanvasEvent::NewReference(_) => {}
             }
         }
         self.events.extend(events);

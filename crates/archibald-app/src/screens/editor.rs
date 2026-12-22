@@ -6,12 +6,15 @@ use crate::{
     dialog,
     diff::{ProjectDiff, node_of, path_to_root, surviving_graph},
     draft::{self, Drafts, FieldKey, Slot},
+    entry_points::{self, EntryPointsDialog},
     export_dialog::ExportDialog,
     history::{self, History},
     icons::Icon,
     inspector::{Subject, View},
     notices::Notices,
     picker::{Outcome, Picker},
+    reference_target::{self, ReferenceTargetDialog},
+    references_dialog::{self, ReferencesDialog},
     review::Subject as ReviewSubject,
     review_dialog::ReviewDialog,
     session::{
@@ -28,12 +31,12 @@ use crate::{
     widgets::{self, Look},
 };
 use archibald_canvas::{
-    CanvasEvent, CanvasInput, CanvasState, Selection, WheelMode,
+    CanvasEvent, CanvasInput, CanvasState, NewNode, Selection, WheelMode,
     theme::{Palette, motion::QUICK},
 };
 use archibald_core::{
-    ChangeSet, Command, CommandError, Dependency, DependencyId, Entity, EntityId, NodeId, Project,
-    SystemId,
+    ChangeSet, ClassKind, Command, CommandError, Dependency, DependencyId, Entity, EntityId,
+    NodeId, Position, Project, System, SystemId, SystemKind,
 };
 use archibald_export::display_name;
 use archibald_i18n::Lang;
@@ -98,6 +101,12 @@ pub struct Editor {
     pin_offer: Option<archibald_store::Pin>,
     history: Option<History>,
     review: Option<ReviewDialog>,
+    entry_points: Option<EntryPointsDialog>,
+    references: Option<ReferencesDialog>,
+    /// Choix de la cible d'un nouveau renvoi.
+    reference_target: Option<ReferenceTargetDialog>,
+    /// L'inspecteur sait où se trouve le projet (chemins locaux).
+    location_told: bool,
     /// Titre en cours de saisie d'une nouvelle transaction.
     new_transaction: Option<String>,
     /// La dernière version venue d'ailleurs a vidé l'annulation.
@@ -133,6 +142,10 @@ impl Editor {
             pin_offer: None,
             history: None,
             review: None,
+            entry_points: None,
+            references: None,
+            reference_target: None,
+            location_told: false,
             new_transaction: None,
             reveal_after_move: None,
             lost_undo: false,
@@ -149,6 +162,9 @@ impl Editor {
             || self.pin_offer.is_some()
             || self.history.is_some()
             || self.review.is_some()
+            || self.entry_points.is_some()
+            || self.references.is_some()
+            || self.reference_target.is_some()
             || self.new_transaction.is_some()
     }
 
@@ -278,6 +294,8 @@ impl Editor {
                 self.review = None;
                 self.notices.error(lang.tr(key));
             }
+            Event::UpToDate => self.notices.info(lang.tr("refresh.up_to_date")),
+            Event::RefreshFailed(failure) => self.notices.error(lang.tr(failure.message_key())),
             Event::Continued => self.notices.error(lang.tr("notice.continued")),
             Event::Dropped => self.notices.error(lang.tr("notice.dropped")),
             Event::Refused(asked, failure) => {
@@ -339,6 +357,11 @@ impl Editor {
             // changement de version. Sans voile, qui clignoterait le temps d'une lecture.
             ui.disable();
             ui.set_opacity(1.0);
+        }
+        if !self.location_told {
+            // Où mènent les chemins locaux : un fichier SQLite en a, une base partagée non.
+            crate::inspector::set_location(ui.ctx(), &self.session.location);
+            self.location_told = true;
         }
         self.motion = env.settings.motion.is_on();
         self.wheel = env.settings.wheel.mode();
@@ -482,16 +505,19 @@ impl Editor {
                 self.canvas.show(ui, &input)
             })
             .inner;
-        out.extend(events.into_iter().map(|e| self.action_of(e)));
+        out.extend(events.into_iter().filter_map(|e| self.action_of(e)));
     }
 
-    fn action_of(&self, event: CanvasEvent) -> Action {
-        match event {
+    /// `None` : rien à faire pour l'instant.
+    fn action_of(&self, event: CanvasEvent) -> Option<Action> {
+        Some(match event {
             CanvasEvent::Execute(command) => Action::Execute(command),
             CanvasEvent::OpenSystem(id) if self.session.is_removed(EntityId::System(id)) => {
                 Action::ExplainRemoved
             }
             CanvasEvent::Rename(id) if self.session.is_removed(id) => Action::ExplainRemoved,
+            // Entrée sur un renvoi : on va où il mène ; son graphe à lui est vide.
+            CanvasEvent::OpenSystem(id) if self.is_reference(id) => Action::GoToTarget(id),
             CanvasEvent::OpenSystem(id) => Action::OpenGraph(id),
             CanvasEvent::OpenParent => {
                 let parent = self
@@ -505,7 +531,17 @@ impl Editor {
                 Action::Focus(FieldKey::new(EntityId::Dependency(id), Slot::Description))
             }
             CanvasEvent::Rename(id) => Action::Focus(FieldKey::new(id, Slot::Name)),
-        }
+            CanvasEvent::OpenReferenceTarget(id) => Action::GoToTarget(id),
+            CanvasEvent::ShowReferences(id) => Action::ShowReferences(id),
+            CanvasEvent::NewReference(at) => Action::NewReference(at),
+        })
+    }
+
+    fn is_reference(&self, id: SystemId) -> bool {
+        let project = self.session.shown();
+        project
+            .system(id)
+            .is_some_and(|s| s.kind == SystemKind::Reference)
     }
 
     /// La sélection, sans ce qui n'est montré que pour mémoire.
@@ -802,6 +838,17 @@ impl Editor {
                 }
             }
         }
+        if let Some(dialog) = &mut self.reference_target {
+            match dialog.show(ctx, lang) {
+                reference_target::Outcome::Open => {}
+                reference_target::Outcome::Closed => self.reference_target = None,
+                reference_target::Outcome::Picked(target) => {
+                    let (graph, at) = (dialog.graph, dialog.at);
+                    self.reference_target = None;
+                    self.create_reference(graph, at, target, lang);
+                }
+            }
+        }
         let session = &mut self.session;
         self.export
             .take_if(|dialog| !dialog.show(ctx, session, lang, out));
@@ -819,6 +866,26 @@ impl Editor {
             .take_if(|history| !history.show(ctx, shown, out));
         self.review
             .take_if(|dialog| !dialog.show(ctx, lang, env.now_ms, out));
+        if let Some(dialog) = &mut self.entry_points {
+            match dialog.show(ctx, lang) {
+                entry_points::Outcome::Open => {}
+                entry_points::Outcome::Closed => self.entry_points = None,
+                entry_points::Outcome::Picked(id) => {
+                    self.entry_points = None;
+                    out.push(Action::Reveal(EntityId::System(id)));
+                }
+            }
+        }
+        if let Some(dialog) = &mut self.references {
+            match dialog.show(ctx, lang) {
+                references_dialog::Outcome::Open => {}
+                references_dialog::Outcome::Closed => self.references = None,
+                references_dialog::Outcome::Picked(id) => {
+                    self.references = None;
+                    out.push(Action::Reveal(EntityId::System(id)));
+                }
+            }
+        }
         if self.confirm_discard {
             let title = lang.tr("banner.discard_title");
             let close = lang.tr("app.close");
@@ -937,7 +1004,13 @@ impl Editor {
         self.write_drafts(lang);
         match action {
             // Le projet affiché va être remplacé : ce changement irait dans la version quittée.
-            Action::Undo | Action::Redo | Action::NewSystem | Action::NewClass
+            Action::Undo
+            | Action::Redo
+            | Action::NewSystem
+            | Action::NewClass
+            | Action::NewNode(_)
+            | Action::NewReference(_)
+            | Action::Refresh
                 if self.session.is_moving() => {}
             Action::ExplainRemoved => self.notices.info(lang.tr("notice.removed_element")),
             Action::Undo | Action::Redo => {
@@ -949,9 +1022,23 @@ impl Editor {
                 }
                 self.keep_valid(&path);
             }
-            Action::NewSystem | Action::NewClass => {
-                self.create_node(action == Action::NewSystem, lang);
+            Action::NewSystem => self.create(None, lang),
+            Action::NewClass => self.create(Some(NewNode::Class(ClassKind::Class)), lang),
+            Action::NewNode(new) => self.create(Some(new), lang),
+            Action::NewReference(at) => {
+                let project = self.session.shown();
+                let dialog = ReferenceTargetDialog::new(project, self.graph, at, lang);
+                self.reference_target = Some(dialog);
             }
+            Action::GoToTarget(reference) => self.go_to_target(reference, lang),
+            Action::ShowReferences(target) => {
+                let project = self.session.shown();
+                self.references = Some(ReferencesDialog::new(project, target, lang));
+            }
+            Action::ShowEntryPoints => {
+                self.entry_points = Some(EntryPointsDialog::new(self.session.shown(), lang));
+            }
+            Action::Refresh => self.session.refresh(),
             Action::OpenGraph(id) => self.open_graph(id),
             Action::Reveal(target) => self.reveal(target, lang),
             Action::Select(graph, selection) => {
@@ -1130,7 +1217,10 @@ impl Editor {
         }
     }
 
-    fn create_node(&mut self, system: bool, lang: Lang) {
+    /// Crée ce nœud dans le graphe ouvert, comme le menu du graphe : à une place libre, sélectionné,
+    /// nom à saisir. `None` : le système qu'accepte le graphe (une action dans un système
+    /// externe). Un renvoi fait d'abord choisir sa cible.
+    fn create(&mut self, new: Option<NewNode>, lang: Lang) {
         let palette = &Palette::LIGHT;
         let nothing = Findings::default();
         let findings = self.session.findings().unwrap_or(&nothing);
@@ -1144,23 +1234,52 @@ impl Editor {
             motion: self.motion,
             wheel: self.wheel,
         };
-        let events = if system {
-            self.canvas.create_system(&input)
-        } else {
-            self.canvas.create_class(&input)
+        let events = match new {
+            None => self.canvas.create_system(&input),
+            Some(new) => self.canvas.create_node(&input, new),
         };
+        if events.is_empty() {
+            self.notices.error(lang.tr("command.kind_not_allowed"));
+            return;
+        }
+        let mut out = Vec::new();
         for event in events {
-            let action = self.action_of(event);
-            // Le champ « nom » du nouvel élément attend la prochaine image.
-            match action {
-                Action::Execute(command) => self.execute(command, lang),
-                Action::Focus(key) => {
-                    self.inspector_open = true;
-                    self.focus = Some(key);
-                }
-                _ => {}
+            if let Some(action) = self.action_of(event) {
+                out.push(action);
             }
         }
+        for action in out {
+            // Création et nom à saisir : rien qui remonte à l'application.
+            let _ = self.handle(action, lang);
+        }
+    }
+
+    /// Le renvoi naît d'une seule commande, déjà tourné vers sa cible et nommé comme elle : une
+    /// seule étape d'annulation.
+    fn create_reference(&mut self, graph: SystemId, at: Position, target: SystemId, lang: Lang) {
+        let project = self.session.project();
+        let Some(aim) = project.system(target) else {
+            return;
+        };
+        let mut reference = System::new(Some(graph), aim.name.clone(), at);
+        reference.kind = SystemKind::Reference;
+        reference.target = Some(target);
+        let id = reference.id;
+        self.execute(Command::Create(reference.into()), lang);
+        if self.session.project().system(id).is_some() {
+            self.reveal(EntityId::System(id), lang);
+        }
+    }
+
+    /// Double-clic sur un renvoi : son système visé, dans son graphe, sélectionné et cadré.
+    fn go_to_target(&mut self, reference: SystemId, lang: Lang) {
+        let project = self.session.shown();
+        let target = project.resolve(reference);
+        if target == reference || project.system(target).is_none() {
+            self.notices.info(lang.tr("references.broken"));
+            return;
+        }
+        self.reveal(EntityId::System(target), lang);
     }
 
     fn open_graph(&mut self, id: SystemId) {
@@ -1294,6 +1413,8 @@ fn modifies(action: &Action) -> bool {
             | Action::Redo
             | Action::NewSystem
             | Action::NewClass
+            | Action::NewNode(_)
+            | Action::NewReference(_)
             | Action::AskNewTransaction
             | Action::BeginTransaction(_)
             | Action::ApplyReview
@@ -1316,6 +1437,11 @@ fn error_key(error: &CommandError) -> &'static str {
         CommandError::MetadataNotApplicable => "command.metadata_not_applicable",
         CommandError::MetadataTypeMismatch => "command.metadata_mismatch",
         CommandError::OwnerIsFixed => "command.owner_is_fixed",
+        CommandError::KindNotAllowedHere => "command.kind_not_allowed",
+        CommandError::InvalidReference => "command.invalid_reference",
+        CommandError::ReferenceAboveTarget => "command.reference_above_target",
+        CommandError::ReferenceNotAnEndpoint => "command.reference_not_endpoint",
+        CommandError::TypeTooDeep => "command.type_too_deep",
     }
 }
 

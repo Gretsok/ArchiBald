@@ -75,6 +75,17 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] **5** `cli` : `grants <rôle>` (droits d'un membre sur PostgreSQL), `pin` (voir, figer, défiger ; responsable seulement), `upgrade --backup <fichier> | --no-backup` (mise à jour du format, copie à l'ancien format) ; la gestion des versions installées est dans `archibald-launcher`
 - [~] **6** `xtask` et publication : `cargo xtask <commande> [launcher]` (numéro, journaux et tags du lanceur à part), `bump patch` refusé si le format a changé (`[workspace.metadata.archibald] format`), `cargo xtask manifest` (`version.toml` des archives, `min_launcher`), workflow « Publication » à deux familles (`v…` jamais « Latest », `launcher-v…` « Latest », sommes séparées), règles des branches, README, `archibald-launcher install-file`, refus d'une version qui demande un lanceur plus récent. Essai à blanc réussi (les six archives ; sous Windows, le lanceur de la CI installe l'application de la CI, CLI et serveur MCP au travers de lui). Reste : l'installation par le réseau et la mise à jour du lanceur depuis les vraies versions publiées
 
+## 6 · Retours de décembre : genres de nœuds (issues #16 à #27)
+- [x] Maquette Claude Design de tous les nœuds avant le code
+- [x] `core` : genres, renvois, entrées et sorties, collections, commentaires, liens de contexte
+- [x] `store` : format 5, SQLite et PostgreSQL
+- [x] `export`, `cli`, `mcp` : tout le nouveau modèle ; consignes à l'IA (nœud le plus spécifique, langage précis et léger)
+- [x] `canvas` : une apparence par genre, clair et sombre, de près et de loin
+- [x] `app` : inspecteur, points d'entrée (Ctrl+Maj+E), rafraîchir (F5), renvois
+- [x] Essai avec les vrais exécutables : une IA crée tous les genres par le serveur MCP, transaction appliquée, exportée, annulée (export identique à l'état de départ) ; vraie fenêtre regardée
+- [x] README : textes et images refaits dans les deux langues, avec une image des nouveaux nœuds
+- [ ] Non vérifié ici : format 5 sur un vrai serveur PostgreSQL (la CI le fait)
+
 ## Décisions
 | Sujet | Choix | Raison |
 |---|---|---|

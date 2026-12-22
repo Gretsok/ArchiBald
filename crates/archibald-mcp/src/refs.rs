@@ -14,10 +14,11 @@ pub enum Kind {
     Parameter,
     MetadataField,
     Dependency,
+    IoValue,
 }
 
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::System,
         Self::Class,
         Self::Attribute,
@@ -25,6 +26,7 @@ impl Kind {
         Self::Parameter,
         Self::MetadataField,
         Self::Dependency,
+        Self::IoValue,
     ];
 
     fn label(self) -> &'static str {
@@ -36,6 +38,7 @@ impl Kind {
             Self::Parameter => "parameter",
             Self::MetadataField => "metadata field",
             Self::Dependency => "dependency",
+            Self::IoValue => "io value",
         }
     }
 
@@ -49,6 +52,7 @@ impl Kind {
             EntityId::Parameter(_) => Self::Parameter,
             EntityId::MetadataField(_) => Self::MetadataField,
             EntityId::Dependency(_) => Self::Dependency,
+            EntityId::IoValue(_) => Self::IoValue,
             EntityId::MetadataValue(..) | EntityId::ReturnValue(_) => return None,
         })
     }
@@ -62,6 +66,52 @@ pub fn kind_label(id: EntityId) -> &'static str {
     }
 }
 
+pub fn system_kind_label(kind: SystemKind) -> &'static str {
+    match kind {
+        SystemKind::Standard => "system",
+        SystemKind::Application => "application",
+        SystemKind::External => "external system",
+        SystemKind::Action => "action",
+        SystemKind::Task => "task",
+        SystemKind::HttpEndpoint => "HTTP endpoint",
+        SystemKind::Reference => "reference",
+    }
+}
+
+pub fn class_kind_label(kind: ClassKind) -> &'static str {
+    match kind {
+        ClassKind::Class => "class",
+        ClassKind::Struct => "struct",
+        ClassKind::Enumeration => "enumeration",
+    }
+}
+
+/// Le genre le plus précis connu du projet : « task » plutôt que « system », « variant » plutôt
+/// qu'« attribute ». L'IA voit ainsi ce qu'est chaque nœud sans relire ses specs.
+pub fn precise_label(project: &Project, id: EntityId) -> &'static str {
+    match id {
+        EntityId::System(i) => project
+            .system(i)
+            .map_or("system", |s| system_kind_label(s.kind)),
+        EntityId::Class(i) => project
+            .class(i)
+            .map_or("class", |c| class_kind_label(c.kind)),
+        EntityId::Attribute(i) => {
+            let class = project.attribute(i).and_then(|a| project.class(a.class));
+            match class.map(|c| c.kind) {
+                Some(ClassKind::Enumeration) => "variant",
+                _ => "attribute",
+            }
+        }
+        EntityId::IoValue(i) => match project.io_value(i).map(|v| v.direction) {
+            Some(IoDirection::Input) => "input",
+            Some(IoDirection::Output) => "output",
+            None => kind_label(id),
+        },
+        _ => kind_label(id),
+    }
+}
+
 /// Identifiant à redonner à l'IA. Une valeur ou un retour n'en a pas en propre.
 pub fn uuid_of(id: EntityId) -> Option<Uuid> {
     Some(match id {
@@ -72,6 +122,7 @@ pub fn uuid_of(id: EntityId) -> Option<Uuid> {
         EntityId::Parameter(i) => i.0,
         EntityId::MetadataField(i) => i.0,
         EntityId::Dependency(i) => i.0,
+        EntityId::IoValue(i) => i.0,
         EntityId::MetadataValue(..) | EntityId::ReturnValue(_) => return None,
     })
 }
@@ -84,6 +135,7 @@ fn name_of(project: &Project, id: EntityId) -> Option<&str> {
         EntityId::Method(i) => &project.method(i)?.name,
         EntityId::Parameter(i) => &project.parameter(i)?.name,
         EntityId::MetadataField(i) => &project.metadata_field(i)?.name,
+        EntityId::IoValue(i) => &project.io_value(i)?.name,
         EntityId::Dependency(_) | EntityId::MetadataValue(..) | EntityId::ReturnValue(_) => {
             return None;
         }
@@ -102,6 +154,7 @@ pub fn owner_of(project: &Project, id: EntityId) -> Option<EntityId> {
         EntityId::MetadataField(i) => EntityId::System(project.metadata_field(i)?.owner),
         EntityId::MetadataValue(s, _) => EntityId::System(s),
         EntityId::Dependency(i) => EntityId::System(project.dependency(i)?.from),
+        EntityId::IoValue(i) => EntityId::System(project.io_value(i)?.owner),
     })
 }
 
@@ -158,8 +211,8 @@ pub fn path_of(project: &Project, id: EntityId) -> String {
 pub fn describe_entity(project: &Project, id: EntityId) -> String {
     let path = path_of(project, id);
     match uuid_of(id) {
-        Some(uuid) => format!("{} \"{path}\" ({uuid})", kind_label(id)),
-        None => format!("{} \"{path}\"", kind_label(id)),
+        Some(uuid) => format!("{} \"{path}\" ({uuid})", precise_label(project, id)),
+        None => format!("{} \"{path}\"", precise_label(project, id)),
     }
 }
 
@@ -271,6 +324,7 @@ fn by_uuid(project: &Project, uuid: Uuid) -> Option<EntityId> {
         EntityId::Parameter(ParameterId(uuid)),
         EntityId::MetadataField(MetadataFieldId(uuid)),
         EntityId::Dependency(DependencyId(uuid)),
+        EntityId::IoValue(IoValueId(uuid)),
     ]
     .into_iter()
     .find(|&id| project.get(id).is_some())
@@ -283,6 +337,8 @@ fn by_path(project: &Project, aliases: &Aliases, text: &str, kinds: &[Kind]) -> 
     {
         let system = |t: &str| resolve(project, aliases, t, &[Kind::System]);
         if let (Ok(EntityId::System(from)), Ok(EntityId::System(to))) = (system(from), system(to)) {
+            // Une référence n'est qu'un renvoi : la dépendance relie sa cible.
+            let (from, to) = (project.resolve(from), project.resolve(to));
             found.extend(
                 project
                     .dependencies()
@@ -379,6 +435,18 @@ fn path_matches(project: &Project, segments: &[String], kinds: &[Kind]) -> Vec<(
             out.extend(same.map(|p| (EntityId::Parameter(p.id), complete)));
         }
     }
+    if kinds.contains(&Kind::IoValue) {
+        for (owner, complete) in path_matches(project, owners, &[Kind::System]) {
+            let EntityId::System(owner) = owner else {
+                continue;
+            };
+            for direction in [IoDirection::Input, IoDirection::Output] {
+                let same = project.io_values(owner, direction).into_iter();
+                let same = same.filter(|v| is_named(&v.name, last));
+                out.extend(same.map(|v| (EntityId::IoValue(v.id), complete)));
+            }
+        }
+    }
     out
 }
 
@@ -442,6 +510,7 @@ pub mod tests {
             description: String::new(),
             spec: TypeSpec::default(),
             order: 0,
+            comment: String::new(),
         };
         let pay = Method {
             id: MethodId::new(),
@@ -449,6 +518,7 @@ pub mod tests {
             name: "pay".into(),
             description: String::new(),
             order: 0,
+            comment: String::new(),
         };
         let amount = Parameter {
             id: ParameterId::new(),
@@ -457,6 +527,7 @@ pub mod tests {
             description: String::new(),
             spec: TypeSpec::default(),
             order: 0,
+            comment: String::new(),
         };
         let layer = MetadataField {
             id: MetadataFieldId::new(),

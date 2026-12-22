@@ -20,6 +20,10 @@ pub enum Action {
     Cancel,
     NewSystem,
     NewClass,
+    /// Nouvelle action (genre de système), touche A.
+    NewOperation,
+    /// Menu de tous les nœuds qu'on peut créer ici.
+    NewMenu,
     Link,
     /// Dépendance suivante ou précédente de l'élément courant.
     NextEdge {
@@ -80,6 +84,8 @@ pub fn action(key: Key, m: Modifiers) -> Option<Action> {
         Key::Escape => Action::Cancel,
         Key::S => Action::NewSystem,
         Key::C => Action::NewClass,
+        Key::A => Action::NewOperation,
+        Key::N => Action::NewMenu,
         Key::D => Action::Link,
         Key::F => Action::Fit,
         Key::Menu => Action::Menu,
@@ -105,12 +111,17 @@ mod tests {
 
     #[test]
     fn letters_never_shadow_application_shortcuts() {
-        for key in [Key::S, Key::C, Key::D, Key::F, Key::L] {
+        for key in [Key::S, Key::C, Key::N, Key::D, Key::F, Key::L] {
             assert!(action(key, Modifiers::NONE).is_some());
             assert_eq!(action(key, Modifiers::COMMAND), None);
             assert_eq!(action(key, Modifiers::ALT), None);
         }
         assert_eq!(action(Key::Z, Modifiers::COMMAND), None);
+        assert_eq!(action(Key::A, Modifiers::NONE), Some(Action::NewOperation));
+        assert_eq!(action(Key::A, Modifiers::ALT), None);
+        // Ctrl+A garde « tout choisir », Ctrl+E l'export de l'application.
+        assert_eq!(action(Key::A, Modifiers::COMMAND), Some(Action::SelectAll));
+        assert_eq!(action(Key::E, Modifiers::COMMAND), None);
     }
 
     #[test]

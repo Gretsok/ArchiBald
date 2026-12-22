@@ -46,8 +46,11 @@ pub(crate) struct Index {
     pub outgoing: Links<SystemId, (SystemId, DependencyId)>,
     /// Système d'arrivée → dépendance.
     pub incoming: Links<SystemId, DependencyId>,
-    /// Classe → attributs, paramètres et retours de ce type.
+    /// Classe → attributs, paramètres, retours et entrées / sorties dont le type la vise.
     pub typed_by: Links<ClassId, EntityId>,
+    /// Système → références qui le visent.
+    pub references: Links<SystemId, SystemId>,
+    pub io_values: Links<SystemId, IoValueId>,
 }
 
 impl Index {
@@ -65,6 +68,9 @@ impl Index {
                 if let Some(parent) = e.parent {
                     self.child_systems.set(parent, e.id, present);
                 }
+                if let Some(target) = e.target {
+                    self.references.set(target, e.id, present);
+                }
             }
             Entity::MetadataField(e) => self.fields.set(e.owner, e.id, present),
             Entity::MetadataValue(e) => {
@@ -80,8 +86,13 @@ impl Index {
             Entity::Method(e) => self.methods.set(e.class, e.id, present),
             Entity::Parameter(e) => self.parameters.set(e.method, e.id, present),
             Entity::ReturnValue(_) => {}
+            Entity::IoValue(e) => self.io_values.set(e.owner, e.id, present),
         }
-        if let Some(class) = entity.type_spec().and_then(TypeSpec::class) {
+        for class in entity
+            .type_spec()
+            .map(TypeSpec::classes)
+            .unwrap_or_default()
+        {
             self.typed_by.set(class, entity.id(), present);
         }
     }

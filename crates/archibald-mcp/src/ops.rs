@@ -35,21 +35,136 @@ pub struct RawCommitArgs {
     pub confirm_cascade: bool,
 }
 
-/// Free text ("String", "Vec<u8>", "" for unspecified) or a class of the project.
+/// Free text ("String", "" for unspecified), a project class, or a collection of types:
+/// {"list": T} or {"map": {"key": K, "value": V}}, nested as needed.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(
     untagged,
-    expecting = "`type` must be free text (\"String\") or a project class ({\"class\": \"<reference>\"})"
+    expecting = "`type` must be free text (\"String\"), a project class ({\"class\": \"<reference>\"}), \
+                 a list ({\"list\": <type>}) or a map ({\"map\": {\"key\": <type>, \"value\": <type>}})"
 )]
 pub enum TypeInput {
     Text(String),
     Class(ClassType),
+    List(ListType),
+    Map(MapType),
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ClassType {
     pub class: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ListType {
+    pub list: Box<TypeInput>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MapType {
+    pub map: MapEntry,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MapEntry {
+    pub key: Box<TypeInput>,
+    pub value: Box<TypeInput>,
+}
+
+impl TypeInput {
+    /// Références de classes citées, à toute profondeur.
+    pub fn class_references(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut pending = vec![self];
+        while let Some(ty) = pending.pop() {
+            match ty {
+                Self::Text(_) => {}
+                Self::Class(c) => out.push(c.class.as_str()),
+                Self::List(l) => pending.push(&l.list),
+                Self::Map(m) => pending.extend([&*m.map.value, &*m.map.key]),
+            }
+        }
+        out
+    }
+}
+
+// Les genres n'ont pas de commentaire de documentation par variante : le schéma les répéterait à
+// chaque opération. Ils sont expliqués une fois, dans les consignes et la description de l'outil.
+
+/// Use the most specific kind; "standard" only when none fits.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SystemKindInput {
+    Standard,
+    Application,
+    External,
+    Action,
+    Task,
+    HttpEndpoint,
+    Reference,
+}
+
+/// "struct": data without behaviour; "enumeration": one value among a finite set, its
+/// attributes being its variants.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassKindInput {
+    Class,
+    Struct,
+    Enumeration,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum HttpMethodInput {
+    #[serde(rename = "unspecified")]
+    Unspecified,
+    #[serde(alias = "get")]
+    Get,
+    #[serde(alias = "post")]
+    Post,
+    #[serde(alias = "put")]
+    Put,
+    #[serde(alias = "patch")]
+    Patch,
+    #[serde(alias = "delete")]
+    Delete,
+    #[serde(alias = "head")]
+    Head,
+    #[serde(alias = "options")]
+    Options,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectionInput {
+    Input,
+    Output,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkKindInput {
+    Url,
+    LocalPath,
+}
+
+// Où en savoir plus sur le nœud.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LinkInput {
+    /// URL, or path relative to the folder of the project file.
+    pub target: String,
+    /// Optional text shown instead of the target.
+    #[serde(default)]
+    pub label: String,
+    /// Default: url if the target has a scheme, else local_path.
+    #[serde(default)]
+    pub kind: Option<LinkKindInput>,
 }
 
 /// How the value is held or passed.
@@ -69,6 +184,9 @@ pub struct NewAttribute {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Free notes in natural language.
+    #[serde(default)]
+    pub comment: String,
     #[serde(default, rename = "type")]
     pub ty: Option<TypeInput>,
     #[serde(default)]
@@ -78,6 +196,9 @@ pub struct NewAttribute {
 /// Same fields as an attribute.
 pub type NewParameter = NewAttribute;
 
+/// Same fields as an attribute.
+pub type NewIoValue = NewAttribute;
+
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
@@ -86,6 +207,8 @@ pub type NewParameter = NewAttribute;
 pub struct NewReturn {
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
     #[serde(default, rename = "type")]
     pub ty: Option<TypeInput>,
     #[serde(default)]
@@ -100,6 +223,8 @@ pub struct NewMethod {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub comment: String,
     /// In call order.
     #[serde(default)]
     pub parameters: Vec<NewParameter>,
@@ -108,12 +233,27 @@ pub struct NewMethod {
     pub returns: Option<NewReturn>,
 }
 
+/// Champs d'un système communs à la création et à la modification ; `None` : non donné.
+#[derive(Clone, Debug, Default)]
+pub struct SystemFields {
+    pub kind: Option<SystemKindInput>,
+    pub comment: Option<String>,
+    pub links: Option<Vec<LinkInput>>,
+    pub target: Option<String>,
+    pub input: Option<String>,
+    pub output: Option<String>,
+    pub schedule: Option<String>,
+    pub recurrence: Option<String>,
+    pub http_method: Option<HttpMethodInput>,
+    pub route: Option<String>,
+}
+
 // Les alias (`ref`) et les références sont expliqués une fois pour toutes dans la description de
 // l'outil : répétés à chaque opération, ils alourdiraient le schéma que l'IA garde en mémoire.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
-    /// Add a system (a group with one responsibility) inside another system.
+    /// Add a node inside a system. Every node of the graph is a system with a kind.
     CreateSystem {
         #[serde(default, rename = "ref")]
         alias: Option<String>,
@@ -121,14 +261,50 @@ pub enum Operation {
         #[serde(default)]
         parent: Option<String>,
         name: String,
+        /// Default: "reference" if `target` is given, else "standard".
+        #[serde(default)]
+        kind: Option<SystemKindInput>,
         /// Its responsibility, in a few words.
         #[serde(default)]
         description: String,
+        /// Free notes in natural language: details, constraints, rationale.
+        #[serde(default)]
+        comment: String,
+        #[serde(default)]
+        links: Vec<LinkInput>,
         /// The implementation must not use any dependency not declared from this system.
         #[serde(default)]
         strict_dependencies: bool,
+        /// Reference only: the system it stands for.
+        #[serde(default)]
+        target: Option<String>,
+        /// Action, task, HTTP endpoint: what it receives, in natural language.
+        #[serde(default)]
+        input: String,
+        /// Same, what it produces.
+        #[serde(default)]
+        output: String,
+        /// Typed input values, in order.
+        #[serde(default)]
+        inputs: Vec<NewIoValue>,
+        /// Typed output values, in order.
+        #[serde(default)]
+        outputs: Vec<NewIoValue>,
+        /// Task only: when it starts ("every night at 3 am", "at startup").
+        #[serde(default)]
+        schedule: String,
+        /// Task only: how it repeats ("every 5 minutes"); empty if it does not.
+        #[serde(default)]
+        recurrence: String,
+        /// HTTP endpoint only.
+        #[serde(default)]
+        http_method: Option<HttpMethodInput>,
+        /// HTTP endpoint only: "/orders/{id}".
+        #[serde(default)]
+        route: String,
     },
-    /// Change a system. The root can be renamed (it is the project name) but not moved.
+    /// Change a system; same fields as create_system. The root can only be renamed. Changing the
+    /// kind clears what the new kind does not have.
     UpdateSystem {
         target: String,
         /// Move the system, with its content, into this one.
@@ -137,31 +313,62 @@ pub enum Operation {
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        kind: Option<SystemKindInput>,
+        #[serde(default)]
         description: Option<String>,
         #[serde(default)]
+        comment: Option<String>,
+        /// The complete new list.
+        #[serde(default)]
+        links: Option<Vec<LinkInput>>,
+        #[serde(default)]
         strict_dependencies: Option<bool>,
+        /// New target of a reference.
+        #[serde(default)]
+        reference_target: Option<String>,
+        #[serde(default)]
+        input: Option<String>,
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        schedule: Option<String>,
+        #[serde(default)]
+        recurrence: Option<String>,
+        #[serde(default)]
+        http_method: Option<HttpMethodInput>,
+        #[serde(default)]
+        route: Option<String>,
     },
-    /// Add a class, optionally with all its attributes and methods.
+    /// Add a class, a struct or an enumeration to a standard system or an application, optionally
+    /// with all its attributes (variants for an enumeration) and methods.
     CreateClass {
         #[serde(default, rename = "ref")]
         alias: Option<String>,
         /// System that contains the class.
         system: String,
         name: String,
+        /// Default: "class".
+        #[serde(default)]
+        kind: Option<ClassKindInput>,
         #[serde(default)]
         description: String,
+        #[serde(default)]
+        comment: String,
+        #[serde(default)]
+        links: Vec<LinkInput>,
         /// The list is complete: the implementation must not add any.
         #[serde(default)]
         attributes_exhaustive: bool,
         /// Same as `attributes_exhaustive`, for the methods.
         #[serde(default)]
         methods_exhaustive: bool,
-        #[serde(default)]
+        /// For an enumeration: its variants, the optional type being the data each carries.
+        #[serde(default, alias = "variants")]
         attributes: Vec<NewAttribute>,
         #[serde(default)]
         methods: Vec<NewMethod>,
     },
-    /// Change a class. Its members have their own operations.
+    /// Change a class; same fields as create_class. Its members have their own operations.
     UpdateClass {
         target: String,
         /// Move the class into this system.
@@ -170,13 +377,20 @@ pub enum Operation {
         #[serde(default)]
         name: Option<String>,
         #[serde(default)]
+        kind: Option<ClassKindInput>,
+        #[serde(default)]
         description: Option<String>,
+        #[serde(default)]
+        comment: Option<String>,
+        /// The complete new list.
+        #[serde(default)]
+        links: Option<Vec<LinkInput>>,
         #[serde(default)]
         attributes_exhaustive: Option<bool>,
         #[serde(default)]
         methods_exhaustive: Option<bool>,
     },
-    /// Add an attribute at the end of a class.
+    /// Add an attribute (a variant, in an enumeration) at the end of a class.
     CreateAttribute {
         #[serde(default, rename = "ref")]
         alias: Option<String>,
@@ -184,6 +398,8 @@ pub enum Operation {
         name: String,
         #[serde(default)]
         description: String,
+        #[serde(default)]
+        comment: String,
         #[serde(default, rename = "type")]
         ty: Option<TypeInput>,
         #[serde(default)]
@@ -195,6 +411,8 @@ pub enum Operation {
         name: Option<String>,
         #[serde(default)]
         description: Option<String>,
+        #[serde(default)]
+        comment: Option<String>,
         #[serde(default, rename = "type")]
         ty: Option<TypeInput>,
         #[serde(default)]
@@ -211,6 +429,8 @@ pub enum Operation {
         name: String,
         #[serde(default)]
         description: String,
+        #[serde(default)]
+        comment: String,
         /// In call order.
         #[serde(default)]
         parameters: Vec<NewParameter>,
@@ -225,6 +445,8 @@ pub enum Operation {
         #[serde(default)]
         description: Option<String>,
         #[serde(default)]
+        comment: Option<String>,
+        #[serde(default)]
         index: Option<usize>,
     },
     /// Add a parameter at the end of a method.
@@ -235,6 +457,8 @@ pub enum Operation {
         name: String,
         #[serde(default)]
         description: String,
+        #[serde(default)]
+        comment: String,
         #[serde(default, rename = "type")]
         ty: Option<TypeInput>,
         #[serde(default)]
@@ -246,6 +470,8 @@ pub enum Operation {
         name: Option<String>,
         #[serde(default)]
         description: Option<String>,
+        #[serde(default)]
+        comment: Option<String>,
         #[serde(default, rename = "type")]
         ty: Option<TypeInput>,
         #[serde(default)]
@@ -258,15 +484,54 @@ pub enum Operation {
         method: String,
         #[serde(default)]
         description: Option<String>,
+        #[serde(default)]
+        comment: Option<String>,
         #[serde(default, rename = "type")]
         ty: Option<TypeInput>,
         #[serde(default)]
         passing: Option<PassingInput>,
     },
+    /// Add a typed input or output value at the end of those of an action, a task or an HTTP
+    /// endpoint.
+    CreateIoValue {
+        #[serde(default, rename = "ref")]
+        alias: Option<String>,
+        owner: String,
+        direction: DirectionInput,
+        name: String,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        comment: String,
+        #[serde(default, rename = "type")]
+        ty: Option<TypeInput>,
+        #[serde(default)]
+        passing: Option<PassingInput>,
+    },
+    /// Target: "Owner/Path/value name".
+    UpdateIoValue {
+        target: String,
+        #[serde(default)]
+        direction: Option<DirectionInput>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        comment: Option<String>,
+        #[serde(default, rename = "type")]
+        ty: Option<TypeInput>,
+        #[serde(default)]
+        passing: Option<PassingInput>,
+        /// Position among the values of the same direction.
+        #[serde(default)]
+        index: Option<usize>,
+    },
     /// Remove the return value of a method.
     DeleteReturn { method: String },
     /// Declare that system `from` uses system `to`. At most one per ordered pair; never between a
-    /// system and its own ancestor or descendant.
+    /// system and its own ancestor or descendant. A reference given as an end stands for its
+    /// target.
     CreateDependency {
         #[serde(default, rename = "ref")]
         alias: Option<String>,

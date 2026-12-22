@@ -2,12 +2,13 @@
 //! Faite une fois à l'échelle 1, elle reste identique à tous les zooms.
 
 use crate::{
-    content::{Body, ClassBody, MethodContent, NodeContent, SystemBody, Typed},
+    content::{Body, ClassBody, Io, MethodContent, NodeContent, Notes, SystemBody, Typed},
     geometry::snap_up,
+    glyph::Icon,
 };
-use archibald_core::{EntityId, Passing};
+use archibald_core::{ClassKind, EntityId, HttpMethod, Passing, SystemKind};
 use archibald_i18n::Lang;
-use egui::emath::{Vec2, vec2};
+use egui::emath::{Pos2, Rect, Vec2, pos2, vec2};
 
 /// Hauteur à laquelle une flèche de type vise l'entête d'une classe : le milieu de son nom.
 pub const CLASS_AIM: f32 = 20.0;
@@ -33,10 +34,17 @@ const CLASS_NAME: f32 = 15.0;
 pub enum Face {
     Sans,
     Medium,
+    /// Mise en valeur (demi-gras).
+    Strong,
+    /// Étiquette de genre : demi-gras, capitales, lettres un peu espacées.
+    Label,
     /// Noms des nœuds, dans la police des titres.
     Title,
     Mono,
 }
+
+/// Espacement des lettres d'une étiquette, en fraction du corps.
+pub const LABEL_SPACING: f32 = 0.06;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -44,6 +52,24 @@ pub enum Tone {
     Soft,
     /// Type défini dans le projet.
     Pencil,
+    /// Points d'entrée.
+    Entry,
+}
+
+/// Icône posée dans un nœud, en unités du graphe depuis son coin haut-gauche.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glyph {
+    pub icon: Icon,
+    pub rect: Rect,
+    pub tone: Tone,
+}
+
+/// Pastille pleine d'un point d'entrée, portant son icône.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pill {
+    pub center: Pos2,
+    pub radius: f32,
+    pub icon: Icon,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +103,8 @@ pub struct Line {
 pub enum Mark {
     /// Filet de séparation.
     Rule(f32),
+    /// Filet en tirets : ce qui suit est un résumé (entrée, sortie d'une action).
+    Dashed(f32),
     /// Fin d'une liste exhaustive.
     Closed(f32),
 }
@@ -96,6 +124,10 @@ pub struct NodeLayout {
     pub footer: f32,
     /// Une partie du texte n'a pas tenu.
     pub elided: bool,
+    pub glyphs: Vec<Glyph>,
+    pub pill: Option<Pill>,
+    /// Puce de la méthode d'un endpoint HTTP.
+    pub chip: Option<Rect>,
 }
 
 impl NodeLayout {
@@ -206,9 +238,81 @@ pub fn count(lang: Lang, one: &'static str, many: &'static str, n: usize) -> Str
 
 pub fn layout_node(node: &NodeContent, lang: Lang, m: &mut dyn Measure) -> NodeLayout {
     match &node.body {
-        Body::System(body) => layout_system(node, body, lang, m),
+        Body::System(body) => match body.kind {
+            SystemKind::Action => layout_action(node, body, lang, m),
+            SystemKind::Task | SystemKind::HttpEndpoint => layout_entry(node, body, lang, m),
+            SystemKind::Reference => layout_reference(body, lang, m),
+            SystemKind::Standard | SystemKind::Application | SystemKind::External => {
+                layout_system(node, body, lang, m)
+            }
+        },
         Body::Class(body) => layout_class(node, body, lang, m),
     }
+}
+
+/// Icône d'un genre de système ; aucune pour le système classique, la référence visuelle.
+pub fn system_icon(kind: SystemKind) -> Option<Icon> {
+    match kind {
+        SystemKind::Standard => None,
+        SystemKind::Application => Some(Icon::Application),
+        SystemKind::External => Some(Icon::External),
+        SystemKind::Action => Some(Icon::Action),
+        SystemKind::Task => Some(Icon::Task),
+        SystemKind::HttpEndpoint => Some(Icon::Endpoint),
+        SystemKind::Reference => Some(Icon::Reference),
+    }
+}
+
+pub fn class_icon(kind: ClassKind) -> Option<Icon> {
+    match kind {
+        ClassKind::Class => None,
+        ClassKind::Struct => Some(Icon::Struct),
+        ClassKind::Enumeration => Some(Icon::Enum),
+    }
+}
+
+/// Étiquette écrite d'un genre (clé de traduction), en capitales sur la carte.
+pub fn kind_label(kind: crate::content::Kind) -> Option<&'static str> {
+    use crate::content::Kind;
+    Some(match kind {
+        Kind::System(SystemKind::Standard) | Kind::Class(ClassKind::Class) => return None,
+        Kind::System(SystemKind::Application) => "node.kind_application",
+        Kind::System(SystemKind::External) => "node.kind_external",
+        Kind::System(SystemKind::Action) => "node.kind_action",
+        Kind::System(SystemKind::Task) => "node.kind_task",
+        Kind::System(SystemKind::HttpEndpoint) => "node.kind_endpoint",
+        Kind::System(SystemKind::Reference) => "node.kind_reference",
+        Kind::Class(ClassKind::Struct) => "node.kind_struct",
+        Kind::Class(ClassKind::Enumeration) => "node.kind_enum",
+    })
+}
+
+/// « GET », « POST »… ; rien pour une méthode non précisée.
+pub fn method_text(method: HttpMethod) -> Option<&'static str> {
+    Some(match method {
+        HttpMethod::Unspecified => return None,
+        HttpMethod::Get => "GET",
+        HttpMethod::Post => "POST",
+        HttpMethod::Put => "PUT",
+        HttpMethod::Patch => "PATCH",
+        HttpMethod::Delete => "DELETE",
+        HttpMethod::Head => "HEAD",
+        HttpMethod::Options => "OPTIONS",
+    })
+}
+
+/// Hauteur de la bande hachurée en tête d'un système externe.
+pub const BAND: f32 = 10.0;
+/// Profondeur de la pointe d'un point d'entrée, et marge de texte qu'elle prend à droite.
+pub const ARROW_DEPTH: f32 = 19.0;
+const ARROW_ROOM: f32 = 30.0;
+/// Corps des étiquettes de genre.
+const LABEL: f32 = 10.5;
+/// Actions montrées sur leur système, au plus.
+const MAX_ACTIONS: usize = 3;
+
+fn label_text(lang: Lang, kind: crate::content::Kind) -> Option<String> {
+    kind_label(kind).map(|key| lang.tr(key).to_uppercase())
 }
 
 fn layout_system(
@@ -217,20 +321,91 @@ fn layout_system(
     lang: Lang,
     m: &mut dyn Measure,
 ) -> NodeLayout {
+    let icon = system_icon(body.kind);
+    let lead = if icon.is_some() { 26.0 } else { 0.0 };
     let badge = if body.strict { BADGE + 8.0 } else { 0.0 };
-    let name_width = m.width(&node.name, Face::Title, SYSTEM_NAME) + 2.0 * SYSTEM_PAD + badge + 2.0;
+    let name_width =
+        m.width(&node.name, Face::Title, SYSTEM_NAME) + 2.0 * SYSTEM_PAD + lead + badge + 2.0;
+    let mut inside = Vec::new();
+    if body.systems > 0 {
+        inside.push(count(
+            lang,
+            "canvas.system_one",
+            "canvas.system_many",
+            body.systems,
+        ));
+    }
+    if body.classes > 0 {
+        inside.push(count(
+            lang,
+            "canvas.class_one",
+            "canvas.class_many",
+            body.classes,
+        ));
+    }
+    if !body.actions.is_empty() {
+        let (one, many) = ("node.action_one", "node.action_many");
+        inside.push(count(lang, one, many, body.actions.len()));
+    }
+    if body.references > 0 {
+        let (one, many) = ("node.reference_one", "node.reference_many");
+        inside.push(count(lang, one, many, body.references));
+    }
+    if inside.is_empty() && body.entry_points == 0 {
+        inside.push(lang.tr("canvas.nothing_inside").to_owned());
+    }
+    if !body.externals.is_empty() {
+        let n = body.externals.len();
+        inside.push(count(
+            lang,
+            "canvas.external_one",
+            "canvas.external_many",
+            n,
+        ));
+    }
+    let notes = indicators_width(&node.notes, m);
+    let entries = (body.entry_points > 0).then(|| {
+        let (one, many) = ("node.entry_point_one", "node.entry_point_many");
+        let text = count(lang, one, many, body.entry_points);
+        let width = 16.0 + m.width(&text, Face::Strong, 12.0);
+        (text, width)
+    });
+    let reserved = notes + entries.as_ref().map_or(0.0, |(_, w)| w + 14.0);
+    // Le pied élargit la carte s'il le faut, sans dépasser la largeur des plus longs noms.
+    let inside = inside.join("  ·  ");
+    let footer = m.width(&inside, Face::Sans, 12.0) + reserved + 2.0 * SYSTEM_PAD;
+    // Au-delà, les points d'entrée prennent leur propre ligne : un nombre coupé ne dit plus rien.
+    let two_lines = entries.is_some() && !inside.is_empty() && footer > SYSTEM_WIDTH.1;
+    let reserved = if two_lines { notes } else { reserved };
     let comfortable = if node.description.len() > 60 {
         240.0
     } else {
         SYSTEM_WIDTH.0
     };
+    let comfortable = comfortable.max(footer.min(SYSTEM_WIDTH.1));
     let width = snap_up(name_width.clamp(comfortable, SYSTEM_WIDTH.1));
     let inner = width - 2.0 * SYSTEM_PAD;
-    let mut page = Page::new(SYSTEM_PAD, SYSTEM_TOP);
+    let top = if body.kind == SystemKind::External {
+        SYSTEM_TOP + BAND
+    } else {
+        SYSTEM_TOP
+    };
+    let mut page = Page::new(SYSTEM_PAD, top);
 
-    let (name, cut) = wrap(&node.name, Face::Title, SYSTEM_NAME, inner - badge, 2, m);
+    if let Some(icon) = icon {
+        let size = 18.0;
+        let at = pos2(SYSTEM_PAD, top + (SYSTEM_NAME_LINE - size) / 2.0);
+        page.glyph(icon, at, size, Tone::Ink);
+        page.x += lead;
+    }
+    let room = inner - badge - lead;
+    let (name, cut) = wrap(&node.name, Face::Title, SYSTEM_NAME, room, 2, m);
     let line = SYSTEM_NAME_LINE;
     page.paragraph(name, cut, Face::Title, Tone::Ink, SYSTEM_NAME, line);
+    if let Some(label) = label_text(lang, node.kind()) {
+        page.text(label, Face::Label, Tone::Soft, LABEL, 15.0);
+    }
+    page.x = SYSTEM_PAD;
     if !node.description.is_empty() {
         page.y += 4.0;
         let (text, cut) = wrap(&node.description, Face::Sans, 13.0, inner, 3, m);
@@ -258,47 +433,368 @@ fn layout_system(
             page.text(format!("+{hidden}"), Face::Sans, Tone::Soft, 12.0, 18.0);
         }
     }
+    if !body.actions.is_empty() {
+        page.y += 10.0;
+        page.out.marks.push(Mark::Rule(page.y));
+        page.y += 6.0;
+        for name in body.actions.iter().take(MAX_ACTIONS) {
+            let at = pos2(SYSTEM_PAD, page.y + 3.0);
+            page.glyph(Icon::Action, at, 12.0, Tone::Soft);
+            let (name, cut) = elide(name, Face::Sans, 12.5, inner - 18.0, m);
+            page.out.elided |= cut;
+            page.x = SYSTEM_PAD + 18.0;
+            page.text(name, Face::Sans, Tone::Ink, 12.5, 18.0);
+            page.x = SYSTEM_PAD;
+        }
+        let hidden = body.actions.len().saturating_sub(MAX_ACTIONS);
+        if hidden > 0 {
+            let (one, many) = ("node.more_actions_one", "node.more_actions_many");
+            page.text(
+                count(lang, one, many, hidden),
+                Face::Sans,
+                Tone::Soft,
+                12.0,
+                18.0,
+            );
+        }
+    }
 
-    let mut inside = Vec::new();
-    if body.systems > 0 {
-        inside.push(count(
-            lang,
-            "canvas.system_one",
-            "canvas.system_many",
-            body.systems,
-        ));
-    }
-    if body.classes > 0 {
-        inside.push(count(
-            lang,
-            "canvas.class_one",
-            "canvas.class_many",
-            body.classes,
-        ));
-    }
-    if inside.is_empty() {
-        inside.push(lang.tr("canvas.nothing_inside").to_owned());
-    }
-    if !body.externals.is_empty() {
-        let n = body.externals.len();
-        inside.push(count(
-            lang,
-            "canvas.external_one",
-            "canvas.external_many",
-            n,
-        ));
-    }
     const FOOT: f32 = 16.0;
     const ABOVE_RULE: f32 = 10.0;
     const BELOW_RULE: f32 = 8.0;
-    let height = snap_up(page.y + ABOVE_RULE + BELOW_RULE + FOOT + SYSTEM_BOTTOM);
-    page.y = height - SYSTEM_BOTTOM - FOOT;
+    const LINE: f32 = 18.0;
+    let extra = if two_lines { LINE } else { 0.0 };
+    let height = snap_up(page.y + ABOVE_RULE + BELOW_RULE + extra + FOOT + SYSTEM_BOTTOM);
+    page.y = height - SYSTEM_BOTTOM - FOOT - extra;
     page.out.marks.push(Mark::Rule(page.y - BELOW_RULE));
     page.out.footer = page.y - BELOW_RULE;
-    let (text, _) = elide(&inside.join("  ·  "), Face::Sans, 12.0, inner, m);
-    page.text(text, Face::Sans, Tone::Soft, 12.0, FOOT);
+    let (text, _) = elide(&inside, Face::Sans, 12.0, inner - reserved, m);
+    let beside = match text.is_empty() || two_lines {
+        true => 0.0,
+        false => m.width(&text, Face::Sans, 12.0) + 14.0,
+    };
+    let entries_y = page.y;
+    page.y += extra;
+    let y = page.y;
+    if !text.is_empty() {
+        page.text(text, Face::Sans, Tone::Soft, 12.0, FOOT);
+    }
+    if let Some((text, _)) = entries {
+        // Le seul emploi de la couleur des points d'entrée hors d'eux : leur nombre.
+        let x = SYSTEM_PAD + beside;
+        page.glyph(Icon::Endpoint, pos2(x, entries_y + 2.0), 12.0, Tone::Entry);
+        let room = inner - beside - 16.0 - if two_lines { 0.0 } else { notes };
+        let (text, _) = elide(&text, Face::Strong, 12.0, room, m);
+        page.line_at(
+            x + 16.0,
+            entries_y,
+            text,
+            Face::Strong,
+            Tone::Entry,
+            12.0,
+            FOOT,
+        );
+    }
+    page.indicators(&node.notes, width - SYSTEM_PAD, y, FOOT, m);
     page.out.size = vec2(width, height);
     page.out
+}
+
+/// Place prise par les indicateurs (commentaire, liens) d'un nœud.
+fn indicators_width(notes: &Notes, m: &mut dyn Measure) -> f32 {
+    let mut width = 0.0;
+    if notes.comment {
+        width += 14.0 + 8.0;
+    }
+    if notes.links > 0 {
+        width += 14.0 + 3.0 + m.width(&notes.links.to_string(), Face::Sans, 12.0) + 8.0;
+    }
+    width
+}
+
+/// Marge gauche des cartes d'action, de point d'entrée et de référence.
+const LEAF_PAD: f32 = 16.0;
+const LEAF_TOP: f32 = 14.0;
+/// Colonne des intitulés « → entrée », « ← sortie ».
+const IO_LABEL: f32 = 54.0;
+const IO_TEXT: usize = 60;
+
+fn layout_action(
+    node: &NodeContent,
+    body: &SystemBody,
+    lang: Lang,
+    m: &mut dyn Measure,
+) -> NodeLayout {
+    const NAME: f32 = 14.0;
+    const MONO: f32 = 11.5;
+    let lead = 24.0;
+    let labels = [
+        format!("→ {}", lang.tr("node.input")),
+        format!("← {}", lang.tr("node.output")),
+    ];
+    // La colonne des intitulés s'élargit pour une langue aux mots plus longs.
+    let column = labels.iter().map(|l| m.width(l, Face::Sans, 12.0) + 8.0);
+    let column = column.fold(IO_LABEL, f32::max).min(90.0);
+    let mut widest = m.width(&node.name, Face::Title, NAME) + lead;
+    for io in [&body.input, &body.output] {
+        let spans = io_spans(io, lang);
+        widest = widest.max(column + width_of(&spans, MONO, m));
+    }
+    let width = snap_up((widest + 2.0 * LEAF_PAD + 2.0).clamp(220.0, 300.0));
+    let inner = width - 2.0 * LEAF_PAD;
+    let mut page = Page::new(LEAF_PAD, LEAF_TOP);
+    page.glyph(
+        Icon::Action,
+        pos2(LEAF_PAD, LEAF_TOP + 2.0),
+        16.0,
+        Tone::Ink,
+    );
+    page.x += lead;
+    let (name, cut) = wrap(&node.name, Face::Title, NAME, inner - lead, 2, m);
+    page.paragraph(name, cut, Face::Title, Tone::Ink, NAME, 20.0);
+    page.x = LEAF_PAD;
+    if !node.description.is_empty() {
+        page.y += 2.0;
+        let (text, cut) = wrap(&node.description, Face::Sans, 12.0, inner, 2, m);
+        page.paragraph(text, cut, Face::Sans, Tone::Soft, 12.0, 17.0);
+    }
+    page.y += 8.0;
+    page.out.marks.push(Mark::Dashed(page.y));
+    page.y += 7.0;
+    for (label, io) in labels.into_iter().zip([&body.input, &body.output]) {
+        let (label, _) = elide(&label, Face::Sans, 12.0, column - 4.0, m);
+        let y = page.y;
+        page.line_at(LEAF_PAD, y, label, Face::Sans, Tone::Soft, 12.0, 18.0);
+        let x = LEAF_PAD + column;
+        let room = inner - column;
+        if io.is_empty() {
+            page.line_at(x, y, "—".into(), Face::Sans, Tone::Soft, 12.0, 18.0);
+            page.y += 18.0;
+            continue;
+        }
+        if !io.values.is_empty() {
+            let (spans, cut) = elide_spans(io_spans(io, lang), MONO, room, m);
+            page.out.elided |= cut;
+            page.out.lines.push(Line {
+                x,
+                y: page.y,
+                size: MONO,
+                height: 18.0,
+                spans,
+            });
+            let middle = page.y + 9.0;
+            (page.out.anchors).extend(io.values.iter().map(|v| (v.id, middle)));
+            page.y += 18.0;
+        }
+        if !io.text.is_empty() {
+            let short: String = io.text.chars().take(IO_TEXT).collect();
+            let (text, cut) = elide(&short, Face::Sans, 12.0, room, m);
+            page.out.elided |= cut || short.len() < io.text.len();
+            page.line_at(x, page.y, text, Face::Sans, Tone::Soft, 12.0, 18.0);
+            page.y += 18.0;
+        }
+    }
+    finish_leaf(&mut page, &node.notes, width, LEAF_PAD, m);
+    page.out
+}
+
+/// Valeurs typées d'une entrée ou d'une sortie, séparées par des virgules.
+fn io_spans(io: &Io, lang: Lang) -> Vec<Span> {
+    let mut spans = Vec::new();
+    for (i, value) in io.values.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::new(", ", Face::Mono, Tone::Soft));
+        }
+        typed_spans(value, lang, &mut spans);
+    }
+    spans
+}
+
+/// Pied d'une petite carte : ses indicateurs, puis la marge du bas.
+fn finish_leaf(page: &mut Page, notes: &Notes, width: f32, right: f32, m: &mut dyn Measure) {
+    if notes.any() {
+        page.y += 2.0;
+        page.indicators(notes, width - right, page.y, 16.0, m);
+        page.y += 16.0;
+    }
+    page.out.size = vec2(width, snap_up(page.y + 12.0));
+}
+
+fn layout_entry(
+    node: &NodeContent,
+    body: &SystemBody,
+    lang: Lang,
+    m: &mut dyn Measure,
+) -> NodeLayout {
+    const NAME: f32 = 14.0;
+    const PILL: f32 = 24.0;
+    let endpoint = body.kind == SystemKind::HttpEndpoint;
+    let method = method_text(body.method).filter(|_| endpoint);
+    let route = if body.route.is_empty() {
+        "/"
+    } else {
+        body.route.as_str()
+    };
+    let chip = method.map_or(0.0, |text| m.width(text, Face::Mono, 12.0) + 14.0);
+    let mut widest = m.width(&node.name, Face::Title, NAME);
+    if endpoint {
+        widest = widest.max(chip + 8.0 + m.width(route, Face::Mono, 13.0));
+    }
+    let width = snap_up((widest + LEAF_PAD + ARROW_ROOM + 2.0).clamp(240.0, 320.0));
+    let inner = width - LEAF_PAD - ARROW_ROOM;
+    let mut page = Page::new(LEAF_PAD, LEAF_TOP);
+    let icon = if endpoint { Icon::Endpoint } else { Icon::Task };
+    page.out.pill = Some(Pill {
+        center: pos2(LEAF_PAD + PILL / 2.0, LEAF_TOP + PILL / 2.0),
+        radius: PILL / 2.0,
+        icon,
+    });
+    if let Some(label) = label_text(lang, node.kind()) {
+        let x = LEAF_PAD + PILL + 8.0;
+        let (label, _) = elide(&label, Face::Label, LABEL, inner - PILL - 8.0, m);
+        let y = LEAF_TOP + (PILL - 15.0) / 2.0;
+        page.line_at(x, y, label, Face::Label, Tone::Entry, LABEL, 15.0);
+    }
+    page.y = LEAF_TOP + PILL + 8.0;
+    if endpoint {
+        let mut x = LEAF_PAD;
+        if let Some(text) = method {
+            let rect = Rect::from_min_size(pos2(x, page.y), vec2(chip, 20.0));
+            page.out.chip = Some(rect);
+            page.line_at(
+                x + 7.0,
+                page.y,
+                text.into(),
+                Face::Mono,
+                Tone::Ink,
+                12.0,
+                20.0,
+            );
+            x += chip + 8.0;
+        }
+        let room = inner - (x - LEAF_PAD);
+        let (route, cut) = elide(route, Face::Mono, 13.0, room, m);
+        page.out.elided |= cut;
+        page.line_at(x, page.y, route, Face::Mono, Tone::Ink, 13.0, 20.0);
+        page.y += 26.0;
+    }
+    let (name, cut) = wrap(&node.name, Face::Title, NAME, inner, 2, m);
+    page.paragraph(name, cut, Face::Title, Tone::Ink, NAME, 20.0);
+    if !endpoint {
+        page.y += 2.0;
+        for (icon, text) in [
+            (Icon::Calendar, &body.schedule),
+            (Icon::Loop, &body.recurrence),
+        ] {
+            if text.is_empty() {
+                continue;
+            }
+            page.glyph(icon, pos2(LEAF_PAD, page.y + 3.0), 12.0, Tone::Soft);
+            let (text, cut) = elide(text, Face::Sans, 12.0, inner - 18.0, m);
+            page.out.elided |= cut;
+            page.line_at(
+                LEAF_PAD + 18.0,
+                page.y,
+                text,
+                Face::Sans,
+                Tone::Soft,
+                12.0,
+                18.0,
+            );
+            page.y += 18.0;
+        }
+    }
+    if !node.description.is_empty() {
+        page.y += 2.0;
+        let (text, cut) = wrap(&node.description, Face::Sans, 12.0, inner, 2, m);
+        page.paragraph(text, cut, Face::Sans, Tone::Soft, 12.0, 17.0);
+    }
+    finish_leaf(&mut page, &node.notes, width, ARROW_ROOM, m);
+    page.out
+}
+
+fn layout_reference(body: &SystemBody, lang: Lang, m: &mut dyn Measure) -> NodeLayout {
+    const NAME: f32 = 15.0;
+    let empty = crate::content::Aim {
+        target: None,
+        name: String::new(),
+        kind: SystemKind::Standard,
+        path: Vec::new(),
+    };
+    let aim = body.reference.as_ref().unwrap_or(&empty);
+    let missing = aim.target.is_none();
+    let name = if missing {
+        lang.tr("node.reference_missing").to_owned()
+    } else {
+        aim.name.clone()
+    };
+    let icon = system_icon(aim.kind).filter(|_| !missing);
+    let lead = if icon.is_some() { 18.0 } else { 0.0 };
+    let widest = m.width(&name, Face::Title, NAME) + lead;
+    let width = snap_up((widest + 2.0 * LEAF_PAD + 2.0).clamp(220.0, 280.0));
+    let inner = width - 2.0 * LEAF_PAD;
+    let mut page = Page::new(LEAF_PAD, LEAF_TOP);
+    page.glyph(
+        Icon::Reference,
+        pos2(LEAF_PAD, LEAF_TOP + 1.0),
+        14.0,
+        Tone::Soft,
+    );
+    let label = lang.tr("node.kind_reference").to_uppercase();
+    page.line_at(
+        LEAF_PAD + 20.0,
+        LEAF_TOP,
+        label,
+        Face::Label,
+        Tone::Soft,
+        LABEL,
+        16.0,
+    );
+    page.y = LEAF_TOP + 22.0;
+    if let Some(icon) = icon {
+        page.glyph(icon, pos2(LEAF_PAD, page.y + 4.0), 12.0, Tone::Ink);
+        page.x += lead;
+    }
+    let tone = if missing { Tone::Soft } else { Tone::Ink };
+    let (lines, cut) = wrap(&name, Face::Title, NAME, inner - lead, 2, m);
+    page.paragraph(lines, cut, Face::Title, tone, NAME, 20.0);
+    page.x = LEAF_PAD;
+    if !aim.path.is_empty() {
+        let path = aim.path.join(" › ");
+        let (path, cut) = elide_start(&path, Face::Sans, 12.0, inner, m);
+        page.out.elided |= cut;
+        page.text(path, Face::Sans, Tone::Soft, 12.0, 17.0);
+    }
+    page.y += 6.0;
+    let hint = lang.tr("node.reference_hint");
+    let (hint, _) = elide(hint, Face::Sans, 11.5, inner, m);
+    page.text(hint, Face::Sans, Tone::Soft, 11.5, 16.0);
+    page.out.size = vec2(width, snap_up(page.y + 12.0));
+    page.out
+}
+
+/// Comme [`elide`], mais garde la fin : « … › Finances › Comptabilité ».
+pub fn elide_start(
+    text: &str,
+    face: Face,
+    size: f32,
+    max: f32,
+    m: &mut dyn Measure,
+) -> (String, bool) {
+    if m.width(text, face, size) <= max {
+        return (text.to_owned(), false);
+    }
+    let mut room = max - m.advance(face, '…') * size;
+    let mut kept = Vec::new();
+    for c in text.chars().rev() {
+        room -= m.advance(face, c) * size;
+        if room < 0.0 {
+            break;
+        }
+        kept.push(c);
+    }
+    let tail: String = kept.into_iter().rev().collect();
+    (format!("…{}", tail.trim_start()), true)
 }
 
 fn layout_class(
@@ -309,43 +805,72 @@ fn layout_class(
 ) -> NodeLayout {
     const MONO: f32 = 12.0;
     let limit = CLASS_WIDTH.1 - 2.0 * CLASS_PAD;
+    let variants = body.kind == ClassKind::Enumeration;
     let mut attributes = Vec::new();
     for attribute in &body.attributes {
         let mut spans = Vec::new();
-        typed_spans(attribute, lang, &mut spans);
+        if variants {
+            variant_spans(attribute, &mut spans);
+        } else {
+            typed_spans(attribute, lang, &mut spans);
+        }
         attributes.push(Row {
             spans,
             row: attribute.id,
             anchors: vec![attribute.id],
+            comment: attribute.comment,
         });
     }
+    // Une structure ou une énumération n'a pas de comportement propre.
+    let with_methods = body.kind == ClassKind::Class;
     let mut methods = Vec::new();
-    for method in &body.methods {
-        method_rows(method, lang, limit, MONO, m, &mut methods);
+    if with_methods {
+        for method in &body.methods {
+            method_rows(method, lang, limit, MONO, m, &mut methods);
+        }
     }
+    let icon = class_icon(body.kind);
+    let lead = if icon.is_some() { 22.0 } else { 0.0 };
+    let label = label_text(lang, node.kind());
+    let label_width = label
+        .as_ref()
+        .map_or(0.0, |l| m.width(l, Face::Label, LABEL) + 10.0);
 
-    let mut widest = m.width(&node.name, Face::Title, CLASS_NAME);
+    let mut widest = m.width(&node.name, Face::Title, CLASS_NAME) + lead + label_width;
     for row in attributes.iter().chain(&methods) {
-        widest = widest.max(width_of(&row.spans, MONO, m));
+        let comment = if row.comment { 16.0 } else { 0.0 };
+        widest = widest.max(width_of(&row.spans, MONO, m) + comment);
     }
     // Deux unités de jeu : l'avance des caractères varie un peu selon la taille dessinée.
     let width = snap_up((widest + 2.0 * CLASS_PAD + 2.0).clamp(CLASS_WIDTH.0, CLASS_WIDTH.1));
     let inner = width - 2.0 * CLASS_PAD;
     let mut page = Page::new(CLASS_PAD, CLASS_TOP);
 
-    let (name, cut) = elide(&node.name, Face::Title, CLASS_NAME, inner, m);
+    if let Some(icon) = icon {
+        page.glyph(icon, pos2(CLASS_PAD, CLASS_TOP + 2.0), 16.0, Tone::Ink);
+    }
+    if let Some(label) = label {
+        let x = width - CLASS_PAD - label_width + 10.0;
+        let y = CLASS_TOP + 2.5;
+        page.line_at(x, y, label, Face::Label, Tone::Soft, LABEL, 15.0);
+    }
+    let room = (inner - lead - label_width).max(inner * 0.4);
+    let (name, cut) = elide(&node.name, Face::Title, CLASS_NAME, room, m);
     page.out.elided |= cut;
+    page.x += lead;
     page.text(name, Face::Title, Tone::Ink, CLASS_NAME, 20.0);
+    page.x = CLASS_PAD;
     if !node.description.is_empty() {
         let (text, cut) = wrap(&node.description, Face::Sans, 12.0, inner, 2, m);
         page.paragraph(text, cut, Face::Sans, Tone::Soft, 12.0, 16.0);
     }
     page.y += 8.0;
     page.out.header = page.y;
-    let sections = [
-        (attributes, body.attributes_exhaustive),
-        (methods, body.methods_exhaustive),
-    ];
+    let mut sections = vec![(attributes, body.attributes_exhaustive)];
+    if with_methods {
+        sections.push((methods, body.methods_exhaustive));
+    }
+    let last_closed = sections.last().is_some_and(|(_, closed)| *closed);
     for (i, (rows, closed)) in sections.into_iter().enumerate() {
         if i > 0 {
             page.out.marks.push(Mark::Rule(page.y));
@@ -353,9 +878,14 @@ fn layout_class(
         page.y += 6.0;
         let empty = rows.is_empty();
         for row in rows {
-            let (spans, cut) = elide_spans(row.spans, MONO, inner, m);
+            let comment = if row.comment { 16.0 } else { 0.0 };
+            let (spans, cut) = elide_spans(row.spans, MONO, inner - comment, m);
             page.out.elided |= cut;
             let top = page.y;
+            if row.comment {
+                let x = CLASS_PAD + width_of(&spans, MONO, m) + 4.0;
+                page.glyph(Icon::Comment, pos2(x, top + 3.0), 12.0, Tone::Soft);
+            }
             page.line(spans, MONO, MEMBER_LINE);
             match page.out.rows.last_mut() {
                 // Les lignes d'une même méthode forment une seule bande.
@@ -379,9 +909,14 @@ fn layout_class(
             page.y += 5.0;
         }
     }
+    if node.notes.any() {
+        page.indicators(&node.notes, width - CLASS_PAD, page.y, 16.0, m);
+        page.y += 16.0 + 8.0;
+    }
     let height = snap_up(page.y);
     // Le dernier filet suit l'arrondi de la hauteur, pour rester à égale distance du bord.
-    if body.methods_exhaustive
+    if last_closed
+        && !node.notes.any()
         && let Some(Mark::Closed(y)) = page.out.marks.last_mut()
     {
         *y = height - 8.0;
@@ -394,6 +929,26 @@ struct Row {
     spans: Vec<Span>,
     row: EntityId,
     anchors: Vec<EntityId>,
+    comment: bool,
+}
+
+/// Variante d'une énumération : `| Expédiée(Colis)`.
+fn variant_spans(typed: &Typed, out: &mut Vec<Span>) {
+    out.push(Span::new("| ", Face::Mono, Tone::Soft));
+    out.push(Span::new(&typed.name, Face::Mono, Tone::Ink));
+    if typed.ty.is_empty() {
+        return;
+    }
+    out.push(Span::new("(", Face::Mono, Tone::Soft));
+    type_spans(typed, out);
+    out.push(Span::new(")", Face::Mono, Tone::Soft));
+}
+
+fn type_spans(typed: &Typed, out: &mut Vec<Span>) {
+    for (text, class) in &typed.ty {
+        let tone = if *class { Tone::Pencil } else { Tone::Soft };
+        out.push(Span::new(text, Face::Mono, tone));
+    }
 }
 
 fn typed_spans(typed: &Typed, lang: Lang, out: &mut Vec<Span>) {
@@ -413,12 +968,7 @@ fn typed_spans(typed: &Typed, lang: Lang, out: &mut Vec<Span>) {
         lead.push(' ');
     }
     out.push(Span::new(lead, Face::Mono, Tone::Soft));
-    let tone = if typed.in_project {
-        Tone::Pencil
-    } else {
-        Tone::Soft
-    };
-    out.push(Span::new(&typed.ty, Face::Mono, tone));
+    type_spans(typed, out);
 }
 
 /// La signature sur une ligne si elle tient, sinon un paramètre par ligne.
@@ -451,6 +1001,7 @@ fn method_rows(
             spans,
             row: method.id,
             anchors: parameters.chain(returned).collect(),
+            comment: false,
         });
         return;
     }
@@ -459,6 +1010,7 @@ fn method_rows(
             spans,
             row: method.id,
             anchors,
+            comment: false,
         });
     };
     row(vec![name, punctuation("(")], Vec::new());
@@ -543,6 +1095,56 @@ impl Page {
         self.line(vec![Span::new(text, face, tone)], size, height);
     }
 
+    /// Une ligne posée à un endroit précis, sans avancer le curseur.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "une ligne de texte, tout simplement"
+    )]
+    fn line_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: String,
+        face: Face,
+        tone: Tone,
+        size: f32,
+        height: f32,
+    ) {
+        self.out.lines.push(Line {
+            x,
+            y,
+            size,
+            height,
+            spans: vec![Span::new(text, face, tone)],
+        });
+    }
+
+    fn glyph(&mut self, icon: Icon, at: Pos2, size: f32, tone: Tone) {
+        let rect = Rect::from_min_size(at, Vec2::splat(size));
+        self.out.glyphs.push(Glyph { icon, rect, tone });
+    }
+
+    /// Indicateurs (commentaire, liens) alignés à droite sur `right`, dans une ligne de hauteur
+    /// `height` commençant en `y`.
+    fn indicators(&mut self, notes: &Notes, right: f32, y: f32, height: f32, m: &mut dyn Measure) {
+        const SIZE: f32 = 14.0;
+        let mut x = right;
+        let top = y + (height - SIZE) / 2.0;
+        if notes.links > 0 {
+            let n = notes.links.to_string();
+            let width = m.width(&n, Face::Sans, 12.0);
+            x -= width;
+            self.line_at(x, y, n, Face::Sans, Tone::Soft, 12.0, height);
+            x -= 3.0 + SIZE;
+            self.glyph(Icon::Link, pos2(x, top), SIZE, Tone::Soft);
+            x -= 8.0;
+        }
+        if notes.comment {
+            x -= SIZE;
+            self.glyph(Icon::Comment, pos2(x, top), SIZE, Tone::Soft);
+        }
+    }
+
     fn paragraph(
         &mut self,
         lines: Vec<String>,
@@ -584,7 +1186,8 @@ pub(crate) mod tests {
             name: name.into(),
             description: description.into(),
             position: Position::default(),
-            body: Body::System(body),
+            body: Body::System(Box::new(body)),
+            notes: Notes::default(),
         };
         layout_node(&node, Lang::Fr, &mut Fixed)
     }
@@ -596,6 +1199,7 @@ pub(crate) mod tests {
             description: String::new(),
             position: Position::default(),
             body: Body::Class(body),
+            notes: Notes::default(),
         };
         layout_node(&node, Lang::Fr, &mut Fixed)
     }
@@ -604,9 +1208,13 @@ pub(crate) mod tests {
         Typed {
             id,
             name: name.into(),
-            ty: ty.into(),
-            in_project: false,
+            ty: if ty.is_empty() {
+                Vec::new()
+            } else {
+                vec![(ty.into(), false)]
+            },
             passing: Passing::Unspecified,
+            comment: false,
         }
     }
 
@@ -740,5 +1348,254 @@ pub(crate) mod tests {
             assert!(line.x + width <= layout.size.x - CLASS_PAD + 0.1);
         }
         assert!(layout.elided);
+    }
+
+    fn glyphs(layout: &NodeLayout) -> Vec<Icon> {
+        layout.glyphs.iter().map(|g| g.icon).collect()
+    }
+
+    #[test]
+    fn a_classic_system_has_neither_icon_nor_label() {
+        let layout = system("Paiement", "", SystemBody::default());
+        assert!(layout.glyphs.is_empty());
+        assert_eq!(texts(&layout), ["Paiement", "Vide"]);
+    }
+
+    #[test]
+    fn an_application_wears_its_icon_label_and_entry_point_count() {
+        let body = SystemBody {
+            kind: SystemKind::Application,
+            systems: 4,
+            entry_points: 3,
+            ..SystemBody::default()
+        };
+        let layout = system("Boutique", "", body);
+        assert_eq!(glyphs(&layout), [Icon::Application, Icon::Endpoint]);
+        assert_eq!(
+            texts(&layout),
+            ["Boutique", "APPLICATION", "4 systèmes", "3 points d'entrée"]
+        );
+        let entry = &layout.lines[3].spans[0];
+        assert_eq!((entry.tone, entry.face), (Tone::Entry, Face::Strong));
+    }
+
+    #[test]
+    fn a_long_footer_takes_a_second_line_instead_of_being_cut() {
+        let body = SystemBody {
+            kind: SystemKind::Application,
+            systems: 12,
+            classes: 14,
+            references: 3,
+            entry_points: 25,
+            ..SystemBody::default()
+        };
+        let layout = system("Boutique", "", body);
+        let shown = texts(&layout);
+        assert!(shown.contains(&"12 systèmes  ·  14 classes  ·  3 renvois".to_owned()));
+        assert!(shown.contains(&"25 points d'entrée".to_owned()));
+        for line in &layout.lines {
+            assert!(line.y + line.height <= layout.size.y - SYSTEM_BOTTOM + 0.01);
+        }
+    }
+
+    #[test]
+    fn a_system_with_only_entry_points_is_not_empty() {
+        let body = SystemBody {
+            entry_points: 1,
+            ..SystemBody::default()
+        };
+        let layout = system("Outils", "", body);
+        assert_eq!(texts(&layout), ["Outils", "1 point d'entrée"]);
+    }
+
+    #[test]
+    fn a_system_shows_three_actions_at_most_then_how_many_more() {
+        let actions = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+        let body = SystemBody {
+            actions,
+            ..SystemBody::default()
+        };
+        let layout = system("Panier", "", body);
+        assert_eq!(
+            texts(&layout),
+            ["Panier", "a", "b", "c", "+ 2 autres actions", "5 actions"]
+        );
+        assert_eq!(glyphs(&layout), [Icon::Action; 3]);
+    }
+
+    #[test]
+    fn an_external_system_leaves_room_for_its_band() {
+        let body = SystemBody {
+            kind: SystemKind::External,
+            ..SystemBody::default()
+        };
+        let layout = system("Banque", "", body);
+        assert_eq!(texts(&layout)[..2], ["Banque", "EXTERNE"]);
+        assert!(layout.lines[0].y >= SYSTEM_TOP + BAND);
+        assert_eq!(glyphs(&layout), [Icon::External]);
+    }
+
+    #[test]
+    fn comments_and_links_are_signalled_at_the_right() {
+        let node = NodeContent {
+            id: NodeId::System(SystemId::new()),
+            name: "A".into(),
+            description: String::new(),
+            position: Position::default(),
+            body: Body::System(Box::default()),
+            notes: Notes {
+                comment: true,
+                links: 2,
+                first_link: None,
+            },
+        };
+        let layout = layout_node(&node, Lang::Fr, &mut Fixed);
+        assert_eq!(glyphs(&layout), [Icon::Link, Icon::Comment]);
+        let right = layout
+            .glyphs
+            .iter()
+            .map(|g| g.rect.right())
+            .fold(0.0, f32::max);
+        assert!(right <= layout.size.x - SYSTEM_PAD);
+        assert_eq!(texts(&layout).last().map(String::as_str), Some("2"));
+    }
+
+    #[test]
+    fn an_action_sums_up_its_input_and_output() {
+        let id = EntityId::Attribute(AttributeId::new());
+        let body = SystemBody {
+            kind: SystemKind::Action,
+            input: Io {
+                values: vec![typed(id, "panier", "Panier")],
+                text: "le client connecté".into(),
+            },
+            ..SystemBody::default()
+        };
+        let layout = system("Valider", "", body);
+        assert_eq!(
+            texts(&layout),
+            [
+                "Valider",
+                "→ entrée",
+                "panier: Panier",
+                "le client connecté",
+                "← sortie",
+                "—"
+            ]
+        );
+        assert!(layout.marks.iter().any(|m| matches!(m, Mark::Dashed(_))));
+        assert!(layout.anchor(id).is_some());
+        assert_eq!(glyphs(&layout), [Icon::Action]);
+    }
+
+    #[test]
+    fn an_endpoint_shows_its_method_and_route_before_its_name() {
+        let body = SystemBody {
+            kind: SystemKind::HttpEndpoint,
+            method: HttpMethod::Post,
+            route: "/commandes".into(),
+            ..SystemBody::default()
+        };
+        let layout = system("Passer commande", "", body);
+        assert_eq!(
+            texts(&layout),
+            ["ENDPOINT HTTP", "POST", "/commandes", "Passer commande"]
+        );
+        assert!(layout.chip.is_some());
+        let pill = layout.pill.expect("une pastille");
+        assert_eq!(pill.icon, Icon::Endpoint);
+        // La pointe garde sa marge : aucun texte ne s'y avance.
+        for line in &layout.lines {
+            let width = width_of(&line.spans, line.size, &mut Fixed);
+            assert!(line.x + width <= layout.size.x - ARROW_ROOM + 0.1);
+        }
+        // Sans méthode ni route : pas de puce, la route racine.
+        let bare = system(
+            "Accueil",
+            "",
+            SystemBody {
+                kind: SystemKind::HttpEndpoint,
+                ..SystemBody::default()
+            },
+        );
+        assert_eq!(texts(&bare)[1], "/");
+        assert!(bare.chip.is_none());
+    }
+
+    #[test]
+    fn a_task_says_when_it_runs_and_skips_what_is_empty() {
+        let body = SystemBody {
+            kind: SystemKind::Task,
+            schedule: "chaque nuit à 3 h".into(),
+            ..SystemBody::default()
+        };
+        let layout = system("Nettoyage", "", body);
+        assert_eq!(texts(&layout), ["TÂCHE", "Nettoyage", "chaque nuit à 3 h"]);
+        assert_eq!(glyphs(&layout), [Icon::Calendar]);
+        assert_eq!(layout.pill.map(|p| p.icon), Some(Icon::Task));
+    }
+
+    #[test]
+    fn a_reference_names_its_target_and_the_end_of_its_path() {
+        let body = SystemBody {
+            kind: SystemKind::Reference,
+            reference: Some(crate::content::Aim {
+                target: Some(SystemId::new()),
+                name: "Comptabilité".into(),
+                kind: SystemKind::Standard,
+                path: vec!["Back-office".into(), "a".repeat(80), "Finances".into()],
+            }),
+            ..SystemBody::default()
+        };
+        let layout = system("ignoré", "", body);
+        let texts = texts(&layout);
+        assert_eq!(texts[..2], ["RENVOI", "Comptabilité"]);
+        assert!(texts[2].starts_with('…') && texts[2].ends_with("› Finances"));
+        assert_eq!(texts[3], "Double-clic : y aller");
+        assert_eq!(glyphs(&layout), [Icon::Reference]);
+    }
+
+    #[test]
+    fn an_enumeration_lists_its_variants_without_methods() {
+        let ids = [0, 1].map(|_| EntityId::Attribute(AttributeId::new()));
+        let node = NodeContent {
+            id: NodeId::System(SystemId::new()),
+            name: "Statut".into(),
+            description: String::new(),
+            position: Position::default(),
+            body: Body::Class(ClassBody {
+                kind: ClassKind::Enumeration,
+                attributes: vec![
+                    typed(ids[0], "Ouverte", ""),
+                    typed(ids[1], "Expédiée", "Colis"),
+                ],
+                methods: vec![MethodContent {
+                    id: EntityId::Method(MethodId::new()),
+                    name: "suivant".into(),
+                    parameters: Vec::new(),
+                    returns: None,
+                }],
+                ..ClassBody::default()
+            }),
+            notes: Notes::default(),
+        };
+        let layout = layout_node(&node, Lang::Fr, &mut Fixed);
+        assert_eq!(
+            texts(&layout),
+            ["ÉNUM", "Statut", "| Ouverte", "| Expédiée(Colis)", "…"]
+        );
+        assert_eq!(glyphs(&layout), [Icon::Enum]);
+    }
+
+    #[test]
+    fn a_commented_attribute_carries_a_bubble() {
+        let id = EntityId::Attribute(AttributeId::new());
+        let mut attribute = typed(id, "total", "Money");
+        attribute.comment = true;
+        let layout = class(ClassBody {
+            attributes: vec![attribute],
+            ..ClassBody::default()
+        });
+        assert_eq!(glyphs(&layout), [Icon::Comment]);
     }
 }

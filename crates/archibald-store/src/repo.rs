@@ -47,6 +47,62 @@ fn passing_from(s: &str) -> Result<Passing> {
     }
 }
 
+/// Les genres et valeurs énumérées tels qu'ils sont écrits en base : un nom stable par valeur,
+/// et une erreur propre pour un nom inconnu.
+macro_rules! text_enum {
+    ($to:ident, $from:ident, $ty:ty, $what:literal, { $($variant:path => $name:literal),+ $(,)? }) => {
+        fn $to(v: $ty) -> &'static str {
+            match v {
+                $($variant => $name,)+
+            }
+        }
+
+        fn $from(s: &str) -> Result<$ty> {
+            match s {
+                $($name => Ok($variant),)+
+                other => Err(corrupt(format!(concat!("unknown ", $what, " {:?}"), other))),
+            }
+        }
+    };
+}
+
+text_enum!(system_kind_text, system_kind_from, SystemKind, "system kind", {
+    SystemKind::Standard => "standard",
+    SystemKind::Application => "application",
+    SystemKind::External => "external",
+    SystemKind::Action => "action",
+    SystemKind::Task => "task",
+    SystemKind::HttpEndpoint => "http_endpoint",
+    SystemKind::Reference => "reference",
+});
+
+text_enum!(http_method_text, http_method_from, HttpMethod, "HTTP method", {
+    HttpMethod::Unspecified => "unspecified",
+    HttpMethod::Get => "get",
+    HttpMethod::Post => "post",
+    HttpMethod::Put => "put",
+    HttpMethod::Patch => "patch",
+    HttpMethod::Delete => "delete",
+    HttpMethod::Head => "head",
+    HttpMethod::Options => "options",
+});
+
+text_enum!(class_kind_text, class_kind_from, ClassKind, "class kind", {
+    ClassKind::Class => "class",
+    ClassKind::Struct => "struct",
+    ClassKind::Enumeration => "enumeration",
+});
+
+text_enum!(direction_text, direction_from, IoDirection, "direction", {
+    IoDirection::Input => "input",
+    IoDirection::Output => "output",
+});
+
+text_enum!(link_kind_text, link_kind_from, LinkKind, "link kind", {
+    LinkKind::Url => "url",
+    LinkKind::LocalPath => "local_path",
+});
+
 fn to_i32(n: i64) -> Result<i32> {
     i32::try_from(n).map_err(|_| corrupt(format!("order {n} out of range")))
 }
@@ -65,26 +121,27 @@ struct Record {
     cols: Vec<(&'static str, Value)>,
 }
 
-fn type_cols(spec: &TypeSpec) -> [(&'static str, Value); 2] {
-    let external = match &spec.ty {
-        TypeRef::External(s) => Value::Text(s.clone()),
-        _ => Value::Null,
+/// Colonnes d'un type : un type simple dans `type_external` (ou rien, la classe étant dans
+/// `type_references`), un type imbriqué en JSON dans `type_shape`.
+fn type_cols(spec: &TypeSpec) -> Result<[(&'static str, Value); 3]> {
+    let (external, shape) = match &spec.ty {
+        TypeRef::External(s) => (Value::Text(s.clone()), Value::Null),
+        TypeRef::List(_) | TypeRef::Map(..) => {
+            let json = serde_json::to_string(&spec.ty)
+                .map_err(|e| corrupt(format!("unwritable type: {e}")))?;
+            (Value::Null, Value::Text(json))
+        }
+        TypeRef::Unspecified | TypeRef::Class(_) => (Value::Null, Value::Null),
     };
-    [
+    Ok([
         ("type_external", external),
+        ("type_shape", shape),
         ("passing", passing_text(spec.passing).into()),
-    ]
+    ])
 }
 
-fn target(spec: &TypeSpec) -> Option<ClassId> {
-    match spec.ty {
-        TypeRef::Class(id) => Some(id),
-        _ => None,
-    }
-}
-
-fn record(entity: &Entity) -> Record {
-    match entity {
+fn record(entity: &Entity) -> Result<Record> {
+    Ok(match entity {
         Entity::System(s) => Record {
             table: "systems",
             keys: vec![("id", text(s.id))],
@@ -96,6 +153,15 @@ fn record(entity: &Entity) -> Record {
                 ("strict_dependencies", s.strict_dependencies.into()),
                 ("pos_x", s.position.x.into()),
                 ("pos_y", s.position.y.into()),
+                ("kind", system_kind_text(s.kind).into()),
+                ("comment", s.comment.as_str().into()),
+                ("target_id", s.target.map(|t| t.to_string()).into()),
+                ("input", s.input.as_str().into()),
+                ("output", s.output.as_str().into()),
+                ("schedule", s.schedule.as_str().into()),
+                ("recurrence", s.recurrence.as_str().into()),
+                ("http_method", http_method_text(s.http_method).into()),
+                ("route", s.route.as_str().into()),
             ],
         },
         Entity::MetadataField(f) => Record {
@@ -158,6 +224,8 @@ fn record(entity: &Entity) -> Record {
                 ("methods_exhaustive", c.methods_exhaustive.into()),
                 ("pos_x", c.position.x.into()),
                 ("pos_y", c.position.y.into()),
+                ("kind", class_kind_text(c.kind).into()),
+                ("comment", c.comment.as_str().into()),
             ],
         },
         Entity::Attribute(a) => {
@@ -165,9 +233,10 @@ fn record(entity: &Entity) -> Record {
                 ("class_id", text(a.class)),
                 ("name", a.name.as_str().into()),
                 ("description", a.description.as_str().into()),
+                ("comment", a.comment.as_str().into()),
                 ("sort_order", a.order.into()),
             ];
-            cols.extend(type_cols(&a.spec));
+            cols.extend(type_cols(&a.spec)?);
             Record {
                 table: "attributes",
                 keys: vec![("id", text(a.id))],
@@ -181,6 +250,7 @@ fn record(entity: &Entity) -> Record {
                 ("class_id", text(m.class)),
                 ("name", m.name.as_str().into()),
                 ("description", m.description.as_str().into()),
+                ("comment", m.comment.as_str().into()),
                 ("sort_order", m.order.into()),
             ],
         },
@@ -189,9 +259,10 @@ fn record(entity: &Entity) -> Record {
                 ("method_id", text(p.method)),
                 ("name", p.name.as_str().into()),
                 ("description", p.description.as_str().into()),
+                ("comment", p.comment.as_str().into()),
                 ("sort_order", p.order.into()),
             ];
-            cols.extend(type_cols(&p.spec));
+            cols.extend(type_cols(&p.spec)?);
             Record {
                 table: "parameters",
                 keys: vec![("id", text(p.id))],
@@ -199,16 +270,34 @@ fn record(entity: &Entity) -> Record {
             }
         }
         Entity::ReturnValue(r) => {
-            let mut cols: Vec<(&'static str, Value)> =
-                vec![("description", r.description.as_str().into())];
-            cols.extend(type_cols(&r.spec));
+            let mut cols: Vec<(&'static str, Value)> = vec![
+                ("description", r.description.as_str().into()),
+                ("comment", r.comment.as_str().into()),
+            ];
+            cols.extend(type_cols(&r.spec)?);
             Record {
                 table: "return_values",
                 keys: vec![("method_id", text(r.method))],
                 cols,
             }
         }
-    }
+        Entity::IoValue(v) => {
+            let mut cols: Vec<(&'static str, Value)> = vec![
+                ("owner_id", text(v.owner)),
+                ("direction", direction_text(v.direction).into()),
+                ("name", v.name.as_str().into()),
+                ("description", v.description.as_str().into()),
+                ("comment", v.comment.as_str().into()),
+                ("sort_order", v.order.into()),
+            ];
+            cols.extend(type_cols(&v.spec)?);
+            Record {
+                table: "io_values",
+                keys: vec![("id", text(v.id))],
+                cols,
+            }
+        }
+    })
 }
 
 fn placeholders(n: usize) -> String {
@@ -278,6 +367,7 @@ fn delete(conn: &mut Conn, id: EntityId) -> Result<()> {
         EntityId::Method(i) => ("methods", vec![("id", text(i))]),
         EntityId::Parameter(i) => ("parameters", vec![("id", text(i))]),
         EntityId::ReturnValue(m) => ("return_values", vec![("method_id", text(m))]),
+        EntityId::IoValue(i) => ("io_values", vec![("id", text(i))]),
     };
     let cond: Vec<String> = keys.iter().map(|(n, _)| format!("{n} = ?")).collect();
     let params: Vec<Value> = keys.into_iter().map(|(_, v)| v).collect();
@@ -288,21 +378,43 @@ fn delete(conn: &mut Conn, id: EntityId) -> Result<()> {
     Ok(())
 }
 
-/// Remplace la dépendance de type (attribut, paramètre ou retour → classe) de `owner`.
-fn set_type_ref(
-    conn: &mut Conn,
-    column: &str,
-    owner: Value,
-    target: Option<ClassId>,
-) -> Result<()> {
+/// Remplace les dépendances de type (attribut, paramètre, retour ou entrée / sortie → classes
+/// visées à toute profondeur) de `owner`.
+fn set_type_refs(conn: &mut Conn, column: &str, owner: Value, spec: &TypeSpec) -> Result<()> {
     conn.execute(
         &format!("DELETE FROM type_references WHERE {column} = ?"),
         std::slice::from_ref(&owner),
     )?;
-    if let Some(class) = target {
+    for class in spec.classes() {
         conn.execute(
             &format!("INSERT INTO type_references ({column}, target_class_id) VALUES (?, ?)"),
-            &[owner, text(class)],
+            &[owner.clone(), text(class)],
+        )?;
+    }
+    Ok(())
+}
+
+/// Remplace les liens de contexte de `owner` (système ou classe) : listes courtes, réécrites en
+/// entier, dans leur ordre.
+fn set_links(conn: &mut Conn, column: &str, owner: Value, links: &[ContextLink]) -> Result<()> {
+    conn.execute(
+        &format!("DELETE FROM context_links WHERE {column} = ?"),
+        std::slice::from_ref(&owner),
+    )?;
+    for (i, link) in links.iter().enumerate() {
+        conn.execute(
+            &format!(
+                "INSERT INTO context_links (id, {column}, kind, target, label, sort_order) \
+                 VALUES (?, ?, ?, ?, ?, ?)"
+            ),
+            &[
+                text(link.id),
+                owner.clone(),
+                link_kind_text(link.kind).into(),
+                link.target.as_str().into(),
+                link.label.as_str().into(),
+                Value::Int(i as i64),
+            ],
         )?;
     }
     Ok(())
@@ -345,19 +457,75 @@ fn sync_options(conn: &mut Conn, field: &MetadataField) -> Result<()> {
     Ok(())
 }
 
+/// Colonnes de chaque table d'une base SQLite d'un format plus ancien : de quoi n'y écrire que ce
+/// qu'elle connaît ([`initialize_legacy`]).
+pub(crate) struct Columns(HashMap<String, HashSet<String>>);
+
+impl Columns {
+    pub(crate) fn of_sqlite(conn: &mut Conn) -> Result<Self> {
+        let mut all = HashMap::new();
+        for table in conn.query("SELECT name FROM sqlite_master WHERE type = 'table'", &[])? {
+            let table = table.text(0)?;
+            let columns = conn
+                .query(&format!("PRAGMA table_info({table})"), &[])?
+                .iter()
+                .map(|r| r.text(1))
+                .collect::<Result<HashSet<_>>>()?;
+            all.insert(table, columns);
+        }
+        Ok(Self(all))
+    }
+
+    fn has(&self, table: &str, column: &str) -> bool {
+        self.0.get(table).is_some_and(|c| c.contains(column))
+    }
+}
+
 fn write(conn: &mut Conn, entity: &Entity, update: bool) -> Result<()> {
-    let rec = record(entity);
+    write_with(conn, entity, update, None)
+}
+
+/// `columns` : n'écrire que les colonnes et les tables qui existent (ancien format). Ce qui n'y
+/// tient pas est perdu ; [`initialize_legacy`] le détecte.
+fn write_with(
+    conn: &mut Conn,
+    entity: &Entity,
+    update: bool,
+    columns: Option<&Columns>,
+) -> Result<()> {
+    let mut rec = record(entity)?;
+    let known = |table: &str, column: &str| columns.is_none_or(|c| c.has(table, column));
+    if let Some(columns) = columns {
+        if !columns.0.contains_key(rec.table) {
+            return Ok(());
+        }
+        rec.cols.retain(|(name, _)| columns.has(rec.table, name));
+    }
     if update {
         update_row(conn, &rec)?;
     } else {
         upsert(conn, &rec)?;
     }
+    let (links, refs) = ("context_links", "type_references");
     match entity {
+        Entity::System(s) if known(links, "system_id") => {
+            set_links(conn, "system_id", text(s.id), &s.links)?;
+        }
+        Entity::Class(c) if known(links, "class_id") => {
+            set_links(conn, "class_id", text(c.id), &c.links)?;
+        }
         Entity::MetadataField(f) => sync_options(conn, f)?,
-        Entity::Attribute(a) => set_type_ref(conn, "attribute_id", text(a.id), target(&a.spec))?,
-        Entity::Parameter(p) => set_type_ref(conn, "parameter_id", text(p.id), target(&p.spec))?,
-        Entity::ReturnValue(r) => {
-            set_type_ref(conn, "return_method_id", text(r.method), target(&r.spec))?;
+        Entity::Attribute(a) if known(refs, "attribute_id") => {
+            set_type_refs(conn, "attribute_id", text(a.id), &a.spec)?;
+        }
+        Entity::Parameter(p) if known(refs, "parameter_id") => {
+            set_type_refs(conn, "parameter_id", text(p.id), &p.spec)?;
+        }
+        Entity::ReturnValue(r) if known(refs, "return_method_id") => {
+            set_type_refs(conn, "return_method_id", text(r.method), &r.spec)?;
+        }
+        Entity::IoValue(v) if known(refs, "io_value_id") => {
+            set_type_refs(conn, "io_value_id", text(v.id), &v.spec)?;
         }
         _ => {}
     }
@@ -456,28 +624,155 @@ pub(crate) fn initialize(conn: &mut Conn, project: &Project, now_ms: i64) -> Res
     })
 }
 
+/// Comme [`initialize`], dans une base d'un format plus ancien (ses migrations seulement) : écrit
+/// ce que ce format connaît, comme l'aurait fait une version de l'époque. Refuse un projet que ce
+/// format ne peut pas exprimer (un genre de nœud en format 4, par exemple) : il serait relu
+/// autrement qu'écrit.
+pub(crate) fn initialize_legacy(conn: &mut Conn, project: &Project, now_ms: i64) -> Result<()> {
+    let columns = Columns::of_sqlite(conn)?;
+    conn.execute(
+        "INSERT INTO sync_state (id, revision, updated_at_ms) VALUES (?, ?, ?)",
+        &[Value::Int(1), Value::Int(0), Value::Int(now_ms)],
+    )?;
+    for entity in project.entities() {
+        write_with(conn, &entity, false, Some(&columns))?;
+    }
+    if read_project(conn)? != *project {
+        return Err(corrupt(
+            "this project cannot be written in this older format",
+        ));
+    }
+    Ok(())
+}
+
 // --- Lecture ---
+
+/// Propriétaire d'un type : la table d'où vient la ligne de `type_references`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Typed {
+    Attribute,
+    Parameter,
+    Return,
+    Io,
+}
+
+/// Classes visées par chaque propriétaire de type, dans l'ordre de lecture.
+type Targets = HashMap<(Typed, String), Vec<ClassId>>;
+
+/// Reconstruit un type depuis ses colonnes et les classes visées en base.
+///
+/// Un type imbriqué venu d'un fichier hostile est refusé s'il est illisible ou trop profond ; une
+/// classe qu'il cite et que la base n'a plus (supprimée en cascade par un autre poste) devient
+/// `Unspecified`, comme le ferait un type simple.
+fn type_from(
+    external: Option<String>,
+    shape: Option<String>,
+    classes: &[ClassId],
+) -> Result<TypeRef> {
+    if let Some(shape) = shape {
+        // serde_json borne lui-même la récursion : un JSON très profond est une erreur, pas un
+        // débordement de pile.
+        let ty: TypeRef = serde_json::from_str(&shape)
+            .map_err(|e| corrupt(format!("unreadable type {shape:?}: {e}")))?;
+        if ty.depth() > MAX_TYPE_DEPTH {
+            return Err(corrupt("a type is nested too deeply"));
+        }
+        return Ok(keep_known(ty, classes));
+    }
+    match classes {
+        [] => Ok(external.map_or(TypeRef::Unspecified, TypeRef::External)),
+        [class] => Ok(TypeRef::Class(*class)),
+        _ => Err(corrupt("a simple type targets several classes")),
+    }
+}
+
+/// Profondeur déjà bornée par [`MAX_TYPE_DEPTH`] : la récursion l'est aussi.
+fn keep_known(ty: TypeRef, classes: &[ClassId]) -> TypeRef {
+    match ty {
+        TypeRef::Class(id) if !classes.contains(&id) => TypeRef::Unspecified,
+        TypeRef::List(item) => TypeRef::List(Box::new(keep_known(*item, classes))),
+        TypeRef::Map(key, value) => TypeRef::Map(
+            Box::new(keep_known(*key, classes)),
+            Box::new(keep_known(*value, classes)),
+        ),
+        other => other,
+    }
+}
+
+/// Liens de contexte de chaque système (`.0`) et de chaque classe (`.1`), dans l'ordre.
+type Links = (
+    HashMap<String, Vec<ContextLink>>,
+    HashMap<String, Vec<ContextLink>>,
+);
+
+fn read_links(conn: &mut Conn) -> Result<Links> {
+    let mut links: Links = Default::default();
+    for r in conn.query(
+        "SELECT system_id, class_id, id, kind, target, label FROM context_links \
+         ORDER BY sort_order",
+        &[],
+    )? {
+        let link = ContextLink {
+            id: ContextLinkId(uuid(&r.text(2)?)?),
+            kind: link_kind_from(&r.text(3)?)?,
+            target: r.text(4)?,
+            label: r.text(5)?,
+        };
+        match (r.opt_text(0)?, r.opt_text(1)?) {
+            (Some(system), None) => links.0.entry(system).or_default().push(link),
+            (None, Some(class)) => links.1.entry(class).or_default().push(link),
+            _ => return Err(corrupt("a context link must belong to one node")),
+        }
+    }
+    Ok(links)
+}
 
 pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
     let mut entities: Vec<Entity> = Vec::new();
+    // Une base ouverte en lecture seule n'est pas migrée : on y lit les valeurs par défaut des
+    // colonnes qu'elle n'a pas encore.
+    let version = schema::read_version(conn)?;
+    let kinds = version >= schema::WITH_KINDS;
+    let (mut system_links, mut class_links) = match kinds {
+        true => read_links(conn)?,
+        false => Links::default(),
+    };
 
-    for r in conn.query(
-        "SELECT id, parent_id, name, description, strict_dependencies, pos_x, pos_y FROM systems",
-        &[],
-    )? {
+    let systems = match kinds {
+        true => {
+            "SELECT id, parent_id, name, description, strict_dependencies, pos_x, pos_y, kind, \
+             comment, target_id, input, output, schedule, recurrence, http_method, route \
+             FROM systems"
+        }
+        false => {
+            "SELECT id, parent_id, name, description, strict_dependencies, pos_x, pos_y, \
+             'standard', '', CAST(NULL AS TEXT), '', '', '', '', 'unspecified', '' FROM systems"
+        }
+    };
+    for r in conn.query(systems, &[])? {
+        let id = r.text(0)?;
         entities.push(
             System {
-                id: SystemId(uuid(&r.text(0)?)?),
+                id: SystemId(uuid(&id)?),
                 parent: r.opt_text(1)?.map(|s| uuid(&s).map(SystemId)).transpose()?,
                 name: r.text(2)?,
                 description: r.text(3)?,
                 strict_dependencies: r.flag(4)?,
                 position: Position::new(to_f32(r.real(5)?), to_f32(r.real(6)?)).sanitized(),
+                kind: system_kind_from(&r.text(7)?)?,
+                comment: r.text(8)?,
+                links: system_links.remove(&id).unwrap_or_default(),
+                target: r.opt_text(9)?.map(|s| uuid(&s).map(SystemId)).transpose()?,
+                input: r.text(10)?,
+                output: r.text(11)?,
+                schedule: r.text(12)?,
+                recurrence: r.text(13)?,
+                http_method: http_method_from(&r.text(14)?)?,
+                route: r.text(15)?,
             }
             .into(),
         );
     }
-
     let mut options: HashMap<String, Vec<MetadataOption>> = HashMap::new();
     for r in conn.query(
         "SELECT field_id, id, label FROM metadata_options ORDER BY field_id, sort_order, id",
@@ -488,8 +783,8 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
             label: r.text(2)?,
         });
     }
-    // Une base ouverte en lecture seule n'est pas migrée : avant V3, tout se transmettait.
-    let fields = match schema::read_version(conn)? >= schema::WITH_SCOPE {
+    // Avant V3, tout se transmettait.
+    let fields = match version >= schema::WITH_SCOPE {
         true => {
             "SELECT id, owner_id, name, description, kind, required, sort_order, scope \
              FROM metadata_fields"
@@ -559,52 +854,77 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
         );
     }
 
-    for r in conn.query(
-        "SELECT id, system_id, name, description, attributes_exhaustive, methods_exhaustive, \
-         pos_x, pos_y FROM classes",
-        &[],
-    )? {
+    let classes = match kinds {
+        true => {
+            "SELECT id, system_id, name, description, attributes_exhaustive, methods_exhaustive, \
+             pos_x, pos_y, kind, comment FROM classes"
+        }
+        false => {
+            "SELECT id, system_id, name, description, attributes_exhaustive, methods_exhaustive, \
+             pos_x, pos_y, 'class', '' FROM classes"
+        }
+    };
+    for r in conn.query(classes, &[])? {
+        let id = r.text(0)?;
         entities.push(
             Class {
-                id: ClassId(uuid(&r.text(0)?)?),
+                id: ClassId(uuid(&id)?),
                 system: SystemId(uuid(&r.text(1)?)?),
                 name: r.text(2)?,
                 description: r.text(3)?,
                 attributes_exhaustive: r.flag(4)?,
                 methods_exhaustive: r.flag(5)?,
                 position: Position::new(to_f32(r.real(6)?), to_f32(r.real(7)?)).sanitized(),
+                kind: class_kind_from(&r.text(8)?)?,
+                comment: r.text(9)?,
+                links: class_links.remove(&id).unwrap_or_default(),
             }
             .into(),
         );
     }
 
-    // Dépendances de type : propriétaire (attribut, paramètre ou retour) → classe visée.
-    let mut targets: HashMap<(u8, String), ClassId> = HashMap::new();
-    for r in conn.query(
-        "SELECT attribute_id, parameter_id, return_method_id, target_class_id FROM type_references",
-        &[],
-    )? {
-        let class = ClassId(uuid(&r.text(3)?)?);
-        for (kind, col) in [(0u8, 0usize), (1, 1), (2, 2)] {
+    // Dépendances de type : propriétaire (attribut, paramètre, retour, entrée / sortie) → classes.
+    let references = match kinds {
+        true => {
+            "SELECT attribute_id, parameter_id, return_method_id, io_value_id, target_class_id \
+             FROM type_references"
+        }
+        false => {
+            "SELECT attribute_id, parameter_id, return_method_id, CAST(NULL AS TEXT), \
+             target_class_id FROM type_references"
+        }
+    };
+    let mut targets: Targets = HashMap::new();
+    for r in conn.query(references, &[])? {
+        let class = ClassId(uuid(&r.text(4)?)?);
+        let owners = [Typed::Attribute, Typed::Parameter, Typed::Return, Typed::Io];
+        for (col, typed) in owners.into_iter().enumerate() {
             if let Some(owner) = r.opt_text(col)? {
-                targets.insert((kind, owner), class);
+                targets.entry((typed, owner)).or_default().push(class);
             }
         }
     }
-    let spec = |kind: u8, id: &str, external: Option<String>, passing: &str| -> Result<TypeSpec> {
-        let ty = match (targets.get(&(kind, id.to_owned())), external) {
-            (Some(class), _) => TypeRef::Class(*class),
-            (None, Some(s)) => TypeRef::External(s),
-            (None, None) => TypeRef::Unspecified,
-        };
+    // Colonnes à partir de `at` : type_shape, type_external, passing.
+    let spec = |typed: Typed, id: &str, r: &Row, at: usize| -> Result<TypeSpec> {
+        let classes = targets
+            .get(&(typed, id.to_owned()))
+            .map_or(&[][..], Vec::as_slice);
         Ok(TypeSpec {
-            ty,
-            passing: passing_from(passing)?,
+            ty: type_from(r.opt_text(at + 1)?, r.opt_text(at)?, classes)?,
+            passing: passing_from(&r.text(at + 2)?)?,
         })
+    };
+    // Colonnes absentes avant V5 : commentaire vide, pas de type imbriqué.
+    let extra = match kinds {
+        true => "comment, type_shape",
+        false => "'', CAST(NULL AS TEXT)",
     };
 
     for r in conn.query(
-        "SELECT id, class_id, name, description, type_external, passing, sort_order FROM attributes",
+        &format!(
+            "SELECT id, class_id, name, description, sort_order, {extra}, type_external, passing \
+             FROM attributes"
+        ),
         &[],
     )? {
         let id = r.text(0)?;
@@ -614,23 +934,26 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
                 class: ClassId(uuid(&r.text(1)?)?),
                 name: r.text(2)?,
                 description: r.text(3)?,
-                spec: spec(0, &id, r.opt_text(4)?, &r.text(5)?)?,
-                order: to_i32(r.int(6)?)?,
+                comment: r.text(5)?,
+                spec: spec(Typed::Attribute, &id, &r, 6)?,
+                order: to_i32(r.int(4)?)?,
             }
             .into(),
         );
     }
 
-    for r in conn.query(
-        "SELECT id, class_id, name, description, sort_order FROM methods",
-        &[],
-    )? {
+    let methods = match kinds {
+        true => "SELECT id, class_id, name, description, sort_order, comment FROM methods",
+        false => "SELECT id, class_id, name, description, sort_order, '' FROM methods",
+    };
+    for r in conn.query(methods, &[])? {
         entities.push(
             Method {
                 id: MethodId(uuid(&r.text(0)?)?),
                 class: ClassId(uuid(&r.text(1)?)?),
                 name: r.text(2)?,
                 description: r.text(3)?,
+                comment: r.text(5)?,
                 order: to_i32(r.int(4)?)?,
             }
             .into(),
@@ -638,7 +961,10 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
     }
 
     for r in conn.query(
-        "SELECT id, method_id, name, description, type_external, passing, sort_order FROM parameters",
+        &format!(
+            "SELECT id, method_id, name, description, sort_order, {extra}, type_external, passing \
+             FROM parameters"
+        ),
         &[],
     )? {
         let id = r.text(0)?;
@@ -648,15 +974,19 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
                 method: MethodId(uuid(&r.text(1)?)?),
                 name: r.text(2)?,
                 description: r.text(3)?,
-                spec: spec(1, &id, r.opt_text(4)?, &r.text(5)?)?,
-                order: to_i32(r.int(6)?)?,
+                comment: r.text(5)?,
+                spec: spec(Typed::Parameter, &id, &r, 6)?,
+                order: to_i32(r.int(4)?)?,
             }
             .into(),
         );
     }
 
     for r in conn.query(
-        "SELECT method_id, description, type_external, passing FROM return_values",
+        &format!(
+            "SELECT method_id, description, '', 0, 0, {extra}, type_external, passing \
+             FROM return_values"
+        ),
         &[],
     )? {
         let id = r.text(0)?;
@@ -664,10 +994,34 @@ pub(crate) fn read_project(conn: &mut Conn) -> Result<Project> {
             ReturnValue {
                 method: MethodId(uuid(&id)?),
                 description: r.text(1)?,
-                spec: spec(2, &id, r.opt_text(2)?, &r.text(3)?)?,
+                comment: r.text(5)?,
+                spec: spec(Typed::Return, &id, &r, 6)?,
             }
             .into(),
         );
+    }
+
+    if kinds {
+        for r in conn.query(
+            "SELECT id, owner_id, name, description, sort_order, comment, type_shape, \
+             type_external, passing, direction FROM io_values",
+            &[],
+        )? {
+            let id = r.text(0)?;
+            entities.push(
+                IoValue {
+                    id: IoValueId(uuid(&id)?),
+                    owner: SystemId(uuid(&r.text(1)?)?),
+                    direction: direction_from(&r.text(9)?)?,
+                    name: r.text(2)?,
+                    description: r.text(3)?,
+                    comment: r.text(5)?,
+                    spec: spec(Typed::Io, &id, &r, 6)?,
+                    order: to_i32(r.int(4)?)?,
+                }
+                .into(),
+            );
+        }
     }
 
     Project::from_entities(entities)

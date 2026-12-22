@@ -5,6 +5,8 @@ mod diagnostics;
 mod fixture;
 mod fragment;
 mod generator;
+mod kinds_properties;
 mod merge;
 mod merge_properties;
+mod nodes;
 mod properties;

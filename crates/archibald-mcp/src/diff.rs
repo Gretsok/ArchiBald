@@ -2,7 +2,7 @@
 
 use crate::{
     plan::explain,
-    refs::{kind_label, owner_of, path_of, uuid_of},
+    refs::{kind_label, owner_of, path_of, precise_label, uuid_of},
 };
 use archibald_core::*;
 use serde_json::{Map, Value, json};
@@ -26,7 +26,8 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::Owner => "parent",
         Field::Position => "position",
         Field::StrictDependencies => "strict_dependencies",
-        Field::Kind => "options",
+        Field::Kind if matches!(id, EntityId::MetadataField(_)) => "options",
+        Field::Kind => "kind",
         Field::Required => "required",
         Field::Scope => "own",
         Field::Order => "order",
@@ -37,6 +38,16 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::MethodsExhaustive => "methods_exhaustive",
         Field::Type => "type",
         Field::Passing => "passing",
+        Field::Comment => "comment",
+        Field::Links => "links",
+        Field::Target => "reference_target",
+        Field::Input => "input",
+        Field::Output => "output",
+        Field::Schedule => "schedule",
+        Field::Recurrence => "recurrence",
+        Field::HttpMethod => "http_method",
+        Field::Route => "route",
+        Field::Direction => "direction",
     }
 }
 
@@ -44,17 +55,31 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
 fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
     let system = |id: SystemId| json!(path(names, EntityId::System(id)));
     let position = |p: Position| json!({ "x": p.x, "y": p.y });
+    // Toujours les mêmes champs pour un genre d'entité : avant et après se comparent rang à rang.
     let mut out = match entity {
         Entity::System(e) => vec![
             (Field::Name, json!(e.name)),
+            (Field::Kind, json!(system_kind_input(e.kind))),
             (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+            (Field::Links, links_json(&e.links)),
             (Field::Owner, e.parent.map_or(Value::Null, system)),
             (Field::StrictDependencies, json!(e.strict_dependencies)),
+            (Field::Target, e.target.map_or(Value::Null, system)),
+            (Field::Input, json!(e.input)),
+            (Field::Output, json!(e.output)),
+            (Field::Schedule, json!(e.schedule)),
+            (Field::Recurrence, json!(e.recurrence)),
+            (Field::HttpMethod, json!(http_method_input(e.http_method))),
+            (Field::Route, json!(e.route)),
             (Field::Position, position(e.position)),
         ],
         Entity::Class(e) => vec![
             (Field::Name, json!(e.name)),
+            (Field::Kind, json!(class_kind_input(e.kind))),
             (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+            (Field::Links, links_json(&e.links)),
             (Field::Owner, system(e.system)),
             (Field::AttributesExhaustive, json!(e.attributes_exhaustive)),
             (Field::MethodsExhaustive, json!(e.methods_exhaustive)),
@@ -89,32 +114,42 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
         Entity::Method(e) => vec![
             (Field::Name, json!(e.name)),
             (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
             (Field::Order, json!(e.order)),
         ],
         Entity::Attribute(Attribute {
             name,
             description,
+            comment,
             order,
             ..
         })
         | Entity::Parameter(Parameter {
             name,
             description,
+            comment,
             order,
             ..
         }) => vec![
             (Field::Name, json!(name)),
             (Field::Description, json!(description)),
+            (Field::Comment, json!(comment)),
             (Field::Order, json!(order)),
         ],
-        Entity::ReturnValue(e) => vec![(Field::Description, json!(e.description))],
+        Entity::IoValue(e) => vec![
+            (Field::Name, json!(e.name)),
+            (Field::Direction, json!(direction_input(e.direction))),
+            (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+            (Field::Order, json!(e.order)),
+        ],
+        Entity::ReturnValue(e) => vec![
+            (Field::Description, json!(e.description)),
+            (Field::Comment, json!(e.comment)),
+        ],
     };
     if let Some(spec) = entity.type_spec() {
-        let ty = match &spec.ty {
-            TypeRef::Unspecified => json!(""),
-            TypeRef::External(text) => json!(text),
-            TypeRef::Class(id) => json!({ "class": path(names, EntityId::Class(*id)) }),
-        };
+        let ty = type_json(names, &spec.ty);
         let passing = match spec.passing {
             Passing::Unspecified => "unspecified",
             Passing::Copy => "copy",
@@ -123,6 +158,71 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
         out.extend([(Field::Type, ty), (Field::Passing, json!(passing))]);
     }
     out
+}
+
+/// Les valeurs que l'IA écrit elle-même dans `commit_changes`.
+fn system_kind_input(kind: SystemKind) -> &'static str {
+    match kind {
+        SystemKind::Standard => "standard",
+        SystemKind::Application => "application",
+        SystemKind::External => "external",
+        SystemKind::Action => "action",
+        SystemKind::Task => "task",
+        SystemKind::HttpEndpoint => "http_endpoint",
+        SystemKind::Reference => "reference",
+    }
+}
+
+fn class_kind_input(kind: ClassKind) -> &'static str {
+    match kind {
+        ClassKind::Class => "class",
+        ClassKind::Struct => "struct",
+        ClassKind::Enumeration => "enumeration",
+    }
+}
+
+fn http_method_input(method: HttpMethod) -> &'static str {
+    match method {
+        HttpMethod::Unspecified => "unspecified",
+        HttpMethod::Get => "GET",
+        HttpMethod::Post => "POST",
+        HttpMethod::Put => "PUT",
+        HttpMethod::Patch => "PATCH",
+        HttpMethod::Delete => "DELETE",
+        HttpMethod::Head => "HEAD",
+        HttpMethod::Options => "OPTIONS",
+    }
+}
+
+fn direction_input(direction: IoDirection) -> &'static str {
+    match direction {
+        IoDirection::Input => "input",
+        IoDirection::Output => "output",
+    }
+}
+
+fn links_json(links: &[ContextLink]) -> Value {
+    let all = links.iter().map(|l| {
+        let kind = match l.kind {
+            LinkKind::Url => "url",
+            LinkKind::LocalPath => "local_path",
+        };
+        json!({ "target": l.target, "label": l.label, "kind": kind })
+    });
+    Value::Array(all.collect())
+}
+
+/// Récursif : la profondeur d'un type est bornée ([`archibald_core::MAX_TYPE_DEPTH`]).
+fn type_json(names: Names, ty: &TypeRef) -> Value {
+    match ty {
+        TypeRef::Unspecified => json!(""),
+        TypeRef::External(text) => json!(text),
+        TypeRef::Class(id) => json!({ "class": path(names, EntityId::Class(*id)) }),
+        TypeRef::List(item) => json!({ "list": type_json(names, item) }),
+        TypeRef::Map(key, value) => {
+            json!({ "map": { "key": type_json(names, key), "value": type_json(names, value) } })
+        }
+    }
 }
 
 fn option_label(names: Names, field: MetadataFieldId, option: MetadataOptionId) -> String {
@@ -138,7 +238,9 @@ fn option_label(names: Names, field: MetadataFieldId, option: MetadataOptionId) 
 }
 
 fn element(names: Names, id: EntityId) -> Value {
-    let mut value = json!({ "kind": kind_label(id), "path": path(names, id) });
+    let known = names.iter().find(|p| p.get(id).is_some());
+    let kind = known.map_or(kind_label(id), |p| precise_label(p, id));
+    let mut value = json!({ "kind": kind, "path": path(names, id) });
     if let Some(uuid) = uuid_of(id) {
         value["id"] = uuid.to_string().into();
     }
@@ -182,16 +284,21 @@ pub fn changes(names: Names, changes: &ChangeSet) -> Value {
             (None, Some(after)) => {
                 let shown = fields(names, after).into_iter();
                 let shown = shown.filter(|(f, v)| {
+                    // Le genre le plus simple va sans dire.
+                    let plain =
+                        *f == Field::Kind && matches!(v.as_str(), Some("standard" | "class"));
                     // Le chemin dit déjà le nom, le propriétaire et les deux bouts d'un lien.
-                    !matches!(
-                        f,
-                        Field::Position
-                            | Field::Order
-                            | Field::Name
-                            | Field::Owner
-                            | Field::From
-                            | Field::To
-                    ) && !is_default(v)
+                    !plain
+                        && !matches!(
+                            f,
+                            Field::Position
+                                | Field::Order
+                                | Field::Name
+                                | Field::Owner
+                                | Field::From
+                                | Field::To
+                        )
+                        && !is_default(v)
                 });
                 let shown: Map<_, _> = shown
                     .map(|(f, v)| (field_name(id, f).to_owned(), v))
@@ -247,6 +354,7 @@ pub fn parse_key(text: &str) -> Option<EntityId> {
         ("parameter", &[id]) => EntityId::Parameter(ParameterId(id)),
         ("metadata_field", &[id]) => EntityId::MetadataField(MetadataFieldId(id)),
         ("dependency", &[id]) => EntityId::Dependency(DependencyId(id)),
+        ("io_value", &[id]) => EntityId::IoValue(IoValueId(id)),
         ("return_value", &[id]) => EntityId::ReturnValue(MethodId(id)),
         ("metadata_value", &[system, field]) => {
             EntityId::MetadataValue(SystemId(system), MetadataFieldId(field))
@@ -379,5 +487,50 @@ mod tests {
         assert_eq!(json["path"], "Billing/Invoice");
         assert_eq!(json["main"], json!({"name": "Bill"}));
         assert_eq!(json["transaction"], json!({"name": "Receipt"}));
+    }
+
+    #[test]
+    fn new_fields_are_shown_in_the_words_of_the_operations() {
+        let before = shop();
+        let after = crate::plan::tests::with_kinds();
+        let set = ChangeSet(
+            after
+                .entities()
+                .into_iter()
+                .filter(|e| before.get(e.id()).is_none())
+                .map(Change::created)
+                .collect(),
+        );
+        let json = changes(&[&after], &set);
+        let added = json["added"].as_array().unwrap();
+        let at = |path: &str| added.iter().find(|e| e["path"] == path).unwrap().clone();
+        let endpoint = at("Backend/Get invoice");
+        assert_eq!(endpoint["kind"], "HTTP endpoint");
+        assert_eq!(endpoint["fields"]["kind"], "http_endpoint");
+        assert_eq!(endpoint["fields"]["http_method"], "GET");
+        assert_eq!(endpoint["fields"]["route"], "/invoices/{id}");
+        assert_eq!(
+            at("Catalog/Billing")["fields"]["reference_target"],
+            "Billing"
+        );
+        assert_eq!(at("Backend")["fields"]["links"][1]["kind"], "local_path");
+        let output = at("Backend/Get invoice/invoice");
+        assert_eq!(output["kind"], "output");
+        assert_eq!(output["fields"]["direction"], "output");
+        assert_eq!(
+            output["fields"]["type"],
+            json!({"class": "Billing/Invoice"})
+        );
+        // Le genre le plus simple va sans dire.
+        let plain =
+            crate::plan::tests::after(&before, json!([{"op": "create_system", "name": "Plain"}]));
+        let id = plain.systems().find(|s| s.name == "Plain").unwrap().clone();
+        let json = changes(&[&plain], &ChangeSet(vec![Change::created(id.clone())]));
+        assert!(json["added"][0].get("fields").is_none(), "{json}");
+        let key = key(EntityId::IoValue(IoValueId::new()));
+        assert!(
+            matches!(parse_key(&key), Some(EntityId::IoValue(_))),
+            "{key}"
+        );
     }
 }

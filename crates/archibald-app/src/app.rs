@@ -144,8 +144,18 @@ impl ArchiBald {
         &self.settings
     }
 
+    /// Un projet est en cours d'ouverture : l'accueil montre un indicateur animé.
+    pub fn is_opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
     pub fn editor(&self) -> Option<&Editor> {
         self.editor.as_deref()
+    }
+
+    /// Pour les tests : agir sur le projet ouvert sans passer par la souris.
+    pub fn editor_mut(&mut self) -> Option<&mut Editor> {
+        self.editor.as_deref_mut()
     }
 
     fn apply_settings(&self, ctx: &Context) {

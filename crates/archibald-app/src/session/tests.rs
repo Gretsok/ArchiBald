@@ -20,6 +20,8 @@ struct Shared {
     opened: usize,
     /// Panne de chaque relevé (`pulse`) tant qu'elle est présente.
     pulse_down: Option<Failure>,
+    /// Panne de chaque lecture complète tant qu'elle est présente.
+    load_down: Option<Failure>,
     /// Ouvertures en lecture seule, et mises à jour demandées (avec la copie éventuelle).
     read_only_opened: usize,
     upgraded: Vec<Option<std::path::PathBuf>>,
@@ -42,6 +44,7 @@ impl FakeDb {
             commits: 0,
             opened: 0,
             pulse_down: None,
+            load_down: None,
             read_only_opened: 0,
             upgraded: Vec::new(),
             shared: false,
@@ -148,6 +151,9 @@ impl Backend for FakeDb {
         Ok(())
     }
     fn load(&mut self) -> Result<Snapshot, Failure> {
+        if let Some(failure) = self.with(|s| s.load_down.clone()) {
+            return Err(failure);
+        }
         Ok(self.with(|s| Snapshot {
             project: s.project.clone(),
             revision: FakeDb::revision(s),
@@ -871,12 +877,14 @@ impl Disk {
         self.dir.path().join("p.archibald")
     }
 
-    /// Ce que ferait une autre version : changer le numéro du format.
+    /// Ce que ferait une autre version : un vrai projet d'un format plus ancien, ou le numéro
+    /// d'un format plus récent.
     fn set_format(&self, format: i64) {
-        let conn = rusqlite::Connection::open(self.path()).unwrap();
         if format < archibald_store::FORMAT {
-            conn.execute_batch("DROP TABLE archibald_meta").unwrap();
+            archibald_store::rewrite_sqlite_at_format(&self.path(), format).unwrap();
+            return;
         }
+        let conn = rusqlite::Connection::open(self.path()).unwrap();
         conn.execute("UPDATE schema_version SET version = ?1", [format])
             .unwrap();
     }
@@ -917,4 +925,60 @@ fn a_real_project_upgraded_elsewhere_turns_read_only() {
     disk.set_format(archibald_store::FORMAT + 1);
     until(&mut session, true, |s| s.read_only().is_some());
     assert_eq!(session.read_only(), Some(ReadOnly::Newer { lost: 0 }));
+}
+
+// --- Rafraîchir à la main ---
+
+#[test]
+fn a_refresh_with_nothing_new_says_so() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    session.refresh();
+    assert!(session.is_refreshing());
+    event(&mut session, |e| matches!(e, Event::UpToDate).then_some(()));
+    assert!(!session.is_refreshing());
+}
+
+#[test]
+fn a_refresh_writes_what_waits_then_reads_the_database() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    add(&mut session, "Ici");
+    db.write_elsewhere("Ailleurs");
+    session.refresh();
+    until(&mut session, true, |s| !s.is_refreshing());
+    assert_eq!(names(session.project()), ["Ailleurs", "Ici"]);
+    assert_eq!(db.names(), ["Ailleurs", "Ici"]);
+    assert_eq!(session.pending(), 0);
+}
+
+#[test]
+fn a_refresh_waits_for_the_user_to_stop_typing() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    db.write_elsewhere("Ailleurs");
+    session.refresh();
+    for _ in 0..30 {
+        assert!(session.poll(false).is_none());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(session.is_refreshing(), "still shown as running");
+    until(&mut session, false, Session::knows_newer);
+    assert_eq!(session.newer_count(), Some(1));
+    until(&mut session, true, |s| !s.is_refreshing());
+    assert_eq!(names(session.project()), ["Ailleurs"]);
+}
+
+#[test]
+fn a_failed_refresh_is_reported_and_ends() {
+    let db = FakeDb::new();
+    let mut session = db.session();
+    db.with(|s| s.load_down = Some(failure(FailureKind::Connection)));
+    session.refresh();
+    let failed = event(&mut session, |e| match e {
+        Event::RefreshFailed(f) => Some(f),
+        _ => None,
+    });
+    assert_eq!(failed.kind, FailureKind::Connection);
+    assert!(!session.is_refreshing());
 }

@@ -12,9 +12,10 @@ mod common;
 
 use archibald_app::settings::ThemeChoice;
 use archibald_core::{
-    Class, Command, Dependency, DependencyId, Entity, MetadataContent, MetadataField,
-    MetadataFieldId, MetadataKind, MetadataOption, MetadataOptionId, MetadataScope, MetadataValue,
-    Passing, Position, Project, System, Workspace,
+    Class, ClassKind, Command, Dependency, DependencyId, Entity, HttpMethod, IoDirection, IoValue,
+    IoValueId, MetadataContent, MetadataField, MetadataFieldId, MetadataKind, MetadataOption,
+    MetadataOptionId, MetadataScope, MetadataValue, Passing, Position, Project, System, SystemId,
+    SystemKind, TypeRef, TypeSpec, Workspace,
 };
 use archibald_i18n::Lang;
 use archibald_store::Signature;
@@ -97,8 +98,11 @@ fn music(lang: Lang) -> Project {
     };
     let apps = system(
         &mut b,
-        t("Applications", "Apps"),
-        t("Les écrans mobile et web.", "The mobile and web screens."),
+        t("Application mobile", "Mobile app"),
+        t(
+            "Les écrans pour iOS et Android.",
+            "The iOS and Android screens.",
+        ),
         (360.0, 0.0),
         interface,
         t("Applications", "Apps"),
@@ -159,8 +163,8 @@ fn music(lang: Lang) -> Project {
         &mut b,
         t("Paiement", "Payments"),
         t(
-            "Encaisse par l'intermédiaire d'un prestataire.",
-            "Charges through a payment provider.",
+            "Le prestataire qui débite les cartes.",
+            "The provider that charges cards.",
         ),
         (720.0, 600.0),
         infrastructure,
@@ -199,19 +203,21 @@ fn music(lang: Lang) -> Project {
         playback,
         t("Savoir ce qui a été écouté", "Know what was played"),
     );
-    b.link(
-        plans,
-        accounts,
-        t(
-            "Rattacher la formule au compte",
-            "Attach the plan to an account",
-        ),
-    );
-    b.link(
-        plans,
-        payments,
-        t("Prélever chaque mois", "Charge every month"),
-    );
+    for (id, kind) in [
+        (apps, SystemKind::Application),
+        (plans, SystemKind::Application),
+        (payments, SystemKind::External),
+    ] {
+        let mut system = b.0.project().system(id).unwrap().clone();
+        system.kind = kind;
+        b.0.execute(Command::Update(system.into())).unwrap();
+    }
+    let domain = MetadataValue {
+        system: plans,
+        field: layer,
+        content: MetadataContent::Option(domain),
+    };
+    subscriptions(&mut b, lang, &domain, accounts, payments);
 
     let track = b.class(
         catalog,
@@ -305,7 +311,10 @@ fn music(lang: Lang) -> Project {
     b.attribute(
         queue,
         t("suivantes", "upcoming"),
-        external(t("Vec<IdPiste>", "Vec<TrackId>")),
+        TypeSpec {
+            ty: TypeRef::List(Box::new(TypeRef::Class(track))),
+            passing: Passing::Unspecified,
+        },
         "",
     );
     b.attribute(queue, t("aleatoire", "shuffle"), external("bool"), "");
@@ -341,6 +350,154 @@ fn music(lang: Lang) -> Project {
     b.0.project().clone()
 }
 
+/// L'intérieur du service d'abonnements : un nœud de chaque genre, ou presque.
+fn subscriptions(
+    b: &mut Builder,
+    lang: Lang,
+    layer: &MetadataValue,
+    accounts: SystemId,
+    payments: SystemId,
+) {
+    let t = |fr, en| tr(lang, fr, en);
+    let plans = layer.system;
+    let node = |b: &mut Builder, kind, name: &str, at: (f32, f32), fill: &dyn Fn(&mut System)| {
+        let mut system = System::new(Some(plans), name, Position::new(at.0, at.1));
+        system.kind = kind;
+        fill(&mut system);
+        let id = system.id;
+        b.create(system);
+        if kind != SystemKind::Reference {
+            b.create(MetadataValue {
+                system: id,
+                ..layer.clone()
+            });
+        }
+        id
+    };
+    let subscribe = node(
+        b,
+        SystemKind::HttpEndpoint,
+        t("Souscrire", "Subscribe"),
+        (0.0, 0.0),
+        &|s| {
+            s.description = t("Démarre un essai gratuit.", "Starts a free trial.").into();
+            s.http_method = HttpMethod::Post;
+            s.route = t("/abonnements", "/subscriptions").into();
+            s.output = t("L'abonnement créé.", "The new subscription.").into();
+        },
+    );
+    let renew = node(
+        b,
+        SystemKind::Task,
+        t("Renouveler", "Renew"),
+        (0.0, 200.0),
+        &|s| {
+            s.description = t(
+                "Prolonge ce qui arrive à terme.",
+                "Extends what is about to end.",
+            )
+            .into();
+            s.schedule = t("chaque nuit à 2 h", "every night at 2 am").into();
+            s.recurrence = t("toutes les 24 h", "every 24 hours").into();
+            s.output = t("Les abonnements prolongés.", "The renewed subscriptions.").into();
+        },
+    );
+    let open = node(
+        b,
+        SystemKind::Action,
+        t("Ouvrir un abonnement", "Open a subscription"),
+        (400.0, 0.0),
+        &|s| {
+            s.output = t("L'essai gratuit.", "The free trial.").into();
+            s.description = t("Crée l'essai d'un compte.", "Creates an account's trial.").into();
+            s.comment = t(
+                "Un seul essai gratuit par compte.",
+                "One free trial per account.",
+            )
+            .into();
+        },
+    );
+    let charge = node(
+        b,
+        SystemKind::Action,
+        t("Prélever l'échéance", "Charge what is due"),
+        (400.0, 200.0),
+        &|s| {
+            s.description = t(
+                "Débite un mois de formule.",
+                "Charges one month of the plan.",
+            )
+            .into();
+            s.input = t("Ce qui est échu.", "What is due.").into();
+            s.output = t("Payé, ou refusé.", "Paid, or declined.").into();
+        },
+    );
+    for (target, y) in [(accounts, 0.0), (payments, 200.0)] {
+        node(b, SystemKind::Reference, "", (800.0, y), &|s| {
+            s.target = Some(target);
+        });
+    }
+    b.link(subscribe, open, "");
+    b.link(renew, charge, "");
+    b.link(
+        open,
+        accounts,
+        t("Rattacher au compte", "Attach to the account"),
+    );
+    b.link(charge, payments, t("Débiter la carte", "Charge the card"));
+
+    let data = |b: &mut Builder, kind, name: &str, text: &str, x: f32| {
+        let mut class = Class::new(plans, name, Position::new(x, 400.0));
+        class.description = text.into();
+        class.kind = kind;
+        class.attributes_exhaustive = true;
+        let id = class.id;
+        b.create(class);
+        id
+    };
+    let plan = data(
+        b,
+        ClassKind::Struct,
+        t("Formule", "Plan"),
+        t("Ce qu'on propose.", "What is on offer."),
+        0.0,
+    );
+    b.attribute(plan, t("nom", "name"), external("String"), "");
+    let prices = TypeRef::Map(
+        Box::new(TypeRef::External(t("Devise", "Currency").into())),
+        Box::new(TypeRef::External(t("Montant", "Amount").into())),
+    );
+    b.attribute(
+        plan,
+        t("prix", "prices"),
+        TypeSpec {
+            ty: prices,
+            passing: Passing::Unspecified,
+        },
+        "",
+    );
+    let status = data(
+        b,
+        ClassKind::Enumeration,
+        t("Statut", "Status"),
+        t("Où en est un abonnement.", "Where a subscription stands."),
+        400.0,
+    );
+    b.attribute(status, t("Essai", "Trial"), external("Date"), "");
+    b.attribute(status, t("Actif", "Active"), TypeSpec::default(), "");
+    b.attribute(status, t("Resilie", "Cancelled"), TypeSpec::default(), "");
+    b.create(Entity::IoValue(IoValue {
+        id: IoValueId::new(),
+        owner: open,
+        direction: IoDirection::Input,
+        name: t("formule", "plan").into(),
+        description: String::new(),
+        comment: String::new(),
+        spec: of_class(plan, Passing::Unspecified),
+        order: 0,
+    }));
+}
+
 /// Ce que Claude propose : les podcasts, et la description qui manquait.
 fn submit_podcasts(app: &App, lang: Lang) {
     let t = |fr, en| tr(lang, fr, en);
@@ -366,7 +523,7 @@ fn submit_podcasts(app: &App, lang: Lang) {
     .into();
     let mut episode = Class::new(podcasts.id, t("Episode", "Episode"), Position::default());
     episode.description = t("Un épisode d'une émission.", "One episode of a show.").into();
-    let apps = ai::system(project, t("Applications", "Apps"));
+    let apps = ai::system(project, t("Application mobile", "Mobile app"));
     let playback = ai::system(project, t("Lecture", "Playback"));
     let mut picks = ai::system(project, t("Recommandations", "Recommendations"));
     picks.description = t(
@@ -446,8 +603,8 @@ fn team(lang: Lang) -> App {
     elsewhere(&app, "Léa", |project| {
         let mut payments = ai::system(project, t("Paiement", "Payments"));
         payments.description = t(
-            "Encaisse par l'intermédiaire d'un prestataire, et rembourse sous 14 jours.",
-            "Charges through a payment provider, and refunds within 14 days.",
+            "Le prestataire qui débite les cartes, et rembourse sous 14 jours.",
+            "The provider that charges cards, and refunds within 14 days.",
         )
         .into();
         Command::Update(payments.into())
@@ -520,6 +677,11 @@ fn readme_images() {
         let mut app = App::open(options(lang, ThemeChoice::Light), music(lang));
         app.go_to(t("Lecture", "Playback"));
         picture(&mut app, &mut shots, lang, "overview");
+
+        let mut app = App::open(options(lang, ThemeChoice::Light), music(lang));
+        app.go_to(t("Ouvrir un abonnement", "Open a subscription"));
+        app.key(egui::Key::F);
+        picture(&mut app, &mut shots, lang, "nodes");
 
         let mut app = App::open(options(lang, ThemeChoice::Dark), music(lang));
         app.go_to(t("Lecteur", "Player"));
