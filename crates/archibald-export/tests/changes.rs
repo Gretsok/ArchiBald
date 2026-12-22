@@ -470,3 +470,137 @@ fn a_reference_is_named_after_its_target() {
         "Ajout de la référence → Boutique / Catalogue"
     );
 }
+
+// --- Points de sortie ---
+
+fn details(lines: &[archibald_export::ChangeLine]) -> Vec<(&str, Option<&str>, Option<&str>)> {
+    let all = lines.iter().flat_map(|l| &l.details);
+    all.map(|d| (d.label.as_str(), d.before.as_deref(), d.after.as_deref()))
+        .collect()
+}
+
+#[test]
+fn exit_points_read_in_their_own_words() {
+    let b = base();
+    let mut call = System::new(Some(b.shop.id), "Débiter", Position::default());
+    call.kind = SystemKind::HttpCall;
+    call.http_method = HttpMethod::Post;
+    call.route = "https://a".into();
+    let mut after = call.clone();
+    after.route = "https://b".into();
+    after.input = "Le montant".into();
+    after.output = "Le reçu".into();
+    let p = project(&b, vec![call.clone().into()]);
+    let changes = ChangeSet(vec![Change::updated(call.clone(), after.clone())]);
+    let lines = describe_changes(&p, &p, &changes, Lang::Fr);
+    assert_eq!(lines[0].title, "Appel HTTP Boutique / Catalogue / Débiter");
+    assert_eq!(
+        details(&lines),
+        [
+            ("Envoyé", None, Some("Le montant")),
+            ("Réponse", None, Some("Le reçu")),
+            ("Adresse", Some("https://a"), Some("https://b")),
+        ]
+    );
+    // Devenu fichier : l'adresse perdue garde le nom qu'elle avait.
+    let mut file = System {
+        kind: SystemKind::File,
+        destination: "recus/{id}.pdf".into(),
+        ..after.clone()
+    };
+    file.clear_foreign_fields();
+    let changes = ChangeSet(vec![Change::updated(after.clone(), file.clone())]);
+    let lines = describe_changes(&p, &p, &changes, Lang::En);
+    assert_eq!(lines[0].title, "File Boutique / Catalogue / Débiter");
+    assert_eq!(
+        details(&lines),
+        [
+            ("Kind", Some("HTTP call"), Some("File")),
+            ("Response", Some("Le reçu"), None),
+            ("HTTP method", Some("POST"), None),
+            ("Address", Some("https://b"), None),
+            ("Destination", None, Some("recus/{id}.pdf")),
+        ]
+    );
+    let conflict = Conflict {
+        entity: EntityId::System(call.id),
+        kind: ConflictKind::BothChanged(vec![Field::Destination]),
+        base: Some(file.clone().into()),
+        target: Some(file.clone().into()),
+        incoming: Some(
+            System {
+                destination: String::new(),
+                ..file.clone()
+            }
+            .into(),
+        ),
+    };
+    let text = describe_conflict(&p, &conflict, Lang::Fr);
+    assert_eq!(text.title, "Fichier Boutique / Catalogue / Débiter");
+    assert_eq!(text.reason, "Les deux versions ont modifié : Destination");
+    assert_eq!(text.main, "Destination : recus/{id}.pdf");
+    assert_eq!(text.incoming, "Destination : (vide)");
+    // Supprimé d'un côté, changé de genre de l'autre : même le champ effacé est montré.
+    let conflict = Conflict {
+        kind: ConflictKind::DeletedInTarget,
+        base: Some(after.into()),
+        target: None,
+        incoming: Some(file.into()),
+        ..conflict
+    };
+    let text = describe_conflict(&p, &conflict, Lang::En);
+    assert!(text.incoming.contains("Kind: File"), "{}", text.incoming);
+    assert!(text.incoming.contains("(empty)"), "{}", text.incoming);
+}
+
+#[test]
+fn an_added_exit_point_folds_what_it_sends() {
+    let b = base();
+    let mut file = System::new(Some(b.shop.id), "Facture", Position::default());
+    file.kind = SystemKind::File;
+    let value = |owner, name: &str, direction| IoValue {
+        id: IoValueId::new(),
+        owner,
+        direction,
+        name: name.into(),
+        description: String::new(),
+        comment: String::new(),
+        spec: TypeSpec::default(),
+        order: 0,
+    };
+    let entities: Vec<Entity> = vec![
+        file.clone().into(),
+        value(file.id, "total", IoDirection::Input).into(),
+    ];
+    let before = project(&b, vec![]);
+    let after = project(&b, entities.clone());
+    let changes = created(&entities);
+    let lines = describe_changes(&before, &after, &changes, Lang::Fr);
+    assert_eq!(lines[0].title, "Fichier Boutique / Catalogue / Facture");
+    assert_eq!(details(&lines), [("Contenu", None, Some("total"))]);
+    assert_eq!(
+        summarize(&before, &after, &changes, Lang::Fr),
+        "Ajout du fichier Facture et de l'entrée total"
+    );
+    let alone = describe_changes(&after, &after, &created(&entities[1..]), Lang::En);
+    assert_eq!(
+        alone[0].title,
+        "Content Boutique / Catalogue / Facture / total"
+    );
+    let mut call = file;
+    call.kind = SystemKind::HttpCall;
+    let entities: Vec<Entity> = vec![
+        call.clone().into(),
+        value(call.id, "montant", IoDirection::Input).into(),
+        value(call.id, "reçu", IoDirection::Output).into(),
+    ];
+    let after = project(&b, entities.clone());
+    let lines = describe_changes(&before, &after, &created(&entities), Lang::En);
+    assert_eq!(
+        details(&lines),
+        [
+            ("Sent", None, Some("montant")),
+            ("Response", None, Some("reçu"))
+        ]
+    );
+}

@@ -54,6 +54,8 @@ pub enum Tone {
     Pencil,
     /// Points d'entrée.
     Entry,
+    /// Points de sortie.
+    Exit,
 }
 
 /// Icône posée dans un nœud, en unités du graphe depuis son coin haut-gauche.
@@ -64,12 +66,13 @@ pub struct Glyph {
     pub tone: Tone,
 }
 
-/// Pastille pleine d'un point d'entrée, portant son icône.
+/// Pastille pleine d'un point d'entrée ou de sortie, portant son icône.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pill {
     pub center: Pos2,
     pub radius: f32,
     pub icon: Icon,
+    pub tone: Tone,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,7 +129,7 @@ pub struct NodeLayout {
     pub elided: bool,
     pub glyphs: Vec<Glyph>,
     pub pill: Option<Pill>,
-    /// Puce de la méthode d'un endpoint HTTP.
+    /// Puce de la méthode d'un endpoint ou d'un appel HTTP.
     pub chip: Option<Rect>,
 }
 
@@ -176,7 +179,8 @@ pub fn elide(text: &str, face: Face, size: f32, max: f32, m: &mut dyn Measure) -
 
 /// Vrai si un identifiant se coupe bien entre ces deux caractères : `Ligne|De|Commande`, `a/|b`.
 fn is_hinge(before: char, after: char) -> bool {
-    matches!(before, '/' | '_' | '-' | '.' | ':') && after.is_alphanumeric()
+    // `{` ouvre une partie variable : `factures/|{mois}`.
+    matches!(before, '/' | '_' | '-' | '.' | ':') && (after.is_alphanumeric() || after == '{')
         || before.is_lowercase() && after.is_uppercase()
 }
 
@@ -241,6 +245,10 @@ pub fn layout_node(node: &NodeContent, lang: Lang, m: &mut dyn Measure) -> NodeL
         Body::System(body) => match body.kind {
             SystemKind::Action => layout_action(node, body, lang, m),
             SystemKind::Task | SystemKind::HttpEndpoint => layout_entry(node, body, lang, m),
+            SystemKind::HttpCall
+            | SystemKind::File
+            | SystemKind::Message
+            | SystemKind::Notification => layout_exit(node, body, lang, m),
             SystemKind::Reference => layout_reference(body, lang, m),
             SystemKind::Standard | SystemKind::Application | SystemKind::External => {
                 layout_system(node, body, lang, m)
@@ -259,6 +267,10 @@ pub fn system_icon(kind: SystemKind) -> Option<Icon> {
         SystemKind::Action => Some(Icon::Action),
         SystemKind::Task => Some(Icon::Task),
         SystemKind::HttpEndpoint => Some(Icon::Endpoint),
+        SystemKind::HttpCall => Some(Icon::HttpCall),
+        SystemKind::File => Some(Icon::File),
+        SystemKind::Message => Some(Icon::Message),
+        SystemKind::Notification => Some(Icon::Notification),
         SystemKind::Reference => Some(Icon::Reference),
     }
 }
@@ -281,6 +293,10 @@ pub fn kind_label(kind: crate::content::Kind) -> Option<&'static str> {
         Kind::System(SystemKind::Action) => "node.kind_action",
         Kind::System(SystemKind::Task) => "node.kind_task",
         Kind::System(SystemKind::HttpEndpoint) => "node.kind_endpoint",
+        Kind::System(SystemKind::HttpCall) => "node.kind_http_call",
+        Kind::System(SystemKind::File) => "node.kind_file",
+        Kind::System(SystemKind::Message) => "node.kind_message",
+        Kind::System(SystemKind::Notification) => "node.kind_notification",
         Kind::System(SystemKind::Reference) => "node.kind_reference",
         Kind::Class(ClassKind::Struct) => "node.kind_struct",
         Kind::Class(ClassKind::Enumeration) => "node.kind_enum",
@@ -306,6 +322,9 @@ pub const BAND: f32 = 10.0;
 /// Profondeur de la pointe d'un point d'entrée, et marge de texte qu'elle prend à droite.
 pub const ARROW_DEPTH: f32 = 19.0;
 const ARROW_ROOM: f32 = 30.0;
+/// Profondeur de l'encoche d'un point de sortie, et marge de texte qu'elle prend à gauche.
+pub const NOTCH_DEPTH: f32 = 18.0;
+const NOTCH_ROOM: f32 = 32.0;
 /// Corps des étiquettes de genre.
 const LABEL: f32 = 10.5;
 /// Actions montrées sur leur système, au plus.
@@ -351,7 +370,7 @@ fn layout_system(
         let (one, many) = ("node.reference_one", "node.reference_many");
         inside.push(count(lang, one, many, body.references));
     }
-    if inside.is_empty() && body.entry_points == 0 {
+    if inside.is_empty() && body.entry_points == 0 && body.exit_points == 0 {
         inside.push(lang.tr("canvas.nothing_inside").to_owned());
     }
     if !body.externals.is_empty() {
@@ -364,19 +383,23 @@ fn layout_system(
         ));
     }
     let notes = indicators_width(&node.notes, m);
-    let entries = (body.entry_points > 0).then(|| {
-        let (one, many) = ("node.entry_point_one", "node.entry_point_many");
-        let text = count(lang, one, many, body.entry_points);
-        let width = 16.0 + m.width(&text, Face::Strong, 12.0);
-        (text, width)
-    });
-    let reserved = notes + entries.as_ref().map_or(0.0, |(_, w)| w + 14.0);
+    let counts = point_counts(body, lang, m);
+    let counted: f32 = counts.iter().map(|c| c.width + COUNT_GAP).sum();
     // Le pied élargit la carte s'il le faut, sans dépasser la largeur des plus longs noms.
     let inside = inside.join("  ·  ");
-    let footer = m.width(&inside, Face::Sans, 12.0) + reserved + 2.0 * SYSTEM_PAD;
-    // Au-delà, les points d'entrée prennent leur propre ligne : un nombre coupé ne dit plus rien.
-    let two_lines = entries.is_some() && !inside.is_empty() && footer > SYSTEM_WIDTH.1;
-    let reserved = if two_lines { notes } else { reserved };
+    let footer = m.width(&inside, Face::Sans, 12.0) + notes + counted + 2.0 * SYSTEM_PAD;
+    // Au-delà, les points d'entrée et de sortie prennent leurs propres lignes, au-dessus du
+    // reste : un nombre coupé ne dit plus rien.
+    let alone = inside.is_empty() && counts.len() < 2;
+    let split = !counts.is_empty() && !alone && footer > SYSTEM_WIDTH.1;
+    let beside_counts = if inside.is_empty() { notes } else { -COUNT_GAP };
+    let together = counted + beside_counts <= SYSTEM_WIDTH.1 - 2.0 * SYSTEM_PAD;
+    let count_lines = if together { 1 } else { counts.len() };
+    let extra_lines = match split {
+        true => count_lines - usize::from(inside.is_empty()),
+        false => 0,
+    };
+    let reserved = if split { notes } else { notes + counted };
     let comfortable = if node.description.len() > 60 {
         240.0
     } else {
@@ -463,41 +486,73 @@ fn layout_system(
     const ABOVE_RULE: f32 = 10.0;
     const BELOW_RULE: f32 = 8.0;
     const LINE: f32 = 18.0;
-    let extra = if two_lines { LINE } else { 0.0 };
+    let extra = extra_lines as f32 * LINE;
     let height = snap_up(page.y + ABOVE_RULE + BELOW_RULE + extra + FOOT + SYSTEM_BOTTOM);
     page.y = height - SYSTEM_BOTTOM - FOOT - extra;
     page.out.marks.push(Mark::Rule(page.y - BELOW_RULE));
     page.out.footer = page.y - BELOW_RULE;
     let (text, _) = elide(&inside, Face::Sans, 12.0, inner - reserved, m);
-    let beside = match text.is_empty() || two_lines {
+    let mut x = match text.is_empty() || split {
         true => 0.0,
-        false => m.width(&text, Face::Sans, 12.0) + 14.0,
+        false => m.width(&text, Face::Sans, 12.0) + COUNT_GAP,
     };
-    let entries_y = page.y;
+    let mut count_y = page.y;
     page.y += extra;
     let y = page.y;
     if !text.is_empty() {
         page.text(text, Face::Sans, Tone::Soft, 12.0, FOOT);
     }
-    if let Some((text, _)) = entries {
-        // Le seul emploi de la couleur des points d'entrée hors d'eux : leur nombre.
-        let x = SYSTEM_PAD + beside;
-        page.glyph(Icon::Endpoint, pos2(x, entries_y + 2.0), 12.0, Tone::Entry);
-        let room = inner - beside - 16.0 - if two_lines { 0.0 } else { notes };
-        let (text, _) = elide(&text, Face::Strong, 12.0, room, m);
-        page.line_at(
-            x + 16.0,
-            entries_y,
-            text,
-            Face::Strong,
-            Tone::Entry,
-            12.0,
-            FOOT,
-        );
+    for (i, count) in counts.iter().enumerate() {
+        if i > 0 && split && !together {
+            count_y += LINE;
+            x = 0.0;
+        }
+        let left = SYSTEM_PAD + x;
+        page.glyph(count.icon, pos2(left, count_y + 2.0), 12.0, count.tone);
+        let room = inner - x - 16.0 - if count_y < y { 0.0 } else { notes };
+        let (text, _) = elide(&count.text, Face::Strong, 12.0, room, m);
+        let left = left + 16.0;
+        page.line_at(left, count_y, text, Face::Strong, count.tone, 12.0, FOOT);
+        x += count.width + COUNT_GAP;
     }
     page.indicators(&node.notes, width - SYSTEM_PAD, y, FOOT, m);
     page.out.size = vec2(width, height);
     page.out
+}
+
+/// Espace entre deux nombres du pied d'un système.
+const COUNT_GAP: f32 = 14.0;
+
+/// Nombre de points d'entrée ou de sortie, au pied de leur système.
+struct PointCount {
+    icon: Icon,
+    tone: Tone,
+    text: String,
+    /// Icône comprise.
+    width: f32,
+}
+
+/// Le seul emploi des couleurs des points d'entrée et de sortie hors d'eux : leur nombre.
+fn point_counts(body: &SystemBody, lang: Lang, m: &mut dyn Measure) -> Vec<PointCount> {
+    let entry = ("node.entry_point_one", "node.entry_point_many");
+    let exit = ("node.exit_point_one", "node.exit_point_many");
+    let all = [
+        (body.entry_points, Icon::Endpoint, Tone::Entry, entry),
+        (body.exit_points, Icon::HttpCall, Tone::Exit, exit),
+    ];
+    let shown = all.into_iter().filter(|(n, ..)| *n > 0);
+    shown
+        .map(|(n, icon, tone, (one, many))| {
+            let text = count(lang, one, many, n);
+            let width = 16.0 + m.width(&text, Face::Strong, 12.0);
+            PointCount {
+                icon,
+                tone,
+                text,
+                width,
+            }
+        })
+        .collect()
 }
 
 /// Place prise par les indicateurs (commentaire, liens) d'un nœud.
@@ -518,6 +573,8 @@ const LEAF_TOP: f32 = 14.0;
 /// Colonne des intitulés « → entrée », « ← sortie ».
 const IO_LABEL: f32 = 54.0;
 const IO_TEXT: usize = 60;
+/// Corps des valeurs typées.
+const IO_MONO: f32 = 11.5;
 
 fn layout_action(
     node: &NodeContent,
@@ -526,19 +583,16 @@ fn layout_action(
     m: &mut dyn Measure,
 ) -> NodeLayout {
     const NAME: f32 = 14.0;
-    const MONO: f32 = 11.5;
     let lead = 24.0;
     let labels = [
         format!("→ {}", lang.tr("node.input")),
         format!("← {}", lang.tr("node.output")),
     ];
-    // La colonne des intitulés s'élargit pour une langue aux mots plus longs.
-    let column = labels.iter().map(|l| m.width(l, Face::Sans, 12.0) + 8.0);
-    let column = column.fold(IO_LABEL, f32::max).min(90.0);
+    let column = io_column(&labels, m);
     let mut widest = m.width(&node.name, Face::Title, NAME) + lead;
     for io in [&body.input, &body.output] {
         let spans = io_spans(io, lang);
-        widest = widest.max(column + width_of(&spans, MONO, m));
+        widest = widest.max(column + width_of(&spans, IO_MONO, m));
     }
     let width = snap_up((widest + 2.0 * LEAF_PAD + 2.0).clamp(220.0, 300.0));
     let inner = width - 2.0 * LEAF_PAD;
@@ -562,40 +616,60 @@ fn layout_action(
     page.out.marks.push(Mark::Dashed(page.y));
     page.y += 7.0;
     for (label, io) in labels.into_iter().zip([&body.input, &body.output]) {
-        let (label, _) = elide(&label, Face::Sans, 12.0, column - 4.0, m);
-        let y = page.y;
-        page.line_at(LEAF_PAD, y, label, Face::Sans, Tone::Soft, 12.0, 18.0);
-        let x = LEAF_PAD + column;
-        let room = inner - column;
-        if io.is_empty() {
-            page.line_at(x, y, "—".into(), Face::Sans, Tone::Soft, 12.0, 18.0);
-            page.y += 18.0;
-            continue;
-        }
-        if !io.values.is_empty() {
-            let (spans, cut) = elide_spans(io_spans(io, lang), MONO, room, m);
-            page.out.elided |= cut;
-            page.out.lines.push(Line {
-                x,
-                y: page.y,
-                size: MONO,
-                height: 18.0,
-                spans,
-            });
-            let middle = page.y + 9.0;
-            (page.out.anchors).extend(io.values.iter().map(|v| (v.id, middle)));
-            page.y += 18.0;
-        }
-        if !io.text.is_empty() {
-            let short: String = io.text.chars().take(IO_TEXT).collect();
-            let (text, cut) = elide(&short, Face::Sans, 12.0, room, m);
-            page.out.elided |= cut || short.len() < io.text.len();
-            page.line_at(x, page.y, text, Face::Sans, Tone::Soft, 12.0, 18.0);
-            page.y += 18.0;
-        }
+        io_rows(&mut page, &label, io, (column, inner), lang, m);
     }
     finish_leaf(&mut page, &node.notes, width, LEAF_PAD, m);
     page.out
+}
+
+/// Une entrée ou une sortie : son intitulé dans une colonne de largeur `column`, puis ses valeurs
+/// typées et son texte libre, à partir de `page.x` et sur une largeur `inner`.
+fn io_rows(
+    page: &mut Page,
+    label: &str,
+    io: &Io,
+    (column, inner): (f32, f32),
+    lang: Lang,
+    m: &mut dyn Measure,
+) {
+    const LINE: f32 = 18.0;
+    let (label, _) = elide(label, Face::Sans, 12.0, column - 4.0, m);
+    let left = page.x;
+    page.line_at(left, page.y, label, Face::Sans, Tone::Soft, 12.0, LINE);
+    let x = left + column;
+    let room = inner - column;
+    if io.is_empty() {
+        page.line_at(x, page.y, "—".into(), Face::Sans, Tone::Soft, 12.0, LINE);
+        page.y += LINE;
+        return;
+    }
+    if !io.values.is_empty() {
+        let (spans, cut) = elide_spans(io_spans(io, lang), IO_MONO, room, m);
+        page.out.elided |= cut;
+        page.out.lines.push(Line {
+            x,
+            y: page.y,
+            size: IO_MONO,
+            height: LINE,
+            spans,
+        });
+        let middle = page.y + LINE / 2.0;
+        (page.out.anchors).extend(io.values.iter().map(|v| (v.id, middle)));
+        page.y += LINE;
+    }
+    if !io.text.is_empty() {
+        let short: String = io.text.chars().take(IO_TEXT).collect();
+        let (text, cut) = elide(&short, Face::Sans, 12.0, room, m);
+        page.out.elided |= cut || short.len() < io.text.len();
+        page.line_at(x, page.y, text, Face::Sans, Tone::Soft, 12.0, LINE);
+        page.y += LINE;
+    }
+}
+
+/// Largeur de la colonne des intitulés : plus large pour une langue aux mots plus longs.
+fn io_column(labels: &[String], m: &mut dyn Measure) -> f32 {
+    let widths = labels.iter().map(|l| m.width(l, Face::Sans, 12.0) + 8.0);
+    widths.fold(IO_LABEL, f32::max).min(90.0)
 }
 
 /// Valeurs typées d'une entrée ou d'une sortie, séparées par des virgules.
@@ -648,6 +722,7 @@ fn layout_entry(
         center: pos2(LEAF_PAD + PILL / 2.0, LEAF_TOP + PILL / 2.0),
         radius: PILL / 2.0,
         icon,
+        tone: Tone::Entry,
     });
     if let Some(label) = label_text(lang, node.kind()) {
         let x = LEAF_PAD + PILL + 8.0;
@@ -711,6 +786,132 @@ fn layout_entry(
     }
     finish_leaf(&mut page, &node.notes, width, ARROW_ROOM, m);
     page.out
+}
+
+/// Un point de sortie : ce qu'il est, son nom, où il écrit, puis ce qu'il envoie et reçoit.
+fn layout_exit(
+    node: &NodeContent,
+    body: &SystemBody,
+    lang: Lang,
+    m: &mut dyn Measure,
+) -> NodeLayout {
+    const NAME: f32 = 14.0;
+    const PLACE: f32 = 12.5;
+    const PILL: f32 = 24.0;
+    const LINE: f32 = 20.0;
+    let call = body.kind == SystemKind::HttpCall;
+    let method = method_text(body.method).filter(|_| call);
+    let chip = method.map_or(0.0, |text| m.width(text, Face::Mono, 12.0) + 14.0);
+    let lead = if method.is_some() { chip + 8.0 } else { 0.0 };
+    let place = body.place();
+    // Rien de décrit : la ligne ne s'affiche pas, comme sur un point d'entrée.
+    let (labels, ios): (Vec<String>, Vec<&Io>) = exit_ios(body)
+        .into_iter()
+        .filter(|(.., io)| !io.is_empty())
+        .map(|(arrow, key, _, io)| (format!("{arrow} {}", lang.tr(key)), io))
+        .unzip();
+    let column = io_column(&labels, m);
+
+    let mut widest = m.width(&node.name, Face::Title, NAME);
+    widest = widest.max(lead + m.width(place, Face::Mono, PLACE));
+    for io in &ios {
+        let values = width_of(&io_spans(io, lang), IO_MONO, m);
+        let text = m.width(&io.text, Face::Sans, 12.0);
+        widest = widest.max(column + values.max(text));
+    }
+    let width = snap_up((widest + NOTCH_ROOM + LEAF_PAD + 2.0).clamp(240.0, 320.0));
+    let inner = width - NOTCH_ROOM - LEAF_PAD;
+    let mut page = Page::new(NOTCH_ROOM, LEAF_TOP);
+    page.out.pill = system_icon(body.kind).map(|icon| Pill {
+        center: pos2(NOTCH_ROOM + PILL / 2.0, LEAF_TOP + PILL / 2.0),
+        radius: PILL / 2.0,
+        icon,
+        tone: Tone::Exit,
+    });
+    if let Some(label) = label_text(lang, node.kind()) {
+        let x = NOTCH_ROOM + PILL + 8.0;
+        let (label, _) = elide(&label, Face::Label, LABEL, inner - PILL - 8.0, m);
+        let y = LEAF_TOP + (PILL - 15.0) / 2.0;
+        page.line_at(x, y, label, Face::Label, Tone::Exit, LABEL, 15.0);
+    }
+    page.y = LEAF_TOP + PILL + 6.0;
+    let (name, cut) = wrap(&node.name, Face::Title, NAME, inner, 2, m);
+    page.paragraph(name, cut, Face::Title, Tone::Ink, NAME, LINE);
+    page.y += if method.is_some() { 6.0 } else { 2.0 };
+    if let Some(text) = method {
+        let rect = Rect::from_min_size(pos2(page.x, page.y), vec2(chip, LINE));
+        page.out.chip = Some(rect);
+        let x = page.x + 7.0;
+        page.line_at(x, page.y, text.into(), Face::Mono, Tone::Ink, 12.0, LINE);
+    }
+    page.x += lead;
+    if place.is_empty() {
+        let (text, _) = elide(
+            lang.tr(missing_place(body)),
+            Face::Sans,
+            12.0,
+            inner - lead,
+            m,
+        );
+        page.text(text, Face::Sans, Tone::Soft, 12.0, LINE);
+    } else {
+        let (lines, cut) = wrap_place(place, Face::Mono, PLACE, inner - lead, m);
+        page.paragraph(lines, cut, Face::Mono, Tone::Ink, PLACE, LINE);
+    }
+    page.x = NOTCH_ROOM;
+    page.y += 4.0;
+    for (label, io) in labels.iter().zip(ios) {
+        io_rows(&mut page, label, io, (column, inner), lang, m);
+    }
+    if !node.description.is_empty() {
+        page.y += 2.0;
+        let (text, cut) = wrap(&node.description, Face::Sans, 12.0, inner, 2, m);
+        page.paragraph(text, cut, Face::Sans, Tone::Soft, 12.0, 17.0);
+    }
+    finish_leaf(&mut page, &node.notes, width, LEAF_PAD, m);
+    page.out
+}
+
+/// Ce qu'un point de sortie envoie, puis reçoit : flèche, intitulé, phrase lue (clés de
+/// traduction) et contenu. Seul l'appel HTTP reçoit une réponse.
+pub fn exit_ios(body: &SystemBody) -> Vec<(char, &'static str, &'static str, &Io)> {
+    if body.kind == SystemKind::HttpCall {
+        vec![
+            ('→', "node.sent", "node.sent_is", &body.input),
+            ('←', "node.response", "node.response_is", &body.output),
+        ]
+    } else {
+        vec![('→', "node.content", "node.content_is", &body.input)]
+    }
+}
+
+/// Ce qu'on dit d'un point de sortie qui ne sait pas encore où il écrit (clé de traduction).
+pub fn missing_place(body: &SystemBody) -> &'static str {
+    match body.kind {
+        SystemKind::HttpCall => "node.no_address",
+        _ => "node.no_destination",
+    }
+}
+
+/// Une adresse ou un chemin sur deux lignes au plus. Trop long, il perd son milieu : son début
+/// dit chez qui l'on écrit, sa fin dit quoi.
+fn wrap_place(
+    text: &str,
+    face: Face,
+    size: f32,
+    max: f32,
+    m: &mut dyn Measure,
+) -> (Vec<String>, bool) {
+    let (lines, cut) = wrap(text, face, size, max, 2, m);
+    let [first, _] = &lines[..] else {
+        return (lines, cut);
+    };
+    if !cut {
+        return (lines, false);
+    }
+    let rest = text.get(first.len()..).unwrap_or_default();
+    let (last, _) = elide_start(rest, face, size, max, m);
+    (vec![first.clone(), last], true)
 }
 
 fn layout_reference(body: &SystemBody, lang: Lang, m: &mut dyn Measure) -> NodeLayout {
@@ -1520,6 +1721,187 @@ pub(crate) mod tests {
         );
         assert_eq!(texts(&bare)[1], "/");
         assert!(bare.chip.is_none());
+    }
+
+    fn exit(kind: SystemKind, place: &str) -> SystemBody {
+        let place = place.to_owned();
+        let (route, destination) = match kind {
+            SystemKind::HttpCall => (place, String::new()),
+            _ => (String::new(), place),
+        };
+        SystemBody {
+            kind,
+            route,
+            destination,
+            ..SystemBody::default()
+        }
+    }
+
+    fn stays_inside(layout: &NodeLayout) {
+        for line in &layout.lines {
+            let width = width_of(&line.spans, line.size, &mut Fixed);
+            assert!(line.x >= NOTCH_ROOM, "{line:?} : dans l'encoche");
+            assert!(line.x + width <= layout.size.x - LEAF_PAD + 0.1, "{line:?}");
+            assert!(line.y + line.height <= layout.size.y, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_call_shows_its_name_then_its_address_then_what_it_sends_and_receives() {
+        let id = EntityId::Attribute(AttributeId::new());
+        let body = SystemBody {
+            method: HttpMethod::Post,
+            input: Io {
+                values: vec![typed(id, "paiement", "Paiement")],
+                text: String::new(),
+            },
+            output: Io {
+                values: Vec::new(),
+                text: "Payé, ou refusé.".into(),
+            },
+            ..exit(SystemKind::HttpCall, "api.stripe.com/charges")
+        };
+        let layout = system("Débiter la carte", "", body);
+        assert_eq!(
+            texts(&layout),
+            [
+                "APPEL HTTP",
+                "Débiter la carte",
+                "POST",
+                "api.stripe.com/charges",
+                "→ envoyé",
+                "paiement: Paiement",
+                "← réponse",
+                "Payé, ou refusé."
+            ]
+        );
+        let pill = layout.pill.expect("une pastille");
+        assert_eq!((pill.icon, pill.tone), (Icon::HttpCall, Tone::Exit));
+        assert!(layout.chip.is_some() && layout.anchor(id).is_some() && !layout.elided);
+        assert_eq!(layout.lines[0].spans[0].tone, Tone::Exit);
+        stays_inside(&layout);
+    }
+
+    #[test]
+    fn a_file_a_message_and_a_notification_show_their_destination_and_content() {
+        for (kind, label, icon) in [
+            (SystemKind::File, "FICHIER", Icon::File),
+            (SystemKind::Message, "MESSAGE", Icon::Message),
+            (SystemKind::Notification, "NOTIFICATION", Icon::Notification),
+        ] {
+            let mut body = exit(kind, "commandes.payees");
+            body.input.text = "Numéro et montant.".into();
+            let layout = system("Annoncer", "", body);
+            assert_eq!(
+                texts(&layout),
+                [
+                    label,
+                    "Annoncer",
+                    "commandes.payees",
+                    "→ contenu",
+                    "Numéro et montant."
+                ]
+            );
+            assert_eq!(layout.pill.map(|p| p.icon), Some(icon));
+            assert!(layout.chip.is_none());
+            stays_inside(&layout);
+        }
+    }
+
+    #[test]
+    fn an_exit_point_without_destination_says_so_and_skips_what_is_empty() {
+        let file = system("Exporter", "", exit(SystemKind::File, ""));
+        assert_eq!(
+            texts(&file),
+            ["FICHIER", "Exporter", "destination à préciser"]
+        );
+        assert_eq!(file.lines[2].spans[0].tone, Tone::Soft);
+        let call = SystemBody {
+            method: HttpMethod::Get,
+            ..exit(SystemKind::HttpCall, "")
+        };
+        let call = system("Interroger", "", call);
+        assert_eq!(texts(&call)[2..], ["GET", "adresse à préciser"]);
+        stays_inside(&call);
+    }
+
+    #[test]
+    fn a_long_destination_takes_two_lines_then_loses_its_middle() {
+        let two = system(
+            "Exporter",
+            "",
+            exit(
+                SystemKind::File,
+                "comptabilite/factures/{annee}/{mois}/facture-{numero}.pdf",
+            ),
+        );
+        let shown = texts(&two);
+        assert_eq!(
+            shown[2..],
+            [
+                "comptabilite/factures/{annee}/{mois}/",
+                "facture-{numero}.pdf"
+            ]
+        );
+        assert!(!two.elided);
+        stays_inside(&two);
+
+        let long = format!(
+            "https://api.exemple.com/{}/paiements",
+            "segment/".repeat(20)
+        );
+        let body = SystemBody {
+            method: HttpMethod::Delete,
+            ..exit(SystemKind::HttpCall, &long)
+        };
+        let cut = system("Débiter", "", body);
+        let shown = texts(&cut);
+        assert_eq!(shown.len(), 5, "{shown:?}");
+        assert!(shown[3].starts_with("https://api.exemple.com/"));
+        assert!(shown[4].starts_with('…') && shown[4].ends_with("/paiements"));
+        assert!(cut.elided);
+        stays_inside(&cut);
+        // Un seul mot sans charnière tient aussi.
+        stays_inside(&system(
+            "A",
+            "",
+            exit(SystemKind::Message, &"é".repeat(300)),
+        ));
+    }
+
+    #[test]
+    fn a_system_counts_its_exit_points_beside_its_entry_points() {
+        let body = |systems, entry_points, exit_points| SystemBody {
+            kind: SystemKind::Application,
+            systems,
+            entry_points,
+            exit_points,
+            ..SystemBody::default()
+        };
+        let only = system("Outils", "", body(0, 0, 1));
+        assert_eq!(texts(&only)[2..], ["1 point de sortie"]);
+        assert_eq!(glyphs(&only), [Icon::Application, Icon::HttpCall]);
+        assert_eq!(only.lines[2].spans[0].tone, Tone::Exit);
+
+        let both = system("Boutique", "", body(4, 3, 2));
+        assert_eq!(
+            texts(&both)[2..],
+            ["4 systèmes", "3 points d'entrée", "2 points de sortie"]
+        );
+        for layout in [only, both, system("Boutique", "", body(12, 25, 130))] {
+            for (i, line) in layout.lines.iter().enumerate() {
+                let width = width_of(&line.spans, line.size, &mut Fixed);
+                assert!(line.x + width <= layout.size.x - SYSTEM_PAD + 0.1);
+                assert!(line.y + line.height <= layout.size.y - SYSTEM_BOTTOM + 0.01);
+                assert!(!line.spans[0].text.ends_with('…'), "{line:?}");
+                for other in &layout.lines[i + 1..] {
+                    let apart = other.x >= line.x + width
+                        || line.x >= other.x + width_of(&other.spans, other.size, &mut Fixed)
+                        || (other.y - line.y).abs() >= 14.0;
+                    assert!(apart, "{line:?} {other:?}");
+                }
+            }
+        }
     }
 
     #[test]

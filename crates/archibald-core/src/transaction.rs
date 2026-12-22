@@ -198,7 +198,7 @@ impl Transaction<'_> {
             Entity::ReturnValue(e) => self.require(EntityId::Method(e.method)),
             Entity::IoValue(e) => {
                 self.require(EntityId::System(e.owner))?;
-                self.require_kind(e.owner, SystemKind::has_io)
+                self.require_kind(e.owner, |k| k.accepts_io(e.direction))
             }
         }?;
         let Some(spec) = entity.type_spec() else {
@@ -347,8 +347,11 @@ impl Transaction<'_> {
             // Les valeurs avant les champs qu'elles renseignent.
             let mut stale = Vec::new();
             let mut fields = Vec::new();
-            if !new.kind.has_io() {
-                stale.extend(project.io_value_ids(id).map(EntityId::IoValue));
+            for direction in [IoDirection::Input, IoDirection::Output] {
+                if !new.kind.accepts_io(direction) {
+                    let values = project.io_values(id, direction);
+                    stale.extend(values.into_iter().map(|v| EntityId::IoValue(v.id)));
+                }
             }
             if new.kind == SystemKind::Reference {
                 let links = project.dependencies_touching(id);

@@ -217,6 +217,92 @@ pub struct GalleryIds {
     pub back_office: SystemId,
 }
 
+pub struct ExitIds {
+    pub root: SystemId,
+    pub action: SystemId,
+    pub call: SystemId,
+    pub file: SystemId,
+    pub message: SystemId,
+    pub notification: SystemId,
+}
+
+/// Une entrée, une action et les quatre genres de sortie, dans l'ordre où le flux se lit.
+pub fn exits() -> (Project, ExitIds) {
+    let mut s = Shop::empty("Boutique");
+    let root = s.root;
+    let endpoint = s.kind(
+        root,
+        SystemKind::HttpEndpoint,
+        "Passer une commande",
+        (0.0, 240.0),
+    );
+    s.edit(endpoint, |e| {
+        e.http_method = HttpMethod::Post;
+        e.route = "/commandes".into();
+    });
+    let action = s.kind(root, SystemKind::Action, "Encaisser", (360.0, 232.0));
+    s.edit(action, |a| {
+        a.description = "Débite puis envoie la facture.".into();
+        a.input = "la commande".into();
+        a.output = "le reçu".into();
+    });
+    let call = s.kind(root, SystemKind::HttpCall, "Débiter la carte", (720.0, 0.0));
+    s.edit(call, |c| {
+        c.http_method = HttpMethod::Post;
+        c.route = "https://api.stripe.com/charges".into();
+        c.output = "Payé, ou refusé.".into();
+    });
+    let file = s.kind(root, SystemKind::File, "Écrire la facture", (720.0, 200.0));
+    s.edit(file, |f| {
+        f.destination = "comptabilite/factures/{annee}/{mois}/facture-{numero}.pdf".into();
+        f.comment = "Gardées dix ans.".into();
+        f.links = vec![link("https://exemple.fr/factures")];
+    });
+    let message = s.kind(
+        root,
+        SystemKind::Message,
+        "Annoncer le paiement",
+        (720.0, 408.0),
+    );
+    s.edit(message, |m| m.destination = "commandes.payees".into());
+    let notification = s.kind(root, SystemKind::Notification, "Confirmer", (720.0, 560.0));
+    s.edit(notification, |n| n.input = "Numéro et montant.".into());
+    let worker = s.kind(root, SystemKind::Application, "Expédition", (0.0, 432.0));
+    let labels = s.system(worker, "Étiquettes", "", (0.0, 0.0));
+    s.kind(worker, SystemKind::Task, "Relever", (0.0, 0.0));
+    s.kind(worker, SystemKind::Message, "Annoncer", (0.0, 0.0));
+    s.kind(labels, SystemKind::File, "Imprimer", (0.0, 0.0));
+    let payment = s.class(root, "Paiement", (1120.0, 0.0), true);
+    s.attribute(payment, "montant", external("u64"), Passing::Unspecified);
+    s.io(
+        call,
+        IoDirection::Input,
+        "paiement",
+        TypeRef::Class(payment),
+    );
+    s.io(
+        message,
+        IoDirection::Input,
+        "commande",
+        external("Commande"),
+    );
+
+    s.link(endpoint, action, "");
+    s.link(action, call, "débite");
+    s.link(action, file, "");
+    s.link(action, message, "");
+    s.link(action, notification, "");
+    let ids = ExitIds {
+        root,
+        action,
+        call,
+        file,
+        message,
+        notification,
+    };
+    (s.project(), ids)
+}
+
 /// Tous les genres de nœuds dans un même graphe : la planche des captures.
 pub fn gallery() -> (Project, GalleryIds) {
     let mut s = Shop::empty("Boutique");

@@ -52,10 +52,14 @@ y compris celles d'une IA (`archibald-mcp`).
   orienté.
 - Les diagnostics informent, ils ne bloquent jamais.
 - **Genres** : tout nœud de graphe est un `System` avec un `SystemKind` (Standard, Application,
-  External, Action, Task, HttpEndpoint, Reference) ; toute structure de données est une `Class` avec
+  External, Action, Task, HttpEndpoint, HttpCall, File, Message, Notification, Reference) ; toute structure de données est une `Class` avec
   un `ClassKind` (Class, Struct, Enumeration, dont les attributs sont les variantes). Action, Task,
-  HttpEndpoint et Reference sont des feuilles ; External ne contient que des actions
+  HttpEndpoint, Reference et les points de sortie sont des feuilles ; External ne contient que des actions
   (`accepts_child`, `accepts_classes`). Changer de genre efface ce qui ne s'applique plus.
+- **Points d'entrée** (Task, HttpEndpoint) et **points de sortie** (HttpCall, File, Message,
+  Notification) : l'entrée d'une sortie est ce qu'elle envoie. Seul HttpCall a une réponse
+  (`accepts_io`) et une adresse (`route`) ; les autres ont une `destination`. Ni base de données
+  (système externe) ni journaux techniques.
 - **Référence** (« renvoi ») : ne vit ni dans le parent de sa cible ni plus haut, n'est jamais
   l'extrémité d'une dépendance stockée (`Project::resolve` donne la cible) et disparaît avec elle.
 - Chemins locaux des liens de contexte : proposés seulement en SQLite

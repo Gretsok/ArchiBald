@@ -99,6 +99,7 @@ expression: "to_json(&r.project, r.catalog)"
  ],
  "issues": [],
  "entry_points": [],
+ "exit_points": [],
  "system": {
   "id": "00000000-0000-0000-0000-000000000002",
   "name": "Catalogue",

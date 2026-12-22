@@ -2,9 +2,10 @@
 
 use crate::{
     CanvasInput, CanvasState,
-    accessibility::{inner_changes, pair},
+    accessibility::{exchanges, inner_changes, pair},
     content::{Body, EdgeKind},
     interaction::handle_under,
+    layout::method_text,
     paint::{DETAIL_ZOOM, Pencil},
     scene::Scene,
 };
@@ -93,7 +94,7 @@ impl CanvasState {
         };
         // L'infobulle cacherait le lien qu'on s'apprête à tirer.
         let owner = self.handle_owner(scene, camera.zoom);
-        if owner.is_some_and(|i| handle_under(&pencil, scene.rects[i], pointer).is_some()) {
+        if owner.is_some_and(|i| handle_under(&pencil, scene, i, pointer).is_some()) {
             return None;
         }
         let on_top = |id| self.selection.nodes.contains(&id);
@@ -163,6 +164,16 @@ fn text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(String, V
                 lines.push(node.description.clone());
             }
             if let Body::System(body) = &node.body {
+                // La carte d'un point de sortie abrège une longue adresse et ce qu'il envoie.
+                if body.kind.is_exit_point() {
+                    let method = method_text(body.method).filter(|_| body.kind.has_route());
+                    let place = method.into_iter().chain([body.place()]);
+                    let place: Vec<&str> = place.filter(|p| !p.is_empty()).collect();
+                    if !place.is_empty() {
+                        lines.insert(0, place.join(" "));
+                    }
+                    lines.extend(exchanges(body, lang));
+                }
                 lines.extend(body.metadata.iter().map(|(k, v)| pair(lang, k, v)));
             }
             let mark = scene.marks.of_node(node.id);

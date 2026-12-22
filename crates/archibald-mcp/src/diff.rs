@@ -47,6 +47,7 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::Recurrence => "recurrence",
         Field::HttpMethod => "http_method",
         Field::Route => "route",
+        Field::Destination => "destination",
         Field::Direction => "direction",
     }
 }
@@ -72,6 +73,7 @@ fn fields(names: Names, entity: &Entity) -> Vec<(Field, Value)> {
             (Field::Recurrence, json!(e.recurrence)),
             (Field::HttpMethod, json!(http_method_input(e.http_method))),
             (Field::Route, json!(e.route)),
+            (Field::Destination, json!(e.destination)),
             (Field::Position, position(e.position)),
         ],
         Entity::Class(e) => vec![
@@ -169,6 +171,10 @@ fn system_kind_input(kind: SystemKind) -> &'static str {
         SystemKind::Action => "action",
         SystemKind::Task => "task",
         SystemKind::HttpEndpoint => "http_endpoint",
+        SystemKind::HttpCall => "http_call",
+        SystemKind::File => "file",
+        SystemKind::Message => "message",
+        SystemKind::Notification => "notification",
         SystemKind::Reference => "reference",
     }
 }

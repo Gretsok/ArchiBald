@@ -55,6 +55,10 @@ pub struct Palette {
     pub entry: Color32,
     /// Glyphe posé sur une pastille `entry`.
     pub on_entry: Color32,
+    /// Point de sortie : contour, pastille, étiquette.
+    pub exit: Color32,
+    /// Glyphe posé sur une pastille `exit`.
+    pub on_exit: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -85,6 +89,8 @@ impl Palette {
         removed: rgb(0xB42318),
         entry: rgb(0x0E7490),
         on_entry: rgb(0xFFFFFF),
+        exit: rgb(0x9D2C7A),
+        on_exit: rgb(0xFFFFFF),
     };
 
     pub const DARK: Self = Self {
@@ -110,6 +116,8 @@ impl Palette {
         removed: rgb(0xFF9A8F),
         entry: rgb(0x3DC6E0),
         on_entry: rgb(0x06222A),
+        exit: rgb(0xF08FCB),
+        on_exit: rgb(0x35062A),
     };
 
     /// Ombre douce : légère sur le clair, plus dense la nuit pour détacher les cartes du fond.
@@ -363,6 +371,7 @@ mod tests {
                     ("modified", p.modified),
                     ("removed", p.removed),
                     ("entry", p.entry),
+                    ("exit", p.exit),
                 ] {
                     let r = contrast(c, ground);
                     assert!(r >= 4.5, "dark={} {name} on {ground_name}: {r:.2}", p.dark);
@@ -378,7 +387,12 @@ mod tests {
                 "dark={} on_entry",
                 p.dark
             );
-            for c in [p.pencil, p.added, p.modified, p.removed, p.entry] {
+            assert!(
+                contrast(p.on_exit, p.exit) >= 4.5,
+                "dark={} on_exit",
+                p.dark
+            );
+            for c in [p.pencil, p.added, p.modified, p.removed, p.entry, p.exit] {
                 assert!(contrast(c, p.table) >= 4.5);
             }
         }

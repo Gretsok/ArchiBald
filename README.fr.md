@@ -57,13 +57,15 @@ Tout ne tient pas dans un schéma. Ajoutez un **commentaire** à n'importe quel 
 et des **liens de contexte** vers une page web ou un fichier du projet. Votre assistant IA les
 reçoit avec les specs.
 
-### Montrer par où le programme démarre
+### Montrer ce qui entre et ce qui sort
 
-![Dans le service d'abonnements : un endpoint HTTP et une tâche planifiée appellent deux actions, qui s'appuient sur des renvois vers Comptes et Paiement ; en dessous, une structure et une énumération](docs/images/fr/nodes.png)
+![Dans le service d'abonnements : à gauche, un endpoint HTTP et une tâche planifiée appellent deux actions ; à droite, ce qui en sort : un message, un appel HTTP vers Paiement, une facture en fichier et un e-mail ; en dessous, une structure et une énumération](docs/images/fr/nodes.png)
 
 Marquez ce qui tourne en un seul exécutable comme une **application**, les services tiers comme
 **systèmes externes**, et posez les **tâches** planifiées et les **endpoints HTTP** là où ils vivent.
-<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>E</kbd> liste tous ces points d'entrée. Les **actions** disent ce
+De l'autre côté, dites ce que le programme produit : **appels HTTP**, **fichiers**, **messages** pour
+d'autres programmes, **notifications** aux personnes.
+<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>E</kbd> liste toutes ces entrées et sorties. Les **actions** disent ce
 que chaque système sait faire, avec leur entrée et leur sortie. Chaque genre se reconnaît à sa
 forme et à son icône.
 

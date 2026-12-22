@@ -4,8 +4,8 @@
 use crate::{
     ChangeMark,
     content::{Body, Content, EdgeKind, flat},
-    geometry::{Cells, RectIndex, distance_to_polyline, segment_hits, tame},
-    layout::{CLASS_AIM, Face, Measure, NodeLayout, elide, layout_node},
+    geometry::{Cells, RectIndex, Side, distance_to_polyline, notch_depth, segment_hits, tame},
+    layout::{CLASS_AIM, Face, Measure, NOTCH_DEPTH, NodeLayout, elide, layout_node},
     marks::Marks,
     paint::longest_middle,
     routing::{Link, Route, Router},
@@ -241,6 +241,39 @@ impl Scene {
         &self.router.routes[self.content.edges.len() + arrow]
     }
 
+    /// De combien la carte `i` rentre sur son côté gauche à la hauteur `y` : l'encoche d'un point
+    /// de sortie, rien ailleurs.
+    fn notch(&self, i: usize, y: f32) -> f32 {
+        if self.content.nodes[i].kind().is_exit_point() {
+            notch_depth(self.rects[i], NOTCH_DEPTH, y)
+        } else {
+            0.0
+        }
+    }
+
+    /// De combien le départ et l'arrivée d'un tracé s'avancent dans une encoche pour toucher la
+    /// carte : le tracé, lui, s'arrête au rectangle du nœud.
+    fn notches(&self, from: usize, to: usize, route: &Route) -> (f32, f32) {
+        let end = |node, side, p: Option<&Pos2>| match (side, p) {
+            (Side::Left, Some(p)) => self.notch(node, p.y),
+            _ => 0.0,
+        };
+        (
+            end(from, route.from, route.points.first()),
+            end(to, route.to, route.points.last()),
+        )
+    }
+
+    pub fn edge_notches(&self, edge: usize) -> (f32, f32) {
+        let e = &self.content.edges[edge];
+        self.notches(e.from, e.to, self.edge_route(edge))
+    }
+
+    pub fn type_notches(&self, arrow: usize) -> (f32, f32) {
+        let a = self.types[arrow];
+        self.notches(a.from, a.to, self.type_route(arrow))
+    }
+
     pub fn direct_edge(&self, id: DependencyId) -> Option<usize> {
         let is = |kind: &EdgeKind| matches!(kind, EdgeKind::Direct { id: d, .. } if *d == id);
         self.content.edges.iter().position(|e| is(&e.kind))
@@ -248,7 +281,11 @@ impl Scene {
 
     /// Le nœud sous `p` ; parmi ceux qui se recouvrent, celui dessiné au-dessus.
     pub fn node_at(&self, p: Pos2, on_top: impl Fn(NodeId) -> bool) -> Option<usize> {
-        let under = |i: &usize| self.rects[*i].contains(p);
+        // L'encoche d'un point de sortie est du vide : on y vise la flèche qui s'y loge.
+        let under = |i: &usize| {
+            let rect = self.rects[*i];
+            rect.contains(p) && p.x - rect.left() >= self.notch(*i, p.y)
+        };
         let all = || (0..self.rects.len()).rev().filter(under);
         all()
             .find(|i| on_top(self.content.nodes[*i].id))
@@ -259,7 +296,16 @@ impl Scene {
         (0..self.content.edges.len())
             .map(|i| {
                 let on_label = self.labels[i].as_ref().is_some_and(|l| l.rect.contains(p));
-                let distance = distance_to_polyline(p, &self.edge_route(i).points);
+                let points = &self.edge_route(i).points;
+                let mut distance = distance_to_polyline(p, points);
+                // Le bout logé dans une encoche se vise aussi.
+                let (from, to) = self.edge_notches(i);
+                for (end, notch) in [(points.first(), from), (points.last(), to)] {
+                    if let (Some(end), true) = (end, notch > 0.0) {
+                        let inside = [*end, *end + vec2(notch, 0.0)];
+                        distance = distance.min(distance_to_polyline(p, &inside));
+                    }
+                }
                 (i, if on_label { 0.0 } else { distance })
             })
             .filter(|(_, d)| *d <= tolerance)
@@ -619,6 +665,41 @@ mod tests {
             for b in &rects[i + 1..] {
                 assert!(!a.intersects(*b), "{a:?} {b:?}");
             }
+        }
+    }
+
+    #[test]
+    fn an_arrow_reaches_the_bottom_of_the_notch_and_is_found_there() {
+        let root = System::new(None, "P", Position::default());
+        let a = System::new(Some(root.id), "A", Position::default());
+        let mut file = System::new(Some(root.id), "Facturer", Position::new(500.0, 0.0));
+        file.kind = archibald_core::SystemKind::File;
+        let dependency = Dependency {
+            id: DependencyId::new(),
+            from: a.id,
+            to: file.id,
+            description: String::new(),
+        };
+        let (target, id) = (NodeId::System(file.id), dependency.id);
+        let entities = [root.into(), a.into(), file.into(), dependency.into()];
+        let project = Project::from_entities(entities).expect("one root");
+        let scene = scene(&project);
+        let rect = scene.rect_of(target).expect("le fichier");
+        let (from, to) = scene.edge_notches(0);
+        let end = *scene.edge_route(0).points.last().expect("une arrivée");
+        assert_eq!((from, end.x), (0.0, rect.left()));
+        assert!(to > NOTCH_DEPTH * 0.5 && to <= NOTCH_DEPTH, "{to}");
+        // Dans l'encoche : la flèche, pas la carte.
+        let inside = end + vec2(to / 2.0, 0.0);
+        assert_eq!(scene.node_at(inside, |_| false), None);
+        assert_eq!(scene.edge_at(inside, 1.0), scene.direct_edge(id));
+        // Au-delà, et près des coins : la carte.
+        for p in [
+            end + vec2(NOTCH_DEPTH + 1.0, 0.0),
+            rect.left_top() + vec2(3.0, 2.0),
+            rect.left_bottom() + vec2(3.0, -2.0),
+        ] {
+            assert_eq!(scene.node_at(p, |_| false), scene.rank(target), "{p:?}");
         }
     }
 

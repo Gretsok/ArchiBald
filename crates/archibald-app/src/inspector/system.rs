@@ -1,4 +1,4 @@
-//! Un système : identité et genre, ce qui est propre à son genre (entrée, sortie, route, cible…),
+//! Un système : identité et genre, ce qui est propre à son genre (entrée, sortie, route, destination, cible…),
 //! métadonnées, dépendances, commentaire et liens de contexte.
 
 use super::{View, kind::system_kind_key};
@@ -56,7 +56,7 @@ impl View<'_> {
             self.context_links(ui, target, &system.links);
             return;
         }
-        self.entry_details(ui, system);
+        self.boundary_details(ui, system);
         self.description_field(
             ui,
             target,
@@ -68,9 +68,10 @@ impl View<'_> {
         if !is_root {
             self.system_kind(ui, system);
         }
-        if kind.has_io() {
-            self.io_section(ui, system, IoDirection::Input);
-            self.io_section(ui, system, IoDirection::Output);
+        for direction in [IoDirection::Input, IoDirection::Output] {
+            if kind.accepts_io(direction) {
+                self.io_section(ui, system, direction);
+            }
         }
         if !is_root {
             self.inherited_metadata(ui, id);

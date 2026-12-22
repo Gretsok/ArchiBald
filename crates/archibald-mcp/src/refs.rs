@@ -74,6 +74,10 @@ pub fn system_kind_label(kind: SystemKind) -> &'static str {
         SystemKind::Action => "action",
         SystemKind::Task => "task",
         SystemKind::HttpEndpoint => "HTTP endpoint",
+        SystemKind::HttpCall => "HTTP call",
+        SystemKind::File => "file",
+        SystemKind::Message => "message",
+        SystemKind::Notification => "notification",
         SystemKind::Reference => "reference",
     }
 }

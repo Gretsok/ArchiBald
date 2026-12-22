@@ -390,6 +390,7 @@ impl Planner {
                 recurrence,
                 http_method,
                 route,
+                destination,
             } => {
                 let parent = match parent {
                     Some(p) => self.system(p)?,
@@ -418,10 +419,15 @@ impl Planner {
                     recurrence: given(recurrence),
                     http_method: *http_method,
                     route: given(route),
+                    destination: given(destination),
                 };
                 self.fill_system(&mut system, &fields)?;
-                if !(inputs.is_empty() && outputs.is_empty()) && !kind.has_io() {
-                    return Err(misplaced("inputs", kind, IO_OWNERS));
+                for (values, direction) in
+                    [(inputs, IoDirection::Input), (outputs, IoDirection::Output)]
+                {
+                    if !values.is_empty() {
+                        accepts_values(kind, direction)?;
+                    }
                 }
                 let id = system.id;
                 self.to_place.insert(NodeId::System(id));
@@ -450,6 +456,7 @@ impl Planner {
                 recurrence,
                 http_method,
                 route,
+                destination,
             } => {
                 let mut system = entity!(self, target, System);
                 let before = system.clone();
@@ -474,6 +481,7 @@ impl Planner {
                     recurrence: recurrence.clone(),
                     http_method: *http_method,
                     route: route.clone(),
+                    destination: destination.clone(),
                 };
                 self.fill_system(&mut system, &fields)?;
                 let id = system.id;
@@ -680,8 +688,11 @@ impl Planner {
             } => {
                 let owner = self.system(owner)?;
                 let kind = self.project().system(owner).map(|s| s.kind);
-                if let Some(kind) = kind.filter(|k| !k.has_io()) {
-                    return Err(misplaced("inputs and outputs", kind, IO_OWNERS));
+                if let Some(kind) = kind {
+                    if !kind.has_io() {
+                        return Err(misplaced("inputs and outputs", kind, IO_OWNERS));
+                    }
+                    accepts_values(kind, direction_of(*direction))?;
                 }
                 let new = new_member(alias, name, description, comment, ty, *passing);
                 self.add_io_value(owner, direction_of(*direction), &new)
@@ -701,6 +712,9 @@ impl Planner {
                 if let Some(direction) = direction.map(direction_of)
                     && direction != v.direction
                 {
+                    if let Some(kind) = self.project().system(owner).map(|s| s.kind) {
+                        accepts_values(kind, direction)?;
+                    }
                     // Il rejoint la fin de son nouveau groupe.
                     let others = self.project().io_values(owner, direction);
                     v.order = next_order(others.iter().map(|o| o.order));
@@ -834,7 +848,12 @@ impl Planner {
         let method = fields.http_method;
         let checks = [
             ("input", text(&fields.input), kind.has_io(), IO_OWNERS),
-            ("output", text(&fields.output), kind.has_io(), IO_OWNERS),
+            (
+                "output",
+                text(&fields.output),
+                kind.accepts_io(IoDirection::Output),
+                OUTPUT_OWNERS,
+            ),
             (
                 "schedule",
                 text(&fields.schedule),
@@ -850,14 +869,15 @@ impl Planner {
             (
                 "http_method",
                 method.is_some_and(|m| m != HttpMethodInput::Unspecified),
-                kind == SystemKind::HttpEndpoint,
-                "an HTTP endpoint",
+                kind.has_route(),
+                ROUTE_OWNERS,
             ),
+            ("route", text(&fields.route), kind.has_route(), ROUTE_OWNERS),
             (
-                "route",
-                text(&fields.route),
-                kind == SystemKind::HttpEndpoint,
-                "an HTTP endpoint",
+                "destination",
+                text(&fields.destination),
+                kind.has_destination(),
+                "a file, a message or a notification",
             ),
             (
                 "target",
@@ -884,6 +904,7 @@ impl Planner {
             system.http_method = http_method(method);
         }
         set(&mut system.route, &fields.route);
+        set(&mut system.destination, &fields.destination);
         Ok(())
     }
 
@@ -949,6 +970,10 @@ impl Planner {
                     || after.http_method != HttpMethod::Unspecified,
             ),
             ("route", before.route.is_empty() || !after.route.is_empty()),
+            (
+                "destination",
+                before.destination.is_empty() || !after.destination.is_empty(),
+            ),
             ("target", before.target.is_none() || after.target.is_some()),
         ];
         let lost: Vec<_> = lost.iter().filter(|l| !l.1).map(|l| l.0).collect();
@@ -1078,6 +1103,10 @@ fn system_kind(input: SystemKindInput) -> SystemKind {
         SystemKindInput::Action => SystemKind::Action,
         SystemKindInput::Task => SystemKind::Task,
         SystemKindInput::HttpEndpoint => SystemKind::HttpEndpoint,
+        SystemKindInput::HttpCall => SystemKind::HttpCall,
+        SystemKindInput::File => SystemKind::File,
+        SystemKindInput::Message => SystemKind::Message,
+        SystemKindInput::Notification => SystemKind::Notification,
         SystemKindInput::Reference => SystemKind::Reference,
     }
 }
@@ -1110,15 +1139,46 @@ fn direction_of(input: DirectionInput) -> IoDirection {
     }
 }
 
-const IO_OWNERS: &str = "an action, a task or an HTTP endpoint";
+const IO_OWNERS: &str = "an action, an entry point (task, HTTP endpoint) or an exit point (HTTP \
+                         call, file, message, notification)";
+const OUTPUT_OWNERS: &str = "an action, a task, an HTTP endpoint or an HTTP call";
+const ROUTE_OWNERS: &str = "an HTTP endpoint or an HTTP call";
 
 /// Un champ donné à un genre qui ne l'a pas : le cœur l'effacerait sans rien dire.
 fn misplaced(field: &str, kind: SystemKind, owners: &str) -> String {
-    format!(
-        "\"{field}\" only applies to {owners}, not to a {}. Give the right \"kind\", or leave \
-         this field out.",
-        system_kind_label(kind)
-    )
+    let label = system_kind_label(kind);
+    let article = if label.starts_with(['a', 'e', 'H']) {
+        "an"
+    } else {
+        "a"
+    };
+    // Là où un point de sortie range ce que l'IA voulait dire.
+    let advice = match field {
+        "destination" if kind == SystemKind::HttpCall => {
+            "Put the address it calls in \"route\".".to_owned()
+        }
+        "http_method" | "route" if kind.has_destination() => format!(
+            "Say where the {label} goes in \"destination\"; if the program sends an HTTP request \
+             and reads the response, use the kind \"http_call\"."
+        ),
+        "output" | "outputs" if kind.has_destination() => format!(
+            "A {label} leaves without a response: describe its content in \"input\" or as typed \
+             inputs. If a response is expected, use the kind \"http_call\"."
+        ),
+        _ => "Give the right \"kind\", or leave this field out.".to_owned(),
+    };
+    format!("\"{field}\" only applies to {owners}, not to {article} {label}. {advice}")
+}
+
+/// Ce genre porte-t-il des valeurs typées dans ce sens ?
+fn accepts_values(kind: SystemKind, direction: IoDirection) -> Outcome {
+    if kind.accepts_io(direction) {
+        return Ok(());
+    }
+    Err(match direction {
+        IoDirection::Input => misplaced("inputs", kind, IO_OWNERS),
+        IoDirection::Output => misplaced("outputs", kind, OUTPUT_OWNERS),
+    })
 }
 
 /// Un schéma (`https:`, `mailto:`) fait une URL ; `C:` est une lettre de lecteur.
@@ -1214,10 +1274,11 @@ pub fn explain(project: &Project, error: &CommandError) -> String {
             .into(),
         CommandError::KindNotAllowedHere => "this kind of node is not allowed here. The root, \
              standard systems and applications contain anything; an external system contains only \
-             actions; actions, tasks, HTTP endpoints and references contain nothing (no system, \
-             class or metadata field for a reference). Classes only go in the root, a standard \
-             system or an application; inputs and outputs only in an action, a task or an HTTP \
-             endpoint. A node that has content cannot become one that does not accept it: move \
+             actions; actions, entry points (tasks, HTTP endpoints), exit points (HTTP calls, \
+             files, messages, notifications) and references contain nothing (no system, class or \
+             metadata field for a reference). Classes only go in the root, a standard system or \
+             an application; inputs and outputs only in an action, an entry point or an exit \
+             point, and a file, a message or a notification has no output. A node that has content cannot become one that does not accept it: move \
              or delete that content first."
             .into(),
         CommandError::InvalidReference => "a reference needs a \"target\": an existing system \
@@ -1665,6 +1726,140 @@ pub mod tests {
             let e = error(&p, json!([op]));
             assert!(e.contains(field) && e.contains("only applies"), "{e}");
         }
+    }
+
+    /// Une application et ses quatre points de sortie.
+    pub fn with_exits() -> Project {
+        after(
+            &shop(),
+            json!([
+                {"op": "create_system", "ref": "app", "name": "Backend", "kind": "application"},
+                {"op": "create_system", "ref": "pay", "name": "Stripe", "kind": "external"},
+                {"op": "create_system", "ref": "call", "parent": "$app", "name": "Charge card",
+                 "kind": "http_call", "http_method": "POST",
+                 "route": "https://api.stripe.com/v1/charges", "input": "The card",
+                 "inputs": [{"name": "amount", "type": "u64"}], "output": "The payment",
+                 "outputs": [{"name": "id", "type": "String"}]},
+                {"op": "create_dependency", "from": "$call", "to": "$pay"},
+                {"op": "create_system", "parent": "$app", "name": "Invoice PDF", "kind": "file",
+                 "destination": "invoices/{month}.pdf",
+                 "inputs": [{"name": "invoice", "type": {"class": "Invoice"}}]},
+                {"op": "create_system", "parent": "$app", "name": "Order paid", "kind": "message",
+                 "destination": "orders.paid", "input": "The order id"},
+                {"op": "create_system", "parent": "$app", "name": "Receipt",
+                 "kind": "notification"},
+            ]),
+        )
+    }
+
+    #[test]
+    fn exit_points_have_an_address_or_a_destination() {
+        let p = with_exits();
+        let call = system(&p, "Backend/Charge card");
+        assert_eq!(call.kind, SystemKind::HttpCall);
+        assert_eq!(call.http_method, HttpMethod::Post);
+        assert_eq!(call.route, "https://api.stripe.com/v1/charges");
+        assert_eq!(p.io_values(call.id, IoDirection::Output)[0].name, "id");
+        let file = system(&p, "Invoice PDF");
+        assert_eq!(file.kind, SystemKind::File);
+        assert_eq!(file.destination, "invoices/{month}.pdf");
+        assert_eq!(system(&p, "Order paid").kind, SystemKind::Message);
+        assert_eq!(system(&p, "Receipt").kind, SystemKind::Notification);
+        let q = after(
+            &p,
+            json!([{"op": "update_system", "target": "Receipt", "destination": "email, buyer"}]),
+        );
+        assert_eq!(system(&q, "Receipt").destination, "email, buyer");
+    }
+
+    #[test]
+    fn a_field_misplaced_on_an_exit_point_says_where_it_goes() {
+        let p = with_exits();
+        let new = |kind: &str, field: &str, value: Value| {
+            let mut op = json!({"op": "create_system", "name": "A", "kind": kind});
+            op[field] = value;
+            op
+        };
+        for (op, field, advice) in [
+            (
+                new("http_call", "destination", json!("https://a")),
+                "\"destination\"",
+                "in \"route\"",
+            ),
+            (
+                new("file", "route", json!("/a")),
+                "\"route\"",
+                "in \"destination\"",
+            ),
+            (
+                new("message", "http_method", json!("POST")),
+                "\"http_method\"",
+                "in \"destination\"",
+            ),
+            (
+                new("file", "output", json!("ok")),
+                "\"output\"",
+                "in \"input\"",
+            ),
+            (
+                new("notification", "outputs", json!([{"name": "x"}])),
+                "\"outputs\"",
+                "in \"input\"",
+            ),
+            (
+                new("standard", "destination", json!("a.txt")),
+                "\"destination\"",
+                "a file, a message or a notification",
+            ),
+            (
+                json!({"op": "create_io_value", "owner": "Invoice PDF", "direction": "output",
+                       "name": "x"}),
+                "\"outputs\"",
+                "in \"input\"",
+            ),
+            (
+                json!({"op": "update_io_value", "target": "Invoice PDF/invoice",
+                       "direction": "output"}),
+                "\"outputs\"",
+                "in \"input\"",
+            ),
+        ] {
+            let e = error(&p, json!([op]));
+            for expected in [field, advice, "only applies"] {
+                assert!(e.contains(expected), "{expected}: {e}");
+            }
+        }
+        let e = error(&p, json!([new("http_call", "destination", json!("x"))]));
+        assert!(e.contains("not to an HTTP call"), "{e}");
+    }
+
+    #[test]
+    fn changing_the_kind_of_an_exit_point_reports_what_is_lost() {
+        let p = with_exits();
+        let to_file = json!([{"op": "update_system", "target": "Charge card", "kind": "file",
+                              "destination": "charges.csv"}]);
+        let (q, plan) = run(&p, to_file);
+        let file = system(&q, "Charge card");
+        assert_eq!(file.destination, "charges.csv");
+        assert_eq!((&file.input[..], &file.output[..]), ("The card", ""));
+        assert!(q.io_values(file.id, IoDirection::Output).is_empty());
+        assert_eq!(q.io_values(file.id, IoDirection::Input).len(), 1);
+        let warnings = plan.warnings.join("\n");
+        assert!(
+            warnings.contains("output, http_method, route"),
+            "{warnings}"
+        );
+        let to_call = json!([{"op": "update_system", "target": "Order paid", "kind": "http_call"}]);
+        let warnings = run(&p, to_call).1.warnings.join("\n");
+        assert!(warnings.contains("destination"), "{warnings}");
+        // D'un fichier à un message, la destination reste.
+        let same = json!([{"op": "update_system", "target": "Invoice PDF", "kind": "message"}]);
+        let (q, plan) = run(&p, same);
+        assert_eq!(
+            system(&q, "Invoice PDF").destination,
+            "invoices/{month}.pdf"
+        );
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
     }
 
     #[test]

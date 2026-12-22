@@ -2,8 +2,8 @@
 //! résumé d'une ligne pour les commits sans message.
 
 use crate::view::{
-    class_kind_key, display_name, fill, http_method_text, path_label, reference_target,
-    system_kind_key,
+    class_kind_key, display_name, exit_io_key, fill, http_method_text, path_label,
+    reference_target, system_kind_key,
 };
 use archibald_core::{
     Change, ChangeSet, ClassId, ClassKind, Entity, EntityId, Field, IoDirection, LinkKind,
@@ -128,7 +128,15 @@ impl Ctx<'_> {
     }
 
     pub fn title_of(&self, e: &Entity) -> String {
-        format!("{} {}", self.t(kind_label_key(kind_of(e))), self.path_of(e))
+        let of_exit = match e {
+            Entity::IoValue(v) => {
+                let owner = self.projects.iter().find_map(|p| p.system(v.owner));
+                owner.and_then(|s| exit_io_key(s.kind, v.direction))
+            }
+            _ => None,
+        };
+        let kind = of_exit.unwrap_or_else(|| kind_label_key(kind_of(e)));
+        format!("{} {}", self.t(kind), self.path_of(e))
     }
 
     /// Nom court, sans chemin.
@@ -218,6 +226,7 @@ impl Ctx<'_> {
                 http_method_text(s.http_method).map(str::to_owned)
             }
             (Entity::System(s), Field::Route) => text(&s.route),
+            (Entity::System(s), Field::Destination) => text(&s.destination),
             (Entity::Class(c), Field::Kind) => Some(self.t(class_kind_key(c.kind)).to_owned()),
             (Entity::Class(c), Field::Comment) => text(&c.comment),
             (Entity::Class(c), Field::Links) => self.links_text(&c.links),
@@ -323,9 +332,19 @@ impl Ctx<'_> {
     }
 
     /// Libellé d'un champ pour cette entité : le genre d'un système ou d'une classe n'est pas le
-    /// type d'un champ de métadonnées.
+    /// type d'un champ de métadonnées, et un point de sortie envoie au lieu de recevoir.
     pub fn label_in(&self, e: &Entity, field: Field) -> &'static str {
+        let exit_io = |s: &System, d| exit_io_key(s.kind, d).map(|key| self.t(key));
         match (e, field) {
+            (Entity::System(s), Field::Input) => {
+                exit_io(s, IoDirection::Input).unwrap_or_else(|| self.label_of(field))
+            }
+            (Entity::System(s), Field::Output) => {
+                exit_io(s, IoDirection::Output).unwrap_or_else(|| self.label_of(field))
+            }
+            (Entity::System(s), Field::Route) if s.kind == SystemKind::HttpCall => {
+                self.t("export.fl_address")
+            }
             (Entity::System(_) | Entity::Class(_), Field::Kind) => self.t("export.fl_node_kind"),
             _ => self.label_of(field),
         }
@@ -366,6 +385,7 @@ impl Ctx<'_> {
             Field::Recurrence => "export.fl_recurrence",
             Field::HttpMethod => "export.fl_http_method",
             Field::Route => "export.fl_route",
+            Field::Destination => "export.fl_destination",
             Field::Direction => "export.fl_direction",
         })
     }
@@ -388,6 +408,7 @@ pub(crate) fn fields_of(e: &Entity) -> &'static [Field] {
             Field::Recurrence,
             Field::HttpMethod,
             Field::Route,
+            Field::Destination,
             Field::StrictDependencies,
             Field::Position,
         ],
@@ -451,8 +472,10 @@ pub(crate) fn diff(ctx: &Ctx, before: &Entity, after: &Entity) -> Vec<FieldChang
         .iter()
         .filter_map(|&f| {
             let (b, a) = (ctx.value_of(before, f), ctx.value_of(after, f));
+            // Une valeur effacée par un changement de genre garde le nom qu'elle avait.
+            let named = if a.is_some() { after } else { before };
             (b != a).then(|| FieldChange {
-                label: ctx.label_in(after, f).to_owned(),
+                label: ctx.label_in(named, f).to_owned(),
                 before: b,
                 after: a,
             })
@@ -468,6 +491,10 @@ enum Kind {
     Action,
     Task,
     HttpEndpoint,
+    HttpCall,
+    File,
+    Message,
+    Notification,
     Reference,
     Class,
     Struct,
@@ -492,6 +519,10 @@ fn kind_of(e: &Entity) -> Kind {
             SystemKind::Action => Kind::Action,
             SystemKind::Task => Kind::Task,
             SystemKind::HttpEndpoint => Kind::HttpEndpoint,
+            SystemKind::HttpCall => Kind::HttpCall,
+            SystemKind::File => Kind::File,
+            SystemKind::Message => Kind::Message,
+            SystemKind::Notification => Kind::Notification,
             SystemKind::Reference => Kind::Reference,
         },
         Entity::Class(c) => match c.kind {
@@ -521,6 +552,10 @@ fn kind_label_key(k: Kind) -> &'static str {
         Kind::Action => "export.kind_action",
         Kind::Task => "export.kind_task",
         Kind::HttpEndpoint => "export.kind_http_endpoint",
+        Kind::HttpCall => "export.kind_http_call",
+        Kind::File => "export.kind_file",
+        Kind::Message => "export.kind_message",
+        Kind::Notification => "export.kind_notification",
         Kind::Reference => "export.kind_reference",
         Kind::Struct => "export.kind_struct",
         Kind::Enumeration => "export.kind_enumeration",
@@ -550,6 +585,13 @@ fn item_keys(k: Kind) -> (&'static str, &'static str) {
         Kind::HttpEndpoint => (
             "export.item_http_endpoint_one",
             "export.item_http_endpoint_many",
+        ),
+        Kind::HttpCall => ("export.item_http_call_one", "export.item_http_call_many"),
+        Kind::File => ("export.item_file_one", "export.item_file_many"),
+        Kind::Message => ("export.item_message_one", "export.item_message_many"),
+        Kind::Notification => (
+            "export.item_notification_one",
+            "export.item_notification_many",
         ),
         Kind::Reference => ("export.item_reference_one", "export.item_reference_many"),
         Kind::Struct => ("export.item_struct_one", "export.item_struct_many"),
@@ -746,8 +788,15 @@ pub fn describe_changes(
                     });
                     names.collect::<Vec<_>>()
                 };
-                member_detail("export.inputs_label", values(IoDirection::Input));
-                member_detail("export.outputs_label", values(IoDirection::Output));
+                let label = |direction, usual| exit_io_key(s.kind, direction).unwrap_or(usual);
+                member_detail(
+                    label(IoDirection::Input, "export.inputs_label"),
+                    values(IoDirection::Input),
+                );
+                member_detail(
+                    label(IoDirection::Output, "export.outputs_label"),
+                    values(IoDirection::Output),
+                );
             }
             Entity::Class(c) if item.action != ChangeAction::Modified => {
                 let members = members_of_class.get(&c.id).map_or(&[][..], Vec::as_slice);

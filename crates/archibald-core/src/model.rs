@@ -62,6 +62,17 @@ pub enum SystemKind {
     Task,
     /// Point d'entrée : requête HTTP (méthode + route). Feuille.
     HttpEndpoint,
+    /// Point de sortie : appel HTTP vers l'extérieur (méthode + adresse). Le seul point de sortie
+    /// qui reçoit une réponse. Feuille.
+    HttpCall,
+    /// Point de sortie : fichier écrit (`System::destination` : son chemin ou son nom). Feuille.
+    File,
+    /// Point de sortie : message publié pour un autre programme (file, événement, webhook ;
+    /// `System::destination` : le canal). Feuille.
+    Message,
+    /// Point de sortie : quelqu'un est prévenu (e-mail, SMS, push ; `System::destination` : le
+    /// moyen et le destinataire). Feuille.
+    Notification,
     /// Renvoi vers un système d'un autre graphe (`System::target`). Feuille, sans dépendance propre.
     Reference,
 }
@@ -71,12 +82,29 @@ impl SystemKind {
         matches!(self, Self::Task | Self::HttpEndpoint)
     }
 
-    /// Feuilles : ni sous-système ni classe.
-    pub fn is_leaf(self) -> bool {
+    /// Là où le programme agit vers l'extérieur.
+    pub fn is_exit_point(self) -> bool {
         matches!(
             self,
-            Self::Action | Self::Task | Self::HttpEndpoint | Self::Reference
+            Self::HttpCall | Self::File | Self::Message | Self::Notification
         )
+    }
+
+    /// Méthode et adresse : `System::http_method`, `System::route`.
+    pub fn has_route(self) -> bool {
+        matches!(self, Self::HttpEndpoint | Self::HttpCall)
+    }
+
+    /// `System::destination`.
+    pub fn has_destination(self) -> bool {
+        self.is_exit_point() && self != Self::HttpCall
+    }
+
+    /// Feuilles : ni sous-système ni classe.
+    pub fn is_leaf(self) -> bool {
+        matches!(self, Self::Action | Self::Reference)
+            || self.is_entry_point()
+            || self.is_exit_point()
     }
 
     /// Ce genre peut-il contenir un enfant de genre `child` ? (classes : `accepts_classes`)
@@ -85,7 +113,7 @@ impl SystemKind {
             Self::Standard | Self::Application => true,
             // Un système externe ne se décrit que par ce qu'il offre.
             Self::External => child == Self::Action,
-            Self::Action | Self::Task | Self::HttpEndpoint | Self::Reference => false,
+            _ => false,
         }
     }
 
@@ -93,9 +121,16 @@ impl SystemKind {
         matches!(self, Self::Standard | Self::Application)
     }
 
-    /// Entrée / sortie (texte libre + [`IoValue`]) : Action, Task, HttpEndpoint.
+    /// Entrée / sortie (texte libre + [`IoValue`]) : actions, points d'entrée et de sortie.
+    ///
+    /// L'entrée d'un point de sortie est ce qu'il envoie ; sa sortie, la réponse reçue.
     pub fn has_io(self) -> bool {
-        matches!(self, Self::Action | Self::Task | Self::HttpEndpoint)
+        self == Self::Action || self.is_entry_point() || self.is_exit_point()
+    }
+
+    /// Un fichier, un message ou une notification partent sans réponse : pas de sortie.
+    pub fn accepts_io(self, direction: IoDirection) -> bool {
+        self.has_io() && (direction == IoDirection::Input || !self.has_destination())
     }
 }
 
@@ -170,12 +205,17 @@ pub struct System {
     /// [`SystemKind::Task`] : répétition (« toutes les 5 min ») ; vide si elle ne se répète pas.
     #[serde(default)]
     pub recurrence: String,
-    /// [`SystemKind::HttpEndpoint`].
+    /// [`SystemKind::has_route`].
     #[serde(default)]
     pub http_method: HttpMethod,
-    /// [`SystemKind::HttpEndpoint`] : `/commandes/{id}`.
+    /// [`SystemKind::has_route`] : `/commandes/{id}`, ou l'adresse appelée
+    /// (`https://api.stripe.com/v1/charges`).
     #[serde(default)]
     pub route: String,
+    /// [`SystemKind::has_destination`] : où va ce qui sort (`factures/{mois}.pdf`,
+    /// `commandes.payees`, « e-mail au client »).
+    #[serde(default)]
+    pub destination: String,
 }
 
 impl System {
@@ -197,23 +237,29 @@ impl System {
             recurrence: String::new(),
             http_method: HttpMethod::Unspecified,
             route: String::new(),
+            destination: String::new(),
         }
     }
 
     /// Vide les champs propres à un autre genre que le sien. `target` est gardée : une cible
     /// hors d'une référence est une erreur, pas un oubli.
     pub fn clear_foreign_fields(&mut self) {
-        if !self.kind.has_io() {
+        if !self.kind.accepts_io(IoDirection::Input) {
             self.input.clear();
+        }
+        if !self.kind.accepts_io(IoDirection::Output) {
             self.output.clear();
         }
         if self.kind != SystemKind::Task {
             self.schedule.clear();
             self.recurrence.clear();
         }
-        if self.kind != SystemKind::HttpEndpoint {
+        if !self.kind.has_route() {
             self.http_method = HttpMethod::Unspecified;
             self.route.clear();
+        }
+        if !self.kind.has_destination() {
+            self.destination.clear();
         }
     }
 }

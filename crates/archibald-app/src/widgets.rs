@@ -280,6 +280,13 @@ fn menu_text(ui: &Ui, text: &str, strong: bool) -> Arc<Galley> {
     )
 }
 
+/// Au clavier, une ligne cachée plus bas dans une liste qui défile vient à l'écran.
+fn follow_focus(response: &Response) {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+}
+
 /// Entrée de menu ; ferme le menu quand on la choisit.
 pub fn menu_item(ui: &mut Ui, text: &str, shortcut: Option<&str>, enabled: bool) -> bool {
     let palette = Palette::of(ui.ctx());
@@ -304,6 +311,7 @@ pub fn menu_item(ui: &mut Ui, text: &str, shortcut: Option<&str>, enabled: bool)
                 QUICK,
             );
             row_highlight(ui, rect, hover.max(f32::from(response.has_focus())));
+            follow_focus(&response);
             if response.has_focus() {
                 focus_ring_inside(ui, rect, 8);
             }
@@ -364,6 +372,12 @@ pub fn list_row(ui: &mut Ui, text: &str, designated: bool) -> Response {
     }
 }
 
+/// Laisse une liste flottante aussi haute que la fenêtre : au-delà de 400 points, egui la ferait
+/// défiler sans que rien ne dise qu'elle continue.
+pub fn install(ctx: &egui::Context) {
+    ctx.all_styles_mut(|style| style.spacing.default_area_size.y = f32::INFINITY);
+}
+
 /// Liste déroulante aux couleurs des champs, avec un chevron plutôt que le triangle d'egui.
 pub fn combo(id_salt: impl egui::AsIdSalt) -> egui::ComboBox<'static> {
     egui::ComboBox::from_id_salt(id_salt).icon(|ui, rect, _, open| {
@@ -376,6 +390,20 @@ pub fn combo(id_salt: impl egui::AsIdSalt) -> egui::ComboBox<'static> {
         let rect = Rect::from_center_size(rect.center(), vec2(12.0, 12.0));
         icon.paint(ui.painter(), rect, palette.ink_soft);
     })
+}
+
+/// Titre d'un groupe dans un menu ou une liste : se lit, ne se choisit pas.
+pub fn menu_heading(ui: &mut Ui, text: &str) {
+    let color = Palette::of(ui.ctx()).ink_soft;
+    let font = FontId::new(12.0, theme::semibold());
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    // Une hauteur fixe : egui mesure la liste avant de l'ouvrir, et une rangée `horizontal` y
+    // serait plus basse qu'une fois affichée ; la dernière ligne serait alors coupée.
+    let size = vec2(galley.size().x + 24.0, MENU_ROW - 2.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let at = pos2(rect.left() + 12.0, rect.bottom() - galley.size().y - 4.0);
+    ui.painter().galley(at, galley, color);
 }
 
 /// Entrée à choisir parmi plusieurs ; la choisie porte une coche.
@@ -394,6 +422,7 @@ pub fn menu_choice(ui: &mut Ui, text: &str, selected: bool) -> bool {
         QUICK,
     );
     row_highlight(ui, rect, hover.max(f32::from(response.has_focus())));
+    follow_focus(&response);
     if response.has_focus() {
         focus_ring_inside(ui, rect, 8);
     }

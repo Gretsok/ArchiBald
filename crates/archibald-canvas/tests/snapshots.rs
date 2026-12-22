@@ -4,7 +4,7 @@ mod common;
 
 use archibald_canvas::ChangeMark;
 use archibald_core::{EntityId, NodeId, Project, SystemId};
-use common::{Host, Shop, gallery, harness, harness_at, shop, snapshot_options};
+use common::{Host, Shop, exits, gallery, harness, harness_at, shop, snapshot_options};
 use egui::{Event, Key, Theme, pos2};
 use egui_kittest::kittest::Queryable;
 use std::collections::HashMap;
@@ -380,4 +380,96 @@ fn entry_point_selected_and_reference_hovered() {
     h.hover_at(reference);
     h.run();
     h.snapshot_options("entry_selected_reference_hovered", &snapshot_options());
+}
+
+/// Une entrée, une action, les quatre genres de sortie : silhouettes, flèches dans les encoches,
+/// adresse sur deux lignes, destination manquante, compte des sorties d'une application.
+fn exit_points(theme: Theme, name: &str) {
+    let (project, _) = exits();
+    let mut h = harness(Host::new(project), (1480.0, 800.0), theme);
+    h.run();
+    h.snapshot_options(name, &snapshot_options());
+}
+
+#[test]
+fn exit_points_light() {
+    exit_points(Theme::Light, "exit_points_light");
+}
+
+#[test]
+fn exit_points_dark() {
+    exit_points(Theme::Dark, "exit_points_dark");
+}
+
+#[test]
+fn exit_points_far() {
+    let (project, ids) = exits();
+    let mut h = harness(Host::new(project), (720.0, 420.0), Theme::Light);
+    h.run();
+    h.state_mut().canvas.set_zoom(ids.root, 0.42);
+    h.run();
+    h.snapshot_options("exit_points_far", &snapshot_options());
+}
+
+/// De près : anneau de sélection, focus et poignée dans l'encoche ; ajout, modification et
+/// retrait suivent la silhouette.
+#[test]
+fn exit_points_selected_and_reviewed() {
+    use ChangeMark::{Added, Modified, Removed};
+    let (project, ids) = exits();
+    let mut host = Host::new(project);
+    host.marks = HashMap::from([
+        (EntityId::System(ids.call), Added),
+        (EntityId::System(ids.message), Modified),
+        (EntityId::System(ids.notification), Removed),
+    ]);
+    host.canvas.set_zoom(ids.root, 1.0);
+    host.canvas.request_focus();
+    host.canvas.reveal(ids.root, NodeId::System(ids.file));
+    let mut h = harness_at(host, (620.0, 760.0), Theme::Light, 2.0);
+    h.run();
+    let file = h.get_by_label_contains("Fichier Écrire").rect();
+    h.hover_at(file.center());
+    h.run();
+    h.hover_at(file.left_center() + egui::vec2(4.0, 0.0));
+    h.run();
+    h.snapshot_options("exit_points_selected_and_reviewed", &snapshot_options());
+}
+
+/// Tirer un lien jusqu'à une sortie, au clavier : il se loge dans l'encoche, le contour de la
+/// cible la suit.
+#[test]
+fn linking_to_an_exit_point() {
+    let (project, ids) = exits();
+    let entities = project
+        .entities()
+        .into_iter()
+        .filter(|e| !matches!(e, archibald_core::Entity::Dependency(_)));
+    let project = Project::from_entities(entities).expect("une racine");
+    let mut host = Host::new(project);
+    host.canvas.request_focus();
+    host.canvas.reveal(ids.root, NodeId::System(ids.action));
+    let mut h = harness(host, (1000.0, 700.0), Theme::Dark);
+    h.run();
+    h.key_press(Key::D);
+    h.run();
+    for _ in 0..2 {
+        h.key_press(Key::ArrowRight);
+        h.run();
+    }
+    h.snapshot_options("linking_to_an_exit_point", &snapshot_options());
+}
+
+/// Les quatorze nœuds à créer, par familles, dans une fenêtre où ils tiennent.
+#[test]
+fn creation_menu() {
+    let (project, ids) = exits();
+    let mut host = Host::new(project);
+    host.canvas.request_focus();
+    host.canvas.reveal(ids.root, NodeId::System(ids.action));
+    let mut h = harness(host, (900.0, 720.0), Theme::Light);
+    h.run();
+    h.key_press(Key::N);
+    h.run();
+    h.snapshot_options("creation_menu", &snapshot_options());
 }

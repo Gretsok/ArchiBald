@@ -1,9 +1,9 @@
 //! Requêtes partagées par les deux formats : ordre, chemins, métadonnées, systèmes externes.
 
 use archibald_core::{
-    Class, ClassKind, Dependency, Diagnostic, DiagnosticKind, HttpMethod, MetadataContent,
-    MetadataField, MetadataKind, MetadataValue, Position, Project, System, SystemId, SystemKind,
-    diagnose,
+    Class, ClassKind, Dependency, Diagnostic, DiagnosticKind, HttpMethod, IoDirection,
+    MetadataContent, MetadataField, MetadataKind, MetadataValue, Position, Project, System,
+    SystemId, SystemKind, diagnose,
 };
 use archibald_i18n::Lang;
 use std::collections::{BTreeMap, HashMap};
@@ -101,6 +101,10 @@ pub(crate) fn system_kind_tag(kind: SystemKind) -> Option<&'static str> {
         SystemKind::Action => "export.tag_action",
         SystemKind::Task => "export.tag_task",
         SystemKind::HttpEndpoint => "export.tag_http_endpoint",
+        SystemKind::HttpCall => "export.tag_http_call",
+        SystemKind::File => "export.tag_file",
+        SystemKind::Message => "export.tag_message",
+        SystemKind::Notification => "export.tag_notification",
     })
 }
 
@@ -121,6 +125,10 @@ pub(crate) fn system_kind_key(kind: SystemKind) -> Option<&'static str> {
         SystemKind::Action => "export.kind_action",
         SystemKind::Task => "export.kind_task",
         SystemKind::HttpEndpoint => "export.kind_http_endpoint",
+        SystemKind::HttpCall => "export.kind_http_call",
+        SystemKind::File => "export.kind_file",
+        SystemKind::Message => "export.kind_message",
+        SystemKind::Notification => "export.kind_notification",
         SystemKind::Reference => "export.kind_reference",
     })
 }
@@ -131,6 +139,19 @@ pub(crate) fn class_kind_key(kind: ClassKind) -> &'static str {
         ClassKind::Struct => "export.kind_struct",
         ClassKind::Enumeration => "export.kind_enumeration",
     }
+}
+
+/// Ce qu'un point de sortie envoie ou reçoit, dans ses mots ; `None` pour les autres genres, qui ont
+/// une entrée et une sortie.
+pub(crate) fn exit_io_key(kind: SystemKind, direction: IoDirection) -> Option<&'static str> {
+    if !kind.is_exit_point() {
+        return None;
+    }
+    Some(match direction {
+        IoDirection::Input if kind.has_destination() => "export.content_title",
+        IoDirection::Input => "export.sent_title",
+        IoDirection::Output => "export.response_title",
+    })
 }
 
 /// Méthode HTTP telle qu'elle s'écrit dans une requête ; `None` si elle n'est pas précisée.

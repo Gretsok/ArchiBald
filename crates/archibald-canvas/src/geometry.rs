@@ -46,6 +46,13 @@ impl Hasher for CellHasher {
 /// Contenu rangé par case de grille.
 pub type Cells<T> = HashMap<(i32, i32), T, BuildHasherDefault<CellHasher>>;
 
+/// De combien le bord gauche de `rect` rentre à la hauteur `y`, s'il porte une encoche en V de
+/// profondeur `depth`.
+pub fn notch_depth(rect: Rect, depth: f32, y: f32) -> f32 {
+    let away = (y - rect.center().y).abs() / (rect.height() / 2.0).max(1.0);
+    depth * (1.0 - away).clamp(0.0, 1.0)
+}
+
 /// Position dessinable, quoi que contienne le projet : ni infinie, ni indéfinie, ni démesurée.
 pub fn tame(x: f32, y: f32) -> Pos2 {
     let axis = |v: f32| {

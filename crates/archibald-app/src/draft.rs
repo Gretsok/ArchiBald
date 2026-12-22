@@ -9,7 +9,7 @@ use archibald_core::{
     Attribute, AttributeId, Command, ContextLink, ContextLinkId, Entity, EntityId, IoDirection,
     IoValue, IoValueId, LinkKind, MetadataContent, MetadataField, MetadataFieldId, MetadataKind,
     MetadataOption, MetadataOptionId, MetadataScope, Method, MethodId, Parameter, ParameterId,
-    Project, ReturnValue, SystemId, TypeRef, TypeSpec,
+    Project, ReturnValue, SystemId, SystemKind, TypeRef, TypeSpec,
 };
 
 /// Propriété éditée d'un élément. Les variantes `New…` sont les champs d'ajout rapide : `target`
@@ -26,8 +26,10 @@ pub enum Slot {
     /// Quand se lance une tâche, et sa répétition.
     Schedule,
     Recurrence,
-    /// Route d'un point d'entrée HTTP.
+    /// Route d'un endpoint HTTP, ou adresse d'un appel HTTP.
     Route,
+    /// Où va ce qui sort d'un point de sortie : chemin, canal ou destinataire.
+    Destination,
     /// Cible (URL ou chemin) et libellé d'un lien de contexte d'un système ou d'une classe.
     LinkTarget(ContextLinkId),
     LinkLabel(ContextLinkId),
@@ -122,6 +124,9 @@ impl Drafts {
 /// Commande qui écrit cette saisie. `None` si l'élément n'existe plus ou si rien ne change.
 pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option<Command> {
     let FieldKey { target, slot } = draft.key;
+    if !admits(project, target, slot) {
+        return None;
+    }
     let text = draft.text.trim();
     match slot {
         Slot::Name
@@ -131,7 +136,8 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
         | Slot::Output
         | Slot::Schedule
         | Slot::Recurrence
-        | Slot::Route => {
+        | Slot::Route
+        | Slot::Destination => {
             let before = project.get(target);
             let mut entity = before
                 .clone()
@@ -277,6 +283,26 @@ pub fn command(project: &Project, labels: &ClassLabels, draft: &Draft) -> Option
     }
 }
 
+/// Faux si le genre du système n'a plus ce champ : la saisie date d'avant un changement de genre,
+/// l'écrire n'aurait pas d'effet ou serait refusé.
+fn admits(project: &Project, target: EntityId, slot: Slot) -> bool {
+    let EntityId::System(id) = target else {
+        return true;
+    };
+    let Some(kind) = project.system(id).map(|s| s.kind) else {
+        return true;
+    };
+    match slot {
+        Slot::Input => kind.accepts_io(IoDirection::Input),
+        Slot::Output => kind.accepts_io(IoDirection::Output),
+        Slot::NewIoValue(direction) => kind.accepts_io(direction),
+        Slot::Schedule | Slot::Recurrence => kind == SystemKind::Task,
+        Slot::Route => kind.has_route(),
+        Slot::Destination => kind.has_destination(),
+        _ => true,
+    }
+}
+
 fn next(last: Option<i32>) -> i32 {
     last.map_or(0, |order| order.saturating_add(1))
 }
@@ -326,6 +352,7 @@ fn text_of(entity: &mut Entity, slot: Slot) -> Option<&mut String> {
         (Entity::System(e), Slot::Schedule) => &mut e.schedule,
         (Entity::System(e), Slot::Recurrence) => &mut e.recurrence,
         (Entity::System(e), Slot::Route) => &mut e.route,
+        (Entity::System(e), Slot::Destination) => &mut e.destination,
         (Entity::MetadataField(e), Slot::Name) => &mut e.name,
         (Entity::MetadataField(e), Slot::Description) => &mut e.description,
         (Entity::Class(e), Slot::Name) => &mut e.name,
@@ -664,6 +691,28 @@ mod tests {
         let system = f.project().system(owner).unwrap();
         assert_eq!(system.schedule, "chaque nuit à 3 h");
         assert_eq!(system.recurrence, "toutes les 5 min");
+    }
+
+    #[test]
+    fn a_draft_the_kind_no_longer_admits_writes_nothing() {
+        let mut f = Fixture::new();
+        let owner = action(&mut f);
+        let target = EntityId::System(owner);
+        assert!(!f.type_in(target, Slot::Destination, "exports/a.csv"));
+        assert!(!f.type_in(target, Slot::Route, "/a"));
+        let mut system = f.project().system(owner).unwrap().clone();
+        system.kind = archibald_core::SystemKind::File;
+        f.workspace.execute(Command::Update(system.into())).unwrap();
+        assert!(f.type_in(target, Slot::Destination, " exports/{jour}.csv "));
+        assert_eq!(
+            f.project().system(owner).unwrap().destination,
+            "exports/{jour}.csv"
+        );
+        // Rien ne revient d'un fichier : une saisie commencée avant le changement est oubliée,
+        // sans message d'erreur.
+        assert!(!f.type_in(target, Slot::Output, "Reçu"));
+        assert!(!f.type_in(target, Slot::NewIoValue(IoDirection::Output), "reçu"));
+        assert!(f.type_in(target, Slot::NewIoValue(IoDirection::Input), "ligne"));
     }
 
     #[test]

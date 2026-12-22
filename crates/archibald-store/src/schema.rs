@@ -14,7 +14,7 @@ use rusqlite::ErrorCode;
 /// plus anciennes comprendraient mal ajoute une migration, même s'il ne touche à aucune table (une
 /// nouvelle valeur dans une colonne `TEXT`, une règle qui change le sens d'un champ) ; elle ne fait
 /// alors que monter le numéro. Un correctif n'en ajoute jamais.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
 
 pub(crate) const CURRENT_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -27,6 +27,9 @@ pub(crate) const WITH_SCOPE: i64 = 3;
 /// Première version avec les genres de nœuds, les commentaires, les liens de contexte, les entrées
 /// et sorties et les types imbriqués.
 pub(crate) const WITH_KINDS: i64 = 5;
+
+/// Première version avec les points de sortie et leur destination.
+pub(crate) const WITH_EXITS: i64 = 6;
 
 const V1: &str = "
 CREATE TABLE schema_version (
@@ -329,6 +332,22 @@ CREATE UNIQUE INDEX type_references_io ON type_references (io_value_id, target_c
 CREATE INDEX type_references_target ON type_references (target_class_id);
 
 UPDATE schema_version SET version = 5;
+";
+
+/// Points de sortie : quatre genres de plus, et où va ce qui sort.
+///
+/// SQLite ne sait pas modifier une contrainte : la colonne `kind` est remplacée par une autre, de
+/// même nom, qui admet les nouveaux genres.
+const V6: &str = "
+ALTER TABLE systems RENAME COLUMN kind TO kind_v5;
+ALTER TABLE systems ADD COLUMN kind TEXT NOT NULL DEFAULT 'standard'
+    CHECK (kind IN ('standard', 'application', 'external', 'action', 'task', 'http_endpoint',
+                    'http_call', 'file', 'message', 'notification', 'reference'));
+UPDATE systems SET kind = kind_v5;
+ALTER TABLE systems DROP COLUMN kind_v5;
+ALTER TABLE systems ADD COLUMN destination TEXT NOT NULL DEFAULT '';
+
+UPDATE schema_version SET version = 6;
 ";
 
 /// La base contient-elle un projet ArchiBald (table `schema_version`) ?

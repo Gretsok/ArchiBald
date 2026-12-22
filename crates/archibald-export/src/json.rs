@@ -10,8 +10,8 @@ use archibald_core::{
 };
 use serde::Serialize;
 
-/// 2 : genres de nœuds et de classes, références, entrées et sorties, points d'entrée, notes et
-/// liens. Les champs de la version 1 restent, avec le même sens ; mais un enfant peut désormais
+/// 2 : genres de nœuds et de classes, références, entrées et sorties, points d'entrée et de
+/// sortie, notes et liens. Les champs de la version 1 restent, avec le même sens ; mais un enfant peut désormais
 /// être une référence ou une action, et les attributs d'une énumération sont ses variantes.
 pub(crate) const FORMAT_VERSION: u32 = 2;
 
@@ -27,12 +27,15 @@ struct Document {
     /// Incohérences des specs à faire trancher par leur auteur.
     issues: Vec<Issue>,
     /// Points d'entrée du périmètre (tâches, endpoints HTTP), dans l'ordre du document.
-    entry_points: Vec<EntryPoint>,
+    entry_points: Vec<PointJson>,
+    /// Points de sortie du périmètre (appels HTTP, fichiers, messages, notifications), de même.
+    exit_points: Vec<PointJson>,
     system: SystemNode,
 }
 
+/// Point d'entrée ou de sortie.
 #[derive(Serialize)]
-struct EntryPoint {
+struct PointJson {
     id: String,
     path: Vec<String>,
     kind: SystemKindJson,
@@ -49,6 +52,10 @@ enum SystemKindJson {
     Action,
     Task,
     HttpEndpoint,
+    HttpCall,
+    File,
+    Message,
+    Notification,
     Reference,
 }
 
@@ -61,6 +68,10 @@ impl From<SystemKind> for SystemKindJson {
             SystemKind::Action => Self::Action,
             SystemKind::Task => Self::Task,
             SystemKind::HttpEndpoint => Self::HttpEndpoint,
+            SystemKind::HttpCall => Self::HttpCall,
+            SystemKind::File => Self::File,
+            SystemKind::Message => Self::Message,
+            SystemKind::Notification => Self::Notification,
             SystemKind::Reference => Self::Reference,
         }
     }
@@ -119,6 +130,7 @@ struct TaskJson {
 struct HttpJson {
     /// `GET`, `POST`… ; `null` si elle n'est pas précisée.
     method: Option<&'static str>,
+    /// Route servie par un endpoint, adresse appelée par un appel HTTP.
     route: String,
 }
 
@@ -215,15 +227,19 @@ struct SystemNode {
     /// Référence : le système visé, décrit à sa propre place dans l'arbre.
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<SystemRef>,
-    /// Action, tâche, endpoint HTTP.
+    /// Action, tâche, endpoint HTTP, point de sortie (ce qui est envoyé).
     #[serde(skip_serializing_if = "Option::is_none")]
     input: Option<IoJson>,
+    /// De même, sauf un fichier, un message ou une notification : ils partent sans réponse.
     #[serde(skip_serializing_if = "Option::is_none")]
     output: Option<IoJson>,
     #[serde(skip_serializing_if = "Option::is_none")]
     task: Option<TaskJson>,
     #[serde(skip_serializing_if = "Option::is_none")]
     http: Option<HttpJson>,
+    /// Fichier, message, notification : où va ce qui sort.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    destination: Option<String>,
     strict_dependencies: bool,
     position: PositionJson,
     metadata: Vec<MetadataEntry>,
@@ -429,16 +445,8 @@ pub(crate) fn render(project: &Project, scope: SystemId) -> String {
             .iter()
             .filter_map(|d| b.issue(d))
             .collect(),
-        entry_points: subtree(project, scope)
-            .into_iter()
-            .filter(|s| s.kind.is_entry_point())
-            .map(|s| EntryPoint {
-                id: s.id.to_string(),
-                path: b.path(s.id),
-                kind: s.kind.into(),
-                application: application_of(project, s.id).map(|a| b.system_ref(a.id)),
-            })
-            .collect(),
+        entry_points: b.points(scope, SystemKind::is_entry_point),
+        exit_points: b.points(scope, SystemKind::is_exit_point),
         system: b.node(scope),
     };
     // Une seule espace par niveau : lisible, et un tiers plus court sur un gros projet imbriqué.
@@ -487,6 +495,20 @@ impl Builder<'_> {
             id: id.to_string(),
             path: self.path(id),
         }
+    }
+
+    /// Les points d'entrée ou de sortie du périmètre, dans l'ordre du document.
+    fn points(&self, scope: SystemId, keep: fn(SystemKind) -> bool) -> Vec<PointJson> {
+        subtree(self.project, scope)
+            .into_iter()
+            .filter(|s| keep(s.kind))
+            .map(|s| PointJson {
+                id: s.id.to_string(),
+                path: self.path(s.id),
+                kind: s.kind.into(),
+                application: application_of(self.project, s.id).map(|a| self.system_ref(a.id)),
+            })
+            .collect()
     }
 
     fn class_ref(&self, c: &Class) -> ClassRef {
@@ -585,6 +607,7 @@ impl Builder<'_> {
         // `scope` et les enfants existent : ils viennent de `child_systems` ou du contrôle initial.
         let s = p.system(id).expect("system checked by the caller");
         let (metadata, missing_required_metadata) = self.metadata(id);
+        let io = |direction| s.kind.accepts_io(direction).then(|| self.io(s, direction));
         SystemNode {
             id: id.to_string(),
             name: s.name.clone(),
@@ -594,16 +617,17 @@ impl Builder<'_> {
             comment: s.comment.clone(),
             links: links(&s.links),
             target: reference_target(s).map(|t| self.system_ref(t)),
-            input: s.kind.has_io().then(|| self.io(s, IoDirection::Input)),
-            output: s.kind.has_io().then(|| self.io(s, IoDirection::Output)),
+            input: io(IoDirection::Input),
+            output: io(IoDirection::Output),
             task: (s.kind == SystemKind::Task).then(|| TaskJson {
                 schedule: s.schedule.clone(),
                 recurrence: s.recurrence.clone(),
             }),
-            http: (s.kind == SystemKind::HttpEndpoint).then(|| HttpJson {
+            http: s.kind.has_route().then(|| HttpJson {
                 method: http_method_text(s.http_method),
                 route: s.route.clone(),
             }),
+            destination: s.kind.has_destination().then(|| s.destination.clone()),
             strict_dependencies: s.strict_dependencies,
             position: PositionJson {
                 x: s.position.x,

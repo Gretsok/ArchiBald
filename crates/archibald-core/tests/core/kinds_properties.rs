@@ -8,13 +8,17 @@ use archibald_core::*;
 use proptest::prelude::*;
 use uuid::Uuid;
 
-const KINDS: [SystemKind; 7] = [
+const KINDS: [SystemKind; 11] = [
     SystemKind::Standard,
     SystemKind::Application,
     SystemKind::External,
     SystemKind::Action,
     SystemKind::Task,
     SystemKind::HttpEndpoint,
+    SystemKind::HttpCall,
+    SystemKind::File,
+    SystemKind::Message,
+    SystemKind::Notification,
     SystemKind::Reference,
 ];
 
@@ -117,7 +121,7 @@ fn check_kinds(p: &Project) {
         assert!(kind(c.system).accepts_classes());
     }
     for v in p.all_io_values() {
-        assert!(kind(v.owner).has_io());
+        assert!(kind(v.owner).accepts_io(v.direction));
     }
     for d in p.dependencies() {
         assert_ne!(kind(d.from), SystemKind::Reference);

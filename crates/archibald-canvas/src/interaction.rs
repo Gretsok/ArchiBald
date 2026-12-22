@@ -4,10 +4,12 @@ use crate::{
     CanvasEvent, CanvasInput, CanvasState, Selection,
     accessibility::Item,
     clipboard::{DraggedNodes, move_into},
+    content::Kind,
     create::{NewNode, corner_under, link_problem},
     framing,
-    geometry::{GRID, Side, neighbor, snap_pos},
+    geometry::{GRID, Side, neighbor, notch_depth, snap_pos},
     keyboard::{Action, action},
+    layout::NOTCH_DEPTH,
     menu::Target,
     paint::{DETAIL_ZOOM, HANDLE_OFFSET, Pencil},
     scene::Scene,
@@ -666,7 +668,7 @@ impl CanvasState {
             flagged: t.input.flagged,
         };
         if let Some(i) = self.handle_owner(t.scene, camera.zoom)
-            && handle_under(&pencil, t.scene.rects[i], origin).is_some()
+            && handle_under(&pencil, t.scene, i, origin).is_some()
             && let NodeId::System(id) = t.scene.content.nodes[i].id
         {
             self.gesture = Gesture::Link {
@@ -958,20 +960,29 @@ impl CanvasState {
                 let problem = target
                     .and_then(|i| link_problem(input.project, *from, scene.content.nodes[i].id));
                 let at_origin = target.is_some_and(|i| scene.rects[i] == origin);
+                let kind = |i: usize| scene.content.nodes[i].kind();
                 if let Some(i) = target.filter(|_| !at_origin) {
-                    pencil.target(scene.rects[i], problem.is_none());
+                    pencil.target(scene.rects[i], kind(i), problem.is_none());
                 }
                 let end = if *by_key {
                     target.map(|i| {
                         let rect = pencil.rect(scene.rects[i]).expand(6.0);
                         let start = pencil.rect(origin).center();
-                        entry_point(rect, start)
+                        let mut end = entry_point(rect, start);
+                        // Par la gauche d'un point de sortie : jusque dans l'encoche.
+                        if end.x <= rect.left() && kind(i).is_exit_point() {
+                            let depth = NOTCH_DEPTH * pencil.camera.zoom;
+                            end.x += notch_depth(rect, depth, end.y);
+                        }
+                        end
                     })
                 } else {
                     pointer
                 };
                 if let Some(end) = end.filter(|_| !at_origin) {
-                    pencil.rubber_band(origin, end, problem.is_none());
+                    let kind = scene.rank(NodeId::System(*from)).map(kind);
+                    let kind = kind.unwrap_or(Kind::System(SystemKind::Standard));
+                    pencil.rubber_band(origin, kind, end, problem.is_none());
                 }
                 let text = match problem {
                     Some(key) if !at_origin || *by_key => input.lang.tr(key),
@@ -990,7 +1001,7 @@ impl CanvasState {
                 let (Some(rect), Some(i)) = (scene.rect_of(node), scene.rank(node)) else {
                     return;
                 };
-                pencil.target(rect, true);
+                pencil.target(rect, scene.content.nodes[i].kind(), true);
                 let lang = input.lang;
                 let name = &scene.content.nodes[i].name;
                 let held = origins.first().and_then(|(id, _)| scene.rank(*id));
@@ -1030,7 +1041,6 @@ impl CanvasState {
 /// posée sur un système ne laisse pas déposer dans celui-ci. Un système dont le genre refuse
 /// l'un des nœuds (une feuille, un externe pour autre chose qu'une action) n'en reçoit aucun.
 fn drop_target(scene: &Scene, at: Pos2, held: &[(NodeId, Pos2)]) -> Option<SystemId> {
-    use crate::content::Kind;
     let is_held = |id: NodeId| held.iter().any(|(h, _)| *h == id);
     let top = (0..scene.rects.len())
         .rev()
@@ -1065,11 +1075,17 @@ fn open_event(input: &CanvasInput<'_>, id: NodeId) -> CanvasEvent {
     }
 }
 
-/// Poignée de liaison sous `pointer`, pour le nœud `rect`.
-pub(crate) fn handle_under(pencil: &Pencil<'_>, rect: Rect, pointer: Pos2) -> Option<Side> {
+/// Poignée de liaison sous `pointer`, pour le nœud au rang `i`.
+pub(crate) fn handle_under(
+    pencil: &Pencil<'_>,
+    scene: &Scene,
+    i: usize,
+    pointer: Pos2,
+) -> Option<Side> {
+    let (rect, kind) = (scene.rects[i], scene.content.nodes[i].kind());
     Side::ALL
         .into_iter()
-        .find(|side| pencil.handle_at(rect, *side).distance(pointer) <= 11.0)
+        .find(|side| pencil.handle_at(rect, *side, kind).distance(pointer) <= 11.0)
 }
 
 /// Point du bord de `rect` par où entre une droite venant de `from`.

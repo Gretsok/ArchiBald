@@ -181,9 +181,9 @@ impl CanvasState {
         };
         match target {
             Target::Create(at) => {
-                for new in creatable(input.project, input.graph) {
-                    menu.entry(new.name_key(), new.shortcut(), || Choice::New(new, at));
-                }
+                let all = creatable(input.project, input.graph);
+                let new = new_node_buttons(menu.ui, input, &all);
+                menu.choice = new.map(|new| Choice::New(new, at));
             }
             Target::Background(at) => {
                 // Le plus courant d'abord ; le reste dans un sous-menu.
@@ -209,18 +209,10 @@ impl CanvasState {
                     let mut chosen = None;
                     menu.ui.menu_button(input.lang.tr("node.menu_other"), |ui| {
                         ui.set_min_width(200.0);
-                        for new in other {
-                            let mut button = Button::new(input.lang.tr(new.name_key()));
-                            if !new.shortcut().is_empty() {
-                                button = button.shortcut_text(new.shortcut());
-                            }
-                            if ui.add(button).clicked() {
-                                chosen = Some(Choice::New(new, at));
-                            }
-                        }
+                        chosen = new_node_buttons(ui, input, &other);
                     });
-                    if chosen.is_some() {
-                        menu.choice = chosen;
+                    if let Some(new) = chosen {
+                        menu.choice = Some(Choice::New(new, at));
                     }
                 }
                 let paste = command_key(menu.ui.ctx().os(), input.lang.tr("canvas.key_paste"));
@@ -363,6 +355,53 @@ impl CanvasState {
             }
         });
     }
+}
+
+/// Un bouton par nœud à créer, rangés par familles. Défile si la fenêtre est trop basse pour
+/// tous les montrer.
+fn new_node_buttons(
+    ui: &mut egui::Ui,
+    input: &CanvasInput<'_>,
+    nodes: &[NewNode],
+) -> Option<NewNode> {
+    let mut chosen = None;
+    let height = (ui.ctx().content_rect().height() - 48.0).max(120.0);
+    // Barre fine toujours visible : sans elle, rien ne dirait qu'il reste des entrées plus bas.
+    ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
+    // Sans hauteur minimale, le menu s'arrêterait à la taille par défaut d'une fenêtre egui.
+    let area = ScrollArea::vertical()
+        .max_height(height)
+        .min_scrolled_height(height);
+    area.show(ui, |ui| {
+        // Quatorze entrées : plus serrées que dans un petit menu.
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let mut group = None;
+        for new in nodes {
+            if group != Some(new.group()) {
+                if group.is_some() {
+                    ui.separator();
+                }
+                group = Some(new.group());
+                if let Some(title) = new.group().title_key() {
+                    let title = RichText::new(input.lang.tr(title)).small();
+                    ui.label(title.color(input.palette.ink_soft));
+                }
+            }
+            let mut button = Button::new(input.lang.tr(new.name_key()));
+            if !new.shortcut().is_empty() {
+                button = button.shortcut_text(new.shortcut());
+            }
+            let response = ui.add(button);
+            // Au clavier, l'entrée atteinte vient sous les yeux.
+            if response.gained_focus() {
+                response.scroll_to_me(None);
+            }
+            if response.clicked() {
+                chosen = Some(*new);
+            }
+        }
+    });
+    chosen
 }
 
 struct Entries<'a, 'b> {

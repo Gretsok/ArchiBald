@@ -108,6 +108,7 @@ impl ArchiBald {
             .map(Settings::load)
             .unwrap_or_default();
         theme::install(ctx);
+        crate::widgets::install(ctx);
         ctx.all_styles_mut(|style| style.spacing.icon_spacing = 7.0);
         // Ctrl+molette et Ctrl+plus règlent l'échelle du plan ; celle de l'interface a son menu.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);

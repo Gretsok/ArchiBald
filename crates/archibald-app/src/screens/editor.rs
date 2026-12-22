@@ -3,10 +3,10 @@
 use crate::{
     action::{Action, PickerPurpose},
     ai_dialog::AiDialog,
+    boundary::{self, BoundaryDialog},
     dialog,
     diff::{ProjectDiff, node_of, path_to_root, surviving_graph},
     draft::{self, Drafts, FieldKey, Slot},
-    entry_points::{self, EntryPointsDialog},
     export_dialog::ExportDialog,
     history::{self, History},
     icons::Icon,
@@ -101,7 +101,7 @@ pub struct Editor {
     pin_offer: Option<archibald_store::Pin>,
     history: Option<History>,
     review: Option<ReviewDialog>,
-    entry_points: Option<EntryPointsDialog>,
+    boundary: Option<BoundaryDialog>,
     references: Option<ReferencesDialog>,
     /// Choix de la cible d'un nouveau renvoi.
     reference_target: Option<ReferenceTargetDialog>,
@@ -142,7 +142,7 @@ impl Editor {
             pin_offer: None,
             history: None,
             review: None,
-            entry_points: None,
+            boundary: None,
             references: None,
             reference_target: None,
             location_told: false,
@@ -162,7 +162,7 @@ impl Editor {
             || self.pin_offer.is_some()
             || self.history.is_some()
             || self.review.is_some()
-            || self.entry_points.is_some()
+            || self.boundary.is_some()
             || self.references.is_some()
             || self.reference_target.is_some()
             || self.new_transaction.is_some()
@@ -866,12 +866,12 @@ impl Editor {
             .take_if(|history| !history.show(ctx, shown, out));
         self.review
             .take_if(|dialog| !dialog.show(ctx, lang, env.now_ms, out));
-        if let Some(dialog) = &mut self.entry_points {
+        if let Some(dialog) = &mut self.boundary {
             match dialog.show(ctx, lang) {
-                entry_points::Outcome::Open => {}
-                entry_points::Outcome::Closed => self.entry_points = None,
-                entry_points::Outcome::Picked(id) => {
-                    self.entry_points = None;
+                boundary::Outcome::Open => {}
+                boundary::Outcome::Closed => self.boundary = None,
+                boundary::Outcome::Picked(id) => {
+                    self.boundary = None;
                     out.push(Action::Reveal(EntityId::System(id)));
                 }
             }
@@ -1035,8 +1035,8 @@ impl Editor {
                 let project = self.session.shown();
                 self.references = Some(ReferencesDialog::new(project, target, lang));
             }
-            Action::ShowEntryPoints => {
-                self.entry_points = Some(EntryPointsDialog::new(self.session.shown(), lang));
+            Action::ShowBoundary => {
+                self.boundary = Some(BoundaryDialog::new(self.session.shown(), lang));
             }
             Action::Refresh => self.session.refresh(),
             Action::OpenGraph(id) => self.open_graph(id),

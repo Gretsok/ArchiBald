@@ -13,6 +13,7 @@ mod index;
 mod merge;
 mod model;
 mod project;
+mod text;
 mod transaction;
 mod workspace;
 
@@ -24,4 +25,5 @@ pub use id::*;
 pub use merge::{Conflict, ConflictKind, Field, Resolution, Resolutions, merge};
 pub use model::*;
 pub use project::{MAX_DEPTH, Project};
+pub use text::fold;
 pub use workspace::Workspace;

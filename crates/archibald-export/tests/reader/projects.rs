@@ -264,3 +264,71 @@ pub fn shop() -> Shop {
         create,
     }
 }
+
+pub struct Exits {
+    pub project: Project,
+    pub server: SystemId,
+    pub billing: SystemId,
+    pub charge: SystemId,
+    pub invoice: SystemId,
+}
+
+/// Tout ce qui sort d'une boutique : appel HTTP, fichiers, message, notification.
+pub fn exits() -> Exits {
+    let mut b = Build::new("Boutique", "Vente de livres en ligne.");
+    let root = b.root;
+    let server = b.node(root, SystemKind::Application, "Serveur", "");
+    let billing = b.system(server, "Facturation", "Encaisse et facture.");
+    let stripe = b.node(
+        root,
+        SystemKind::External,
+        "Stripe",
+        "Prestataire de paiement par carte.",
+    );
+    let receipt = b.class(billing, "Facture", "", (false, false));
+    let charge = b.node(
+        billing,
+        SystemKind::HttpCall,
+        "Débiter la carte",
+        "Demande le paiement.",
+    );
+    b.edit(charge, |s| {
+        s.http_method = HttpMethod::Post;
+        s.route = "https://api.stripe.com/v1/charges".into();
+        s.input = "Le montant et la carte.".into();
+        s.output = "Le paiement, ou la raison du refus.".into();
+    });
+    b.io(
+        charge,
+        IoDirection::Input,
+        "montant",
+        by(Passing::Copy, ext("u64")),
+        "En centimes.",
+    );
+    b.io(charge, IoDirection::Output, "paiement", ext("String"), "");
+    b.depends(charge, stripe, "Encaisse.");
+    let invoice = b.node(
+        billing,
+        SystemKind::File,
+        "Facture",
+        "Une page par commande.",
+    );
+    b.edit(invoice, |s| s.destination = "factures/{mois}.pdf".into());
+    b.io(invoice, IoDirection::Input, "facture", own(receipt), "");
+    let paid = b.node(billing, SystemKind::Message, "Commande payée", "");
+    b.edit(paid, |s| {
+        s.destination = "commandes.payees".into();
+        s.input = "L'identifiant de la commande.".into();
+    });
+    let confirm = b.node(server, SystemKind::Notification, "Confirmation", "");
+    b.edit(confirm, |s| s.destination = "e-mail au client".into());
+    let tools = b.system(root, "Outils", "");
+    b.node(tools, SystemKind::File, "Export des ventes", "");
+    Exits {
+        project: b.done(),
+        server,
+        billing,
+        charge,
+        invoice,
+    }
+}

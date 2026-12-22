@@ -146,11 +146,12 @@ struct Renderer<'a> {
 }
 
 /// Lignes du mode d'emploi propres à certains éléments, dans l'ordre où il les donne.
-const OPTIONAL_GUIDES: [&str; 10] = [
+const OPTIONAL_GUIDES: [&str; 11] = [
     "export.guide_application",
     "export.guide_external",
     "export.guide_action",
     "export.guide_entry_points",
+    "export.guide_exit_points",
     "export.guide_reference",
     "export.guide_structure",
     "export.guide_enumeration",
@@ -171,7 +172,18 @@ pub(crate) fn render(project: &Project, scope: SystemId, lang: Lang) -> String {
     };
     let mut blocks = Vec::new();
     r.overview(scope, &mut blocks);
-    r.entry_points(scope, &mut blocks);
+    r.points(
+        scope,
+        SystemKind::is_entry_point,
+        "export.entry_points_title",
+        &mut blocks,
+    );
+    r.points(
+        scope,
+        SystemKind::is_exit_point,
+        "export.exit_points_title",
+        &mut blocks,
+    );
     r.issues(scope, &mut blocks);
     r.context(scope, &mut blocks);
     for system in subtree(project, scope) {
@@ -206,6 +218,10 @@ impl Renderer<'_> {
             SystemKind::External => "export.guide_external",
             SystemKind::Action => "export.guide_action",
             SystemKind::Task | SystemKind::HttpEndpoint => "export.guide_entry_points",
+            SystemKind::HttpCall
+            | SystemKind::File
+            | SystemKind::Message
+            | SystemKind::Notification => "export.guide_exit_points",
             SystemKind::Reference => "export.guide_reference",
         };
         self.uses(guide);
@@ -463,14 +479,21 @@ impl Renderer<'_> {
         }
     }
 
-    // --- Points d'entrée ---
+    // --- Points d'entrée et de sortie ---
 
-    /// Où le programme démarre : chaque application, puis le chemin de ses systèmes jusqu'à ses
-    /// points d'entrée ; à la fin, ceux qu'aucune application ne contient.
-    fn entry_points(&self, scope: SystemId, out: &mut Vec<String>) {
+    /// Où le programme démarre, ou bien où il agit vers l'extérieur : chaque application, puis le
+    /// chemin de ses systèmes jusqu'aux points voulus ; à la fin, ceux qu'aucune application ne
+    /// contient.
+    fn points(
+        &self,
+        scope: SystemId,
+        wanted: fn(SystemKind) -> bool,
+        title: &'static str,
+        out: &mut Vec<String>,
+    ) {
         let mut groups: Vec<(Option<SystemId>, Vec<SystemId>)> = Vec::new();
         for s in subtree(self.project, scope) {
-            if !s.kind.is_entry_point() {
+            if !wanted(s.kind) {
                 continue;
             }
             let app = application_of(self.project, s.id).map(|a| a.id);
@@ -484,11 +507,7 @@ impl Renderer<'_> {
         }
         // Hors application en dernier : c'est l'exception.
         groups.sort_by_key(|(app, _)| app.is_none());
-        self.kind_guide(SystemKind::Task);
-        let mut lines = vec![
-            format!("## {}", self.t("export.entry_points_title")),
-            String::new(),
-        ];
+        let mut lines = vec![format!("## {}", self.t(title)), String::new()];
         for (app, ids) in groups {
             match app {
                 Some(app) => {
@@ -499,12 +518,12 @@ impl Renderer<'_> {
                         let chain = self.project.ancestors_or_self(*id);
                         keep.extend(chain.map(|s| s.id).take_while(|s| *s != app));
                     }
-                    self.entry_tree(app, &keep, 1, &mut lines);
+                    self.point_tree(app, &keep, 1, &mut lines);
                 }
                 None => {
                     lines.push(format!("- {}", self.t("export.entry_points_outside")));
                     for id in ids {
-                        lines.push(format!("  - {}", self.entry_line(self.path_code(id), id)));
+                        lines.push(format!("  - {}", self.point_line(self.path_code(id), id)));
                     }
                 }
             }
@@ -512,9 +531,9 @@ impl Renderer<'_> {
         out.push(lines.join("\n"));
     }
 
-    /// Branches de `from` qui mènent à un point d'entrée. La profondeur est celle de la hiérarchie,
+    /// Branches de `from` qui mènent à un des points gardés. La profondeur est celle de la hiérarchie,
     /// bornée par le cœur.
-    fn entry_tree(
+    fn point_tree(
         &self,
         from: SystemId,
         keep: &HashSet<SystemId>,
@@ -527,29 +546,40 @@ impl Renderer<'_> {
             }
             let indent = "  ".repeat(depth);
             let name = code(&self.names.system(child.id));
-            if child.kind.is_entry_point() {
-                lines.push(format!("{indent}- {}", self.entry_line(name, child.id)));
+            // Un point est une feuille : le reste n'est là que pour y mener.
+            if child.kind.is_leaf() {
+                lines.push(format!("{indent}- {}", self.point_line(name, child.id)));
             } else {
                 lines.push(format!("{indent}- {}", self.tagged(name, child.kind)));
-                self.entry_tree(child.id, keep, depth + 1, lines);
+                self.point_tree(child.id, keep, depth + 1, lines);
             }
         }
     }
 
-    /// `` `nom` (endpoint HTTP) — `POST /route` ``.
-    fn entry_line(&self, name: String, id: SystemId) -> String {
+    /// `` `nom` (endpoint HTTP) — `POST /route` ``, `` `nom` (fichier) — `factures/{mois}.pdf` ``.
+    fn point_line(&self, name: String, id: SystemId) -> String {
         let Some(s) = self.project.system(id) else {
             return name;
         };
         let line = self.tagged(name, s.kind);
-        match self.request(s) {
-            Some(request) => format!("{line} — {request}"),
+        match self.request(s).or_else(|| self.destination(s)) {
+            Some(place) => format!("{line} — {place}"),
             None => line,
         }
     }
 
-    /// Méthode et route d'un endpoint, en code ; `None` si rien n'est précisé.
+    /// Où va ce qui sort, en code ; `None` si rien n'est précisé.
+    fn destination(&self, s: &System) -> Option<String> {
+        let text = one_line(&s.destination);
+        (s.kind.has_destination() && !text.is_empty()).then(|| code(&text))
+    }
+
+    /// Méthode et route d'un endpoint, ou adresse d'un appel, en code ; `None` si rien n'est
+    /// précisé.
     fn request(&self, s: &System) -> Option<String> {
+        if !s.kind.has_route() {
+            return None;
+        }
         let method = http_method_text(s.http_method);
         let route = one_line(&s.route);
         let text = match (method, route.is_empty()) {
@@ -602,15 +632,19 @@ impl Renderer<'_> {
                 out.push(format!("**{title}**\n{}", lines.join("\n")));
             }
         }
-        if s.kind == SystemKind::HttpEndpoint
-            && let Some(request) = self.request(s)
-        {
-            let title = format!("**{}**", self.t("export.request_label"));
-            out.push(self.labeled(&title, &request));
+        for (key, place) in [
+            ("export.request_label", self.request(s)),
+            ("export.fl_destination", self.destination(s)),
+        ] {
+            if let Some(place) = place {
+                let title = format!("**{}**", self.t(key));
+                out.push(self.labeled(&title, &place));
+            }
         }
-        if s.kind.has_io() {
-            self.io(s, IoDirection::Input, out);
-            self.io(s, IoDirection::Output, out);
+        for direction in [IoDirection::Input, IoDirection::Output] {
+            if s.kind.accepts_io(direction) {
+                self.io(s, direction, out);
+            }
         }
     }
 
@@ -624,6 +658,7 @@ impl Renderer<'_> {
         if text.trim().is_empty() && values.is_empty() {
             return;
         }
+        let title = exit_io_key(s.kind, direction).unwrap_or(title);
         let title = format!("**{}**", self.t(title));
         let mut block = if text.trim().is_empty() {
             title

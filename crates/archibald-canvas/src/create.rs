@@ -26,9 +26,36 @@ pub enum NewNode {
     Class(ClassKind),
 }
 
+/// Famille d'un nœud à créer : les menus les séparent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NewNodeGroup {
+    /// Les plus courants.
+    Main,
+    /// Applications et systèmes externes.
+    Scope,
+    EntryPoints,
+    ExitPoints,
+    /// Structures et énumérations.
+    Data,
+    Reference,
+}
+
+impl NewNodeGroup {
+    /// Titre de la famille (clé de traduction), là où les noms seuls ne suffisent pas : « Nouveau
+    /// fichier » ne dit pas qu'il s'agit d'une sortie.
+    pub fn title_key(self) -> Option<&'static str> {
+        match self {
+            Self::EntryPoints => Some("node.menu_entry_points"),
+            Self::ExitPoints => Some("node.menu_exit_points"),
+            Self::Main | Self::Scope | Self::Data | Self::Reference => None,
+        }
+    }
+}
+
 impl NewNode {
-    /// Dans l'ordre des menus : les plus courants d'abord.
-    pub const ALL: [Self; 10] = [
+    /// Dans l'ordre des menus : les plus courants d'abord, chaque famille d'un seul tenant, les
+    /// sorties juste après les entrées.
+    pub const ALL: [Self; 14] = [
         Self::System(SystemKind::Standard),
         Self::Class(ClassKind::Class),
         Self::System(SystemKind::Action),
@@ -36,6 +63,10 @@ impl NewNode {
         Self::System(SystemKind::External),
         Self::System(SystemKind::Task),
         Self::System(SystemKind::HttpEndpoint),
+        Self::System(SystemKind::HttpCall),
+        Self::System(SystemKind::File),
+        Self::System(SystemKind::Message),
+        Self::System(SystemKind::Notification),
         Self::Class(ClassKind::Struct),
         Self::Class(ClassKind::Enumeration),
         Self::System(SystemKind::Reference),
@@ -51,9 +82,30 @@ impl NewNode {
             Self::System(SystemKind::Action) => "node.new_action",
             Self::System(SystemKind::Task) => "node.new_task",
             Self::System(SystemKind::HttpEndpoint) => "node.new_endpoint",
+            Self::System(SystemKind::HttpCall) => "node.new_http_call",
+            Self::System(SystemKind::File) => "node.new_file",
+            Self::System(SystemKind::Message) => "node.new_message",
+            Self::System(SystemKind::Notification) => "node.new_notification",
             Self::Class(ClassKind::Class) => "canvas.new_class",
             Self::Class(ClassKind::Struct) => "node.new_struct",
             Self::Class(ClassKind::Enumeration) => "node.new_enum",
+        }
+    }
+
+    pub fn group(self) -> NewNodeGroup {
+        match self {
+            Self::System(SystemKind::Standard | SystemKind::Action)
+            | Self::Class(ClassKind::Class) => NewNodeGroup::Main,
+            Self::System(SystemKind::Application | SystemKind::External) => NewNodeGroup::Scope,
+            Self::System(SystemKind::Task | SystemKind::HttpEndpoint) => NewNodeGroup::EntryPoints,
+            Self::System(
+                SystemKind::HttpCall
+                | SystemKind::File
+                | SystemKind::Message
+                | SystemKind::Notification,
+            ) => NewNodeGroup::ExitPoints,
+            Self::System(SystemKind::Reference) => NewNodeGroup::Reference,
+            Self::Class(ClassKind::Struct | ClassKind::Enumeration) => NewNodeGroup::Data,
         }
     }
 
@@ -373,6 +425,23 @@ mod tests {
         assert_eq!(problem(iref, ib1), Some("canvas.link_to_self"));
         assert_eq!(problem(iref, ib), Some("canvas.link_to_family"));
         assert_eq!(problem(ilost, ib), Some("node.link_lost_reference"));
+    }
+
+    #[test]
+    fn menus_keep_each_family_together_with_exits_right_after_entries() {
+        let mut groups: Vec<NewNodeGroup> = NewNode::ALL.iter().map(|n| n.group()).collect();
+        groups.dedup();
+        assert_eq!(
+            groups,
+            [
+                NewNodeGroup::Main,
+                NewNodeGroup::Scope,
+                NewNodeGroup::EntryPoints,
+                NewNodeGroup::ExitPoints,
+                NewNodeGroup::Data,
+                NewNodeGroup::Reference
+            ]
+        );
     }
 
     #[test]

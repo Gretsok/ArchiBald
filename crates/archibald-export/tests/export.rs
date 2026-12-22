@@ -35,6 +35,7 @@ fn system(
         recurrence: String::new(),
         http_method: archibald_core::HttpMethod::Unspecified,
         route: String::new(),
+        destination: String::new(),
     }
 }
 
@@ -538,6 +539,8 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
         DiagnosticKind::MissingIo,
         DiagnosticKind::MissingSchedule,
         DiagnosticKind::MissingRoute,
+        DiagnosticKind::MissingDestination,
+        DiagnosticKind::ExitPointOutsideApplication,
         DiagnosticKind::EmptyEnumeration,
         DiagnosticKind::EntryPointOutsideApplication,
         DiagnosticKind::LinkOutsideProject {

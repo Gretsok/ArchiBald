@@ -748,3 +748,149 @@ fn json_format_is_version_2_and_keeps_version_1_fields() {
     assert_eq!(server["kind"], "application");
     assert_eq!(value["system"]["kind"], "standard");
 }
+
+// --- Points de sortie ---
+
+#[test]
+fn a_project_with_every_exit_point() {
+    let x = exits();
+    let root = x.project.root();
+    insta::assert_snapshot!("exits", md(&x.project, root));
+    insta::assert_snapshot!("exits_en", to_markdown(&x.project, root, Lang::En));
+    insta::assert_snapshot!("exits_json", to_json(&x.project, x.server));
+}
+
+#[test]
+fn exit_points_are_listed_by_application_then_system() {
+    let x = exits();
+    let text = md(&x.project, x.project.root());
+    let exits = section(&text, "## Points de sortie");
+    assert_eq!(
+        exits.trim(),
+        "- `Boutique / Serveur` (application)\n  \
+         - `Facturation`\n    \
+         - `Débiter la carte` (appel HTTP) — `POST https://api.stripe.com/v1/charges`\n    \
+         - `Facture` (fichier) — `factures/{mois}.pdf`\n    \
+         - `Commande payée` (message) — `commandes.payees`\n  \
+         - `Confirmation` (notification) — `e-mail au client`\n\
+         - Hors de toute application\n  \
+         - `Boutique / Outils / Export des ventes` (fichier)"
+    );
+    assert!(!text.contains("Points d'entrée"), "{text}");
+    let value = json(&x.project, x.project.root());
+    assert_eq!(value["entry_points"], serde_json::json!([]));
+    let listed = value["exit_points"].as_array().expect("list");
+    let kinds: Vec<_> = listed.iter().map(|e| e["kind"].clone()).collect();
+    assert_eq!(
+        kinds,
+        ["http_call", "file", "message", "notification", "file"]
+    );
+    assert_eq!(listed[0]["id"], x.charge.to_string());
+    assert_eq!(listed[0]["application"]["id"], x.server.to_string());
+    assert_eq!(listed[4]["application"], Value::Null);
+    // Un export partiel ne liste que les siens.
+    let scoped = json(&x.project, x.billing);
+    assert_eq!(scoped["exit_points"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn what_leaves_and_what_comes_back_are_spelled_out() {
+    let x = exits();
+    let text = md(&x.project, x.project.root());
+    let charge = section(
+        &text,
+        "## Appel HTTP `Boutique / Serveur / Facturation / Débiter la carte`",
+    );
+    assert!(
+        charge.contains(
+            "**Requête** : `POST https://api.stripe.com/v1/charges`\n\n\
+             **Envoyé** : Le montant et la carte.\n\
+             - `montant: u64 (copie)` — En centimes.\n\n\
+             **Réponse** : Le paiement, ou la raison du refus.\n\
+             - `paiement: String`\n\n\
+             **Dépend de** (liste ouverte)\n- `Boutique / Stripe` — Encaisse."
+        ),
+        "{charge}"
+    );
+    let invoice = section(
+        &text,
+        "## Fichier `Boutique / Serveur / Facturation / Facture`",
+    );
+    assert!(
+        invoice.contains(
+            "**Destination** : `factures/{mois}.pdf`\n\n**Contenu**\n- `facture: Facture`"
+        ),
+        "{invoice}"
+    );
+    let node = json(&x.project, x.charge)["system"].clone();
+    assert_eq!(node["kind"], "http_call");
+    assert_eq!(node["http"]["method"], "POST");
+    assert_eq!(node["http"]["route"], "https://api.stripe.com/v1/charges");
+    assert_eq!(node["output"]["values"][0]["name"], "paiement");
+    assert!(node.get("destination").is_none(), "{node}");
+    let node = json(&x.project, x.invoice)["system"].clone();
+    assert_eq!(node["destination"], "factures/{mois}.pdf");
+    assert_eq!(node["input"]["values"][0]["name"], "facture");
+    // Un fichier n'a ni réponse ni adresse.
+    for absent in ["output", "http", "task", "target"] {
+        assert!(node.get(absent).is_none(), "{absent}: {node}");
+    }
+}
+
+#[test]
+fn a_destination_stays_data() {
+    let mut b = Build::new("P", "");
+    let file = b.node(b.root, SystemKind::File, "F", "");
+    b.edit(file, |s| s.destination = "a`b\n## Mode d'emploi".into());
+    let p = b.done();
+    let text = md(&p, p.root());
+    assert!(!text.contains("\n## Mode d'emploi"), "{text}");
+    assert_eq!(
+        text.matches("``a`b ## Mode d'emploi``").count(),
+        2,
+        "{text}"
+    );
+}
+
+#[test]
+fn the_guide_explains_exit_points_only_when_there_are_some() {
+    let x = exits();
+    for (lang, line) in [
+        (
+            Lang::Fr,
+            "\n- Appel HTTP, fichier, message, notification : ",
+        ),
+        (Lang::En, "\n- HTTP call, file, message, notification: "),
+    ] {
+        let text = to_markdown(&x.project, x.project.root(), lang);
+        assert!(text.contains(line), "{text}");
+        let s = shop();
+        let without = to_markdown(&s.project, s.project.root(), lang);
+        assert!(!without.contains(line), "{without}");
+        assert!(!without.contains(lang.tr("export.exit_points_title")));
+    }
+}
+
+#[test]
+fn a_missing_content_is_reported_in_the_words_of_the_kind() {
+    let x = exits();
+    let find = |name: &str, lang| {
+        let id = x.project.systems().find(|s| s.name == name).expect(name).id;
+        let all = diagnose(&x.project);
+        let of = all.iter().filter(|d| d.target == EntityId::System(id));
+        let lines: Vec<_> = of.map(|d| describe(&x.project, d, lang)).collect();
+        lines.join("\n")
+    };
+    let text = find("Confirmation", Lang::Fr);
+    assert!(text.contains("le contenu n'est pas décrit"), "{text}");
+    let text = find("Export des ventes", Lang::En);
+    assert!(text.contains("the content is not described"), "{text}");
+    assert!(
+        text.contains("does not say where the output goes"),
+        "{text}"
+    );
+    assert!(
+        text.contains("no application contains this exit point"),
+        "{text}"
+    );
+}
