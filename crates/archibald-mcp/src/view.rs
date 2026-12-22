@@ -538,4 +538,78 @@ mod tests {
         let all = changes(&p, &edited);
         assert!(all.len() == 1 && all[0].starts_with("modified class \"Billing/Bill\""));
     }
+
+    #[test]
+    fn overview_shows_kinds_and_what_sets_them_apart() {
+        let p = crate::plan::tests::with_kinds();
+        let text = overview(&p, p.root(), None);
+        for expected in [
+            "- Backend [application ",
+            "- Get invoice [HTTP endpoint ",
+            "(GET /invoices/{id}; 1 inputs, 1 outputs)",
+            "- Purge [task ",
+            "starts: every night at 3 am; repeats: every 5 minutes",
+            "- Stripe [external system ",
+            "- Charge [action ",
+            "- Billing [reference ",
+            "to system \"Billing\"",
+            "referenced 1 times",
+        ] {
+            assert!(text.contains(expected), "{expected}\n{text}");
+        }
+    }
+
+    #[test]
+    fn entry_points_are_listed_under_their_systems() {
+        let p = crate::plan::tests::after(
+            &crate::plan::tests::with_kinds(),
+            serde_json::json!([{"op": "create_system", "parent": "Billing/Common",
+                                "name": "Remind", "kind": "task"}]),
+        );
+        let text = entry_points(&p, p.root());
+        let lines: Vec<_> = text.lines().skip(2).collect();
+        let starts = |line: &str, start: &str| line.trim_start().starts_with(start);
+        assert!(starts(lines[0], "- Backend [application"), "{text}");
+        assert!(lines[1].starts_with("  - Get invoice [HTTP endpoint"), "{text}");
+        assert!(lines[2].starts_with("  - Purge [task"), "{text}");
+        assert!(lines[3].starts_with("- Billing [system"), "{text}");
+        assert!(lines[4].starts_with("  - Common [system"), "{text}");
+        assert!(lines[5].starts_with("    - Remind [task"), "{text}");
+        assert_eq!(lines.len(), 6, "{text}");
+        let EntityId::System(stripe) = find(&p, "Stripe") else {
+            panic!()
+        };
+        assert!(entry_points(&p, stripe).contains("- none"));
+    }
+
+    fn find(p: &Project, path: &str) -> EntityId {
+        crate::refs::resolve(p, &Default::default(), path, &crate::refs::Kind::ALL).unwrap()
+    }
+
+    #[test]
+    fn references_of_a_system_or_of_its_reference() {
+        let p = crate::plan::tests::with_kinds();
+        let EntityId::System(billing) = find(&p, "/Billing") else {
+            panic!()
+        };
+        let found = references(&p, billing);
+        assert_eq!(found["count"], 1);
+        assert_eq!(found["references"][0]["path"], "Catalog/Billing");
+        assert_eq!(found["references"][0]["kind"], "reference");
+        assert_eq!(found["references"][0]["in_graph_of"], "Catalog");
+        let EntityId::System(reference) = find(&p, "Catalog/Billing") else {
+            panic!()
+        };
+        let same = references(&p, reference);
+        assert_eq!(same["system"]["path"], "Billing");
+        assert_eq!(same["asked"]["path"], "Catalog/Billing");
+        assert_eq!(same["count"], 1);
+    }
+
+    #[test]
+    fn search_reads_comments_and_routes() {
+        let p = crate::plan::tests::with_kinds();
+        assert_eq!(search(&p, "cluster", 10)["results"][0]["path"], "Backend");
+        assert_eq!(search(&p, "/invoices", 10)["results"][0]["kind"], "HTTP endpoint");
+    }
 }

@@ -1220,10 +1220,20 @@ pub fn explain(project: &Project, error: &CommandError) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::refs::tests::shop;
     use serde_json::{Value, json};
+
+    /// Le projet après ces opérations, pour les tests des autres modules.
+    pub fn after(project: &Project, ops: Value) -> Project {
+        run(project, ops).0
+    }
+
+    /// Une application, ses points d'entrée, un système externe et une référence.
+    pub fn with_kinds() -> Project {
+        kinds().0
+    }
 
     fn parsed(ops: &Value) -> Vec<(String, Operation)> {
         let raw = ops.as_array().unwrap();
@@ -1510,5 +1520,239 @@ mod tests {
         };
         assert!(at("A").x < at("B").x && at("A").y == at("B").y);
         assert!(at("C").y > at("A").y);
+    }
+    fn system(project: &Project, path: &str) -> System {
+        match project.get(get(project, path)) {
+            Some(Entity::System(s)) => s,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Un projet avec une application, ses points d'entrée et un système externe.
+    fn kinds() -> (Project, Plan) {
+        run(
+            &shop(),
+            json!([
+                {"op": "create_system", "ref": "app", "name": "Backend", "kind": "application",
+                 "comment": "Runs on **one** server.\nNo cluster.",
+                 "links": [{"target": "https://wiki/backend", "label": "Wiki"},
+                           {"target": "docs/backend.md"}]},
+                {"op": "create_system", "parent": "$app", "name": "Get invoice",
+                 "kind": "http_endpoint", "http_method": "get", "route": "/invoices/{id}",
+                 "input": "The invoice id", "inputs": [{"name": "id", "type": "Uuid"}],
+                 "outputs": [{"ref": "out", "name": "invoice", "type": {"class": "Invoice"},
+                              "comment": "as stored"}]},
+                {"op": "create_system", "parent": "$app", "name": "Purge", "kind": "task",
+                 "schedule": "every night at 3 am", "recurrence": "every 5 minutes",
+                 "output": "Nothing"},
+                {"op": "create_system", "name": "Stripe", "kind": "external"},
+                {"op": "create_system", "parent": "Stripe", "name": "Charge", "kind": "action"},
+                {"op": "create_system", "parent": "Catalog", "name": "Billing",
+                 "target": "/Billing"},
+            ]),
+        )
+    }
+
+    #[test]
+    fn every_kind_of_node_with_its_own_fields() {
+        let (p, plan) = kinds();
+        assert_eq!(system(&p, "Backend").kind, SystemKind::Application);
+        assert!(system(&p, "Backend").comment.contains("No cluster"));
+        let links = system(&p, "Backend").links;
+        assert_eq!(links[0].kind, LinkKind::Url);
+        assert_eq!(links[0].label, "Wiki");
+        assert_eq!(links[1].kind, LinkKind::LocalPath);
+        let endpoint = system(&p, "Backend/Get invoice");
+        assert_eq!(endpoint.kind, SystemKind::HttpEndpoint);
+        assert_eq!((endpoint.http_method, &endpoint.route[..]), (HttpMethod::Get, "/invoices/{id}"));
+        assert_eq!(endpoint.input, "The invoice id");
+        let outputs = p.io_values(endpoint.id, IoDirection::Output);
+        let EntityId::Class(invoice) = get(&p, "Billing/Invoice") else {
+            panic!()
+        };
+        assert_eq!(outputs[0].spec.ty, TypeRef::Class(invoice));
+        assert_eq!(outputs[0].comment, "as stored");
+        assert_eq!(p.io_values(endpoint.id, IoDirection::Input)[0].name, "id");
+        // Utiliser une classe d'ailleurs crée la dépendance, comme pour un attribut.
+        assert!(p.dependencies().any(|d| d.from == endpoint.id));
+        let purge = system(&p, "Purge");
+        assert_eq!(purge.schedule, "every night at 3 am");
+        assert_eq!(purge.recurrence, "every 5 minutes");
+        assert_eq!(system(&p, "Stripe/Charge").kind, SystemKind::Action);
+        let reference = system(&p, "Catalog/Billing");
+        assert_eq!(reference.kind, SystemKind::Reference);
+        assert_eq!(reference.target, Some(system(&p, "/Billing").id));
+        assert!(plan.created.iter().any(|c| c.alias.as_deref() == Some("out")));
+        // Une entrée ou sortie se désigne par son chemin.
+        let path = path_of(&p, get(&p, "Get invoice/invoice"));
+        assert_eq!(path, "Backend/Get invoice/invoice");
+    }
+
+    #[test]
+    fn fields_of_another_kind_are_refused_not_dropped() {
+        let p = shop();
+        for (op, field) in [
+            (json!({"op": "create_system", "name": "A", "schedule": "daily"}), "\"schedule\""),
+            (json!({"op": "create_system", "name": "A", "kind": "task", "route": "/a"}), "\"route\""),
+            (json!({"op": "create_system", "name": "A", "kind": "application",
+                    "inputs": [{"name": "x"}]}), "\"inputs\""),
+            (json!({"op": "create_system", "name": "A", "kind": "action", "target": "Billing"}),
+             "\"target\""),
+            (json!({"op": "update_system", "target": "Billing", "http_method": "POST"}),
+             "\"http_method\""),
+            (json!({"op": "create_io_value", "owner": "Billing", "direction": "input",
+                    "name": "x"}), "inputs and outputs"),
+        ] {
+            let e = error(&p, json!([op]));
+            assert!(e.contains(field) && e.contains("only applies"), "{e}");
+        }
+    }
+
+    #[test]
+    fn new_rules_of_the_core_are_explained() {
+        let (p, _) = kinds();
+        let cases = [
+            (json!({"op": "create_system", "parent": "Stripe", "name": "Sub"}), "external system contains only"),
+            (json!({"op": "create_class", "system": "Purge", "name": "C"}), "Classes only go"),
+            (json!({"op": "create_system", "name": "R", "kind": "reference"}), "needs a \"target\""),
+            (json!({"op": "create_system", "name": "R", "target": "Billing"}), "nor in one of that"),
+            (json!({"op": "update_system", "target": "/", "kind": "application"}), "\"standard\""),
+        ];
+        for (op, expected) in cases {
+            let e = error(&p, json!([op]));
+            assert!(e.contains(expected), "{e}");
+        }
+        let deep = (0..MAX_TYPE_DEPTH).fold(json!("u8"), |t, _| json!({"list": t}));
+        let e = error(
+            &p,
+            json!([{"op": "create_attribute", "class": "Invoice", "name": "x", "type": deep}]),
+        );
+        assert!(e.contains("struct"), "{e}");
+    }
+
+    #[test]
+    fn a_dependency_given_on_a_reference_goes_to_its_target() {
+        let (p, _) = kinds();
+        let (p, _) = run(
+            &p,
+            json!([{"op": "create_dependency", "from": "Backend", "to": "Catalog/Billing",
+                    "description": "invoices"}]),
+        );
+        let billing = system(&p, "/Billing").id;
+        let backend = system(&p, "Backend").id;
+        assert!(p.dependencies().any(|d| (d.from, d.to) == (backend, billing)));
+        // Le chemin par la référence la retrouve aussi.
+        assert!(matches!(
+            get(&p, "Backend -> Catalog/Billing"),
+            EntityId::Dependency(_)
+        ));
+    }
+
+    #[test]
+    fn collections_link_their_classes_at_any_depth() {
+        let (p, plan) = run(
+            &shop(),
+            json!([
+                {"op": "create_attribute", "class": "Invoice", "name": "lines",
+                 "type": {"map": {"key": "String", "value": {"list": {"class": "$line"}}}}},
+                {"op": "create_class", "ref": "line", "system": "Billing", "name": "Line",
+                 "kind": "struct"},
+                {"op": "create_class", "system": "Billing", "name": "Status",
+                 "kind": "enumeration", "variants": [{"name": "Paid"},
+                 {"name": "Late", "type": "Days", "comment": "since the due date"}],
+                 "attributes_exhaustive": true},
+            ]),
+        );
+        let EntityId::Class(line) = get(&p, "Billing/Line") else {
+            panic!()
+        };
+        let expected = TypeRef::Map(
+            Box::new(TypeRef::External("String".into())),
+            Box::new(TypeRef::List(Box::new(TypeRef::Class(line)))),
+        );
+        assert_eq!(attribute(&p, "Invoice/lines").spec.ty, expected);
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        let EntityId::Class(status) = get(&p, "Billing/Status") else {
+            panic!()
+        };
+        assert_eq!(p.class(status).unwrap().kind, ClassKind::Enumeration);
+        assert_eq!(attribute(&p, "Status/Late").comment, "since the due date");
+        assert_eq!(p.class(line).unwrap().kind, ClassKind::Struct);
+    }
+
+    #[test]
+    fn comments_and_links_are_updated_and_links_keep_their_ids() {
+        let (p, _) = kinds();
+        let before = system(&p, "Backend").links;
+        let (p, _) = run(
+            &p,
+            json!([
+                {"op": "update_system", "target": "Backend", "comment": "Two servers.",
+                 "links": [{"target": "docs/backend.md", "label": "Notes"}]},
+                {"op": "update_class", "target": "Invoice", "kind": "struct", "comment": "c",
+                 "links": [{"target": "https://x"}]},
+                {"op": "update_attribute", "target": "Invoice/total", "comment": "cents"},
+                {"op": "update_method", "target": "Invoice/pay", "comment": "once"},
+                {"op": "update_parameter", "target": "Invoice/pay/amount", "comment": "> 0"},
+                {"op": "set_return", "method": "Invoice/pay", "comment": "receipt"},
+            ]),
+        );
+        let after = system(&p, "Backend");
+        assert_eq!(after.comment, "Two servers.");
+        assert_eq!(after.links.len(), 1);
+        assert_eq!(after.links[0].id, before[1].id);
+        assert_eq!(after.links[0].label, "Notes");
+        let EntityId::Class(invoice) = get(&p, "Billing/Invoice") else {
+            panic!()
+        };
+        let invoice = p.class(invoice).unwrap();
+        assert_eq!((invoice.kind, &invoice.comment[..]), (ClassKind::Struct, "c"));
+        assert_eq!(attribute(&p, "Invoice/total").comment, "cents");
+        let EntityId::Method(pay) = get(&p, "Invoice/pay") else {
+            panic!()
+        };
+        assert_eq!(p.method(pay).unwrap().comment, "once");
+        assert_eq!(p.parameters_of(pay)[0].comment, "> 0");
+        assert_eq!(p.return_value(pay).unwrap().comment, "receipt");
+    }
+
+    #[test]
+    fn local_paths_need_a_project_file() {
+        let ops = parsed(&json!([{"op": "update_system", "target": "Billing",
+                                   "links": [{"target": "docs/a.md"}]}]));
+        let e = plan_with(&shop(), &ops, false).unwrap_err().to_string();
+        assert!(e.contains("URL"), "{e}");
+        let ops = parsed(&json!([{"op": "update_system", "target": "Billing",
+                                   "links": [{"target": "https://a"}]}]));
+        assert!(plan_with(&shop(), &ops, false).is_ok());
+    }
+
+    #[test]
+    fn io_values_are_updated_moved_and_reordered() {
+        let (p, _) = kinds();
+        let (p, _) = run(
+            &p,
+            json!([
+                {"op": "create_io_value", "owner": "Get invoice", "direction": "input",
+                 "name": "lang", "type": {"list": "String"}},
+                {"op": "update_io_value", "target": "Get invoice/lang", "index": 0,
+                 "description": "accepted languages"},
+                {"op": "update_io_value", "target": "Get invoice/invoice", "direction": "input"},
+            ]),
+        );
+        let endpoint = system(&p, "Get invoice").id;
+        let names: Vec<_> = p.io_values(endpoint, IoDirection::Input).iter().map(|v| &v.name[..]).collect();
+        assert_eq!(names, ["lang", "id", "invoice"]);
+        assert!(p.io_values(endpoint, IoDirection::Output).is_empty());
+    }
+
+    #[test]
+    fn changing_the_kind_reports_the_cleared_fields() {
+        let (p, _) = kinds();
+        let (_, plan) = run(
+            &p,
+            json!([{"op": "update_system", "target": "Purge", "kind": "action"}]),
+        );
+        assert!(plan.warnings[0].contains("schedule, recurrence"), "{:?}", plan.warnings);
     }
 }

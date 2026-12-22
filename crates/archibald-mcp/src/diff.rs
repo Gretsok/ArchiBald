@@ -486,4 +486,42 @@ mod tests {
         assert_eq!(json["main"], json!({"name": "Bill"}));
         assert_eq!(json["transaction"], json!({"name": "Receipt"}));
     }
+
+    #[test]
+    fn new_fields_are_shown_in_the_words_of_the_operations() {
+        let before = shop();
+        let after = crate::plan::tests::with_kinds();
+        let set = ChangeSet(
+            after
+                .entities()
+                .into_iter()
+                .filter(|e| before.get(e.id()).is_none())
+                .map(Change::created)
+                .collect(),
+        );
+        let json = changes(&[&after], &set);
+        let added = json["added"].as_array().unwrap();
+        let at = |path: &str| added.iter().find(|e| e["path"] == path).unwrap().clone();
+        let endpoint = at("Backend/Get invoice");
+        assert_eq!(endpoint["kind"], "HTTP endpoint");
+        assert_eq!(endpoint["fields"]["kind"], "http_endpoint");
+        assert_eq!(endpoint["fields"]["http_method"], "GET");
+        assert_eq!(endpoint["fields"]["route"], "/invoices/{id}");
+        assert_eq!(at("Catalog/Billing")["fields"]["reference_target"], "Billing");
+        assert_eq!(at("Backend")["fields"]["links"][1]["kind"], "local_path");
+        let output = at("Backend/Get invoice/invoice");
+        assert_eq!(output["kind"], "output");
+        assert_eq!(output["fields"]["direction"], "output");
+        assert_eq!(output["fields"]["type"], json!({"class": "Billing/Invoice"}));
+        // Le genre le plus simple va sans dire.
+        let plain = crate::plan::tests::after(
+            &before,
+            json!([{"op": "create_system", "name": "Plain"}]),
+        );
+        let id = plain.systems().find(|s| s.name == "Plain").unwrap().clone();
+        let json = changes(&[&plain], &ChangeSet(vec![Change::created(id.clone())]));
+        assert!(json["added"][0].get("fields").is_none(), "{json}");
+        let key = key(EntityId::IoValue(IoValueId::new()));
+        assert!(matches!(parse_key(&key), Some(EntityId::IoValue(_))), "{key}");
+    }
 }
