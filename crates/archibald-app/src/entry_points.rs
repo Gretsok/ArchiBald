@@ -653,7 +653,11 @@ impl EntryPointsDialog {
             job.append(
                 &text[range.clone()],
                 0.0,
-                TextFormat::simple(bold.clone(), color),
+                // Souligné en plus du gras : la police à chasse fixe n'a pas de graisse à elle.
+                TextFormat {
+                    underline: Stroke::new(1.0, color),
+                    ..TextFormat::simple(bold.clone(), color)
+                },
             );
             at = range.end;
         }

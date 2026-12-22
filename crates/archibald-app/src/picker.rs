@@ -169,10 +169,31 @@ impl Picker {
     }
 }
 
+/// Un système, de quelque genre qu'il soit.
+fn is_system(kind: &str) -> bool {
+    kind == "common.system" || kind.starts_with("nodes.")
+}
+
+fn system_icon(kind: &str) -> Icon {
+    use archibald_core::SystemKind;
+    let all = [
+        SystemKind::Application,
+        SystemKind::External,
+        SystemKind::Action,
+        SystemKind::Task,
+        SystemKind::HttpEndpoint,
+        SystemKind::Reference,
+    ];
+    let found = all
+        .into_iter()
+        .find(|k| crate::kinds::label_key(*k) == kind);
+    found.map_or(Icon::System, Icon::of_kind)
+}
+
 fn kind_rank(kind: &str) -> u8 {
     match kind {
-        "common.system" => 0,
         "common.class" => 1,
+        kind if is_system(kind) => 0,
         _ => 2,
     }
 }
@@ -216,8 +237,8 @@ fn entry_row(ui: &mut Ui, lang: Lang, entry: &Entry, highlighted: bool) -> egui:
     let tint = palette.table.lerp_to_gamma(palette.halo(), lit);
     ui.painter().rect_filled(tile, 9, tint);
     let icon = match entry.kind {
-        "common.system" => Icon::System,
         "common.class" => Icon::Class,
+        kind if is_system(kind) => system_icon(kind),
         _ => Icon::ArrowRight,
     };
     icon.paint(ui.painter(), tile.shrink(7.0), palette.ink);
