@@ -183,6 +183,64 @@ fn a_thousand_nodes() {
     }
 }
 
+/// Comme ci-dessus, animations et effets permis : le régime réel de l'application.
+#[test]
+#[ignore = "mesure, à lancer en release"]
+fn a_thousand_nodes_in_motion() {
+    let (project, nodes) = large();
+    let root = project.root();
+    let mut bench = Bench::new(project);
+    bench.host.motion = true;
+    bench.host.effects = archibald_canvas::Effects::Generous;
+    let settle = |bench: &mut Bench| {
+        for _ in 0..90 {
+            bench.frame(Vec::new());
+        }
+    };
+    settle(&mut bench);
+    bench.measure("animé, tout visible, repos", |_, _| Vec::new());
+    for (name, zoom) in [("100 %", 1.0), ("60 %", 0.6), ("20 %", 0.2)] {
+        bench.host.canvas.reveal(root, nodes[420]);
+        bench.host.canvas.set_zoom(root, zoom);
+        settle(&mut bench);
+        bench.measure(&format!("animé, {name}, repos"), |_, _| Vec::new());
+        let at = pos2(960.0, 540.0);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        bench.frame(vec![Event::PointerMoved(at)]);
+        bench.frame(vec![button(true)]);
+        bench.measure(&format!("animé, {name}, glisser"), |_, i| {
+            vec![Event::PointerMoved(at + vec2(i as f32 * 3.0, i as f32))]
+        });
+        bench.frame(vec![button(false)]);
+        bench.measure_frames(&format!("animé, {name}, après la pose"), 30, |_, _| {
+            Vec::new()
+        });
+    }
+    // Tout sélectionner, puis déplacer les mille cartes ensemble.
+    bench.host.canvas.set_zoom(root, 0.35);
+    bench.host.canvas.selection.nodes = nodes.iter().copied().collect();
+    settle(&mut bench);
+    let at = pos2(960.0, 540.0);
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    bench.frame(vec![Event::PointerMoved(at)]);
+    bench.frame(vec![button(true)]);
+    bench.measure_frames("animé, mille cartes tenues", 60, |_, i| {
+        vec![Event::PointerMoved(at + vec2(i as f32 * 3.0, i as f32))]
+    });
+    bench.frame(vec![button(false)]);
+    bench.measure_frames("animé, mille cartes posées", 30, |_, _| Vec::new());
+}
+
 /// Mille points d'entrée, puis mille points de sortie : l'encoche ne doit rien coûter de plus que
 /// la pointe.
 #[test]

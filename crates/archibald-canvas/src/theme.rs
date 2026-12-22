@@ -159,6 +159,17 @@ impl Palette {
         self.table.lerp_to_gamma(self.sheet, 0.5)
     }
 
+    /// Onde et éclats autour d'une carte sans couleur propre. Décoratif, et bref.
+    pub fn echo(&self) -> Color32 {
+        self.table.lerp_to_gamma(self.ink_soft, 0.75)
+    }
+
+    /// Points de la trame éclairés autour d'une carte tenue. Décoratif.
+    pub fn grid_lit(&self) -> Color32 {
+        self.table
+            .lerp_to_gamma(self.accent, if self.dark { 0.75 } else { 0.85 })
+    }
+
     /// Hachures d'un système externe. Décoratives : le genre se lit aussi à l'icône, à
     /// l'étiquette et au fond.
     pub fn hatch(&self) -> Color32 {
