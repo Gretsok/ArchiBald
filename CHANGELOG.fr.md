@@ -38,7 +38,8 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
   vous savez qu'un collègue vient de le modifier.
 - **Les IA connaissent ces nouveautés.** Par le serveur MCP, elles lisent et créent tous ces nœuds,
   avec la consigne de choisir toujours le plus précis et d'écrire des textes exacts et faciles à
-  lire.
+  lire. Elles recensent toutes les entrées et les sorties nécessaires, même celles que vous n'avez
+  pas citées, et vous disent ce qu'elles ont supposé.
 - **Choisir ce que fait la molette de la souris.** Sur Mac, une souris à défilement fluide (Magic
   Mouse, souris Logitech) passe pour un pavé tactile : sa molette déplaçait le graphe au lieu de
   zoomer. « Réglages > Molette de la souris » la règle sur « Zoome », « Déplace le graphe » ou

@@ -36,7 +36,8 @@ Every change that matters to ArchiBald users, newest first. The format follows
 - **Refresh on demand.** The "Refresh" button or F5 reloads the project right away when you know a
   colleague has just changed it.
 - **AIs know about all this.** Through the MCP server they read and create all these nodes, and are
-  told to always pick the most specific one and to write precise, easy-to-read text.
+  told to always pick the most specific one and to write precise, easy-to-read text. They list every
+  entry and exit point the work needs, even those you didn't mention, and tell you what they assumed.
 - **Choose what the mouse wheel does.** On a Mac, a mouse with smooth scrolling (Magic Mouse,
   Logitech mice) looks like a trackpad, so its wheel panned the graph instead of zooming.
   "Settings > Mouse wheel" sets it to "Zooms", "Pans the graph" or "Automatic", as before. Shift

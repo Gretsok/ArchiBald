@@ -15,7 +15,7 @@ expression: "to_markdown(&s.project, s.project.root(), Lang::En)"
 - Application: a whole that runs as one executable, everything it contains included.
 - External system: outside the project, not to be built; use it only through the actions and exit points listed.
 - Action: an operation offered by the system that contains it, with its input and output. In an input or output, a type without a path is a class of that system.
-- Task, HTTP endpoint: entry points, where the program starts running; listed under "Entry points". In their input or output, a type without a path is a class of the system that contains them.
+- Task, HTTP endpoint: entry points, where the program starts running; listed under "Entry points". Implement them all; if the described behaviour needs another one, say so. In their input or output, a type without a path is a class of the system that contains them.
 - `reference to A / B`: system A / B also shown in this graph; it is described in its own section, only once.
 - Structure: data without behaviour of its own.
 - Enumeration: its variants are listed like attributes, exhaustive or open list alike; `Variant(T)`: the variant carries a value of type T.

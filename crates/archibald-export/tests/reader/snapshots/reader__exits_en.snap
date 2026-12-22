@@ -14,7 +14,7 @@ expression: "to_markdown(&x.project, root, Lang::En)"
 - "To clarify", "missing": the author has not decided. Ask, or state your assumption; a parent system's value does not apply automatically.
 - Application: a whole that runs as one executable, everything it contains included.
 - External system: outside the project, not to be built; use it only through the actions and exit points listed.
-- HTTP call, file, message, notification: exit points, where the program acts on the outside; listed under "Exit points". "Sent": what the call transmits; "Response": what it receives. "Content": what the others carry, which expect no response. There, a type without a path is a class of the system that contains them.
+- HTTP call, file, message, notification: exit points, where the program acts on the outside; listed under "Exit points". Implement them all; if the described behaviour needs another one, say so. "Sent": what the call transmits; "Response": what it receives. "Content": what the others carry, which expect no response. There, a type without a path is a class of the system that contains them.
 
 ## Overview
 

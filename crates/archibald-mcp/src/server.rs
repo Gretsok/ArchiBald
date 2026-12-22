@@ -58,6 +58,12 @@ Someone being told is a notification. An operation that a system offers is an ac
 third-party service is external. Something that runs as one executable is an application. Data \
 without behaviour is a struct. A value among a finite set is an enumeration. Use a standard system \
 or a class only when no specific kind fits.
+- List every entry point and every exit point that the work needs, not only those the user names. \
+Go through each application and each feature. What starts it: a request, a schedule, a repeated \
+job? What leaves it: a call to another service, a file, a message, someone being told? Include the \
+less visible ones: incoming webhooks, retries, clean-up jobs, exports, failure alerts. Create one \
+node for each and link it to what it uses. Do not invent a need: when one is only likely, ask the \
+user or tell them what you assumed.
 - An exit point says where the program acts on the outside. Link it with a dependency to what it \
 solicits, usually an external system. Do not create one for the database of the program or for its \
 technical logs.
@@ -71,6 +77,10 @@ responsibility in a few words.
 describe inputs and outputs in their free-text fields when typed values would be artificial.
 - Respect \"exhaustive\": a list marked exhaustive is complete; add nothing to it unless the user \
 asks.
+
+Implementing these specs in code: call get_entry_points and get_exit_points first and implement \
+every one in your scope. If the described behaviour needs one that is missing, tell the user \
+instead of adding it silently.
 
 Every answer says which version it is about, and what others changed since your previous call: a \
 human may be working on the same project in the ArchiBald application.
@@ -86,11 +96,12 @@ You never modify the main version directly. As with a Git branch, commit_changes
 transaction, an isolated copy that your reads then show; one transaction per task, opened by \
 begin_transaction or by the first commit. ";
 
-const PROPOSE: &str = "When the work is complete, check it with get_diff, call \
-submit_transaction, then tell the user: they review and apply it in ArchiBald. You cannot apply it \
+const PROPOSE: &str = "When the work is complete, check with get_entry_points and get_exit_points \
+that none is missing, check the changes with get_diff, call submit_transaction, then tell the user: they review and apply it in ArchiBald. You cannot apply it \
 yourself.";
 
-const APPLY_ALLOWED: &str = "When the work is complete, check it with get_diff, then \
+const APPLY_ALLOWED: &str = "When the work is complete, check with get_entry_points and \
+get_exit_points that none is missing, check the changes with get_diff, then \
 apply_transaction merges it into the main version. If the user wants to review first, call \
 submit_transaction instead and tell them.";
 
@@ -150,7 +161,8 @@ conflicts: elements that the main version and the transaction changed in incompa
 it was opened. \"base\" is the original value, \"main\" and \"transaction\" the two current ones.";
 
 const SUBMIT: &str = "\
-Mark a transaction as complete so that the user reviews and applies it in ArchiBald; then tell \
+First make sure with get_entry_points and get_exit_points that every entry and exit point the work \
+needs is there. Then mark a transaction as complete so that the user reviews and applies it in ArchiBald; then tell \
 them. A later commit reopens it: submit again.";
 
 const DISCARD: &str = "\

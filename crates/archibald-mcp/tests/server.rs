@@ -755,6 +755,8 @@ async fn the_instructions_ask_for_specific_nodes_and_plain_precise_words() {
         "is a notification",
         "database",
         "technical log",
+        "List every entry point and every exit point",
+        "Implementing these specs",
         "struct",
         "enumeration",
         "external",
@@ -769,6 +771,12 @@ async fn the_instructions_ask_for_specific_nodes_and_plain_precise_words() {
         assert!(instructions.contains(expected), "{expected}");
     }
     let tools = client.list_all_tools().await.unwrap();
+    let submit = tools.iter().find(|t| t.name == "submit_transaction");
+    let description = submit.and_then(|t| t.description.as_deref()).unwrap();
+    for check in ["get_entry_points", "get_exit_points"] {
+        assert!(description.contains(check), "{description}");
+        assert!(instructions.contains(check), "{check}");
+    }
     let commit = tools.iter().find(|t| t.name == "commit_changes").unwrap();
     let description = commit.description.as_deref().unwrap();
     assert!(description.contains("most specific kind"), "{description}");
