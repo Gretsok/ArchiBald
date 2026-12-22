@@ -3,7 +3,7 @@ source: crates/archibald-export/tests/export.rs
 expression: "to_json(&p, p.root())"
 ---
 {
- "format_version": 1,
+ "format_version": 2,
  "project": {
   "id": "00000000-0000-0000-0000-000000000001",
   "name": "Vide"
@@ -17,13 +17,17 @@ expression: "to_json(&p, p.root())"
  "ancestors": [],
  "external_systems": [],
  "issues": [],
+ "entry_points": [],
  "system": {
   "id": "00000000-0000-0000-0000-000000000001",
   "name": "Vide",
   "path": [
    "Vide"
   ],
+  "kind": "standard",
   "description": "",
+  "comment": "",
+  "links": [],
   "strict_dependencies": false,
   "position": {
    "x": 0.0,

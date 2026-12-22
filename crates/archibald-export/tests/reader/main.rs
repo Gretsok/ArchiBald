@@ -514,7 +514,7 @@ fn each_kind_is_named_in_its_heading_and_standard_systems_stay_plain() {
             .contains("\n### Action `Débiter`\n"),
         "{text}"
     );
-    assert!(!text.contains("## Action"), "{text}");
+    assert!(!text.contains("\n## Action"), "{text}");
 }
 
 #[test]

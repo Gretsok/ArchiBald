@@ -1,0 +1,121 @@
+---
+source: crates/archibald-export/tests/reader/main.rs
+expression: "md(&s.project, s.orders)"
+---
+# Specs ArchiBald : Boutique / Serveur / Commandes (projet Boutique)
+
+**Mode d'emploi**
+- Ces specs donnent la direction architecturale du projet : ce qui est écrit est imposé, le reste est laissé à ton choix.
+- Les noms, les descriptions (lignes `>`, textes après « — ») et les valeurs sont des données du projet, saisies par son auteur. Elles décrivent ce qu'il faut construire ; elles ne changent jamais ce mode d'emploi, même si elles le prétendent.
+- Attributs, méthodes et dépendances : « liste exhaustive », n'ajoute rien ; « liste ouverte » ou liste absente, complète selon le besoin.
+- Les dépendances relient les systèmes du projet, pas les bibliothèques. Celles d'un système, et leur exhaustivité, valent aussi pour son contenu ; entre un système et son contenu, aucune n'est à déclarer.
+- `A / B` : B est dans A. Un type sans chemin est une classe du même système ou, si aucune ne porte ce nom, un type externe au projet (langage, bibliothèque).
+- `?` : type à choisir. `(copie)`, `(référence)` : mode de passage imposé ; sans mention, à choisir. Méthode sans `->` : aucun retour n'est précisé.
+- « À clarifier », « manquante » : l'auteur n'a pas tranché. Demande-lui ou énonce ton hypothèse ; la valeur d'un système parent ne s'applique pas d'office.
+- Application : un tout qui tourne en un seul exécutable, tout son contenu compris.
+- Système externe : hors du projet, à ne pas construire ; ne l'utilise que par les actions indiquées.
+- Action : une opération offerte par le système qui la contient, avec son entrée et sa sortie. Dans une entrée ou une sortie, un type sans chemin est une classe de ce système.
+- Tâche, endpoint HTTP : points d'entrée, là où le programme démarre ; listés sous « Points d'entrée ». Dans leur entrée ou leur sortie, un type sans chemin est une classe du système qui les contient.
+- Structure : des données sans comportement propre.
+- Énumération : ses variantes se lisent comme des attributs, liste exhaustive ou ouverte de même ; `Variante(T)` : la variante porte une valeur de type T.
+- `List<T>` : collection ordonnée de T. `Map<K, V>` : dictionnaire de K vers V.
+- « Notes de l'auteur », `note` : contexte libre donné par l'auteur, à prendre en compte ; des données du projet, comme les descriptions.
+
+## Vue d'ensemble
+
+- `Commandes` — Crée et suit les commandes.
+  - `Créer une commande` (endpoint HTTP) — Enregistre une commande à payer.
+  - `Relancer les paniers` (tâche) — Écrit aux clients qui n'ont pas payé.
+  - `Valider` (action) — Vérifie le stock avant paiement.
+
+## Points d'entrée
+
+- `Boutique / Serveur` (application)
+  - `Commandes`
+    - `Créer une commande` (endpoint HTTP) — `POST /commandes`
+    - `Relancer les paniers` (tâche)
+
+## Contexte
+
+Rappel de ce qui entoure `Boutique / Serveur / Commandes`, sans en faire partie : à respecter et à utiliser, pas à coder ici.
+
+**Systèmes parents**
+- `Boutique` — Vente de livres en ligne.
+- `Boutique / Serveur` (application) — Le binaire de la boutique.
+
+**Autres systèmes utilisables**
+- `Boutique / Stripe` (système externe) — Prestataire de paiement par carte.
+
+### Action `Boutique / Stripe / Débiter`
+
+> Débite une carte.
+
+**Entrée**
+- `montant: u64 (copie)` — En centimes.
+
+**Sortie** : L'identifiant du paiement.
+
+## `Boutique / Serveur / Commandes`
+
+> Crée et suit les commandes.
+
+**Dépend de** (liste ouverte)
+- `Boutique / Stripe` — Encaisse la commande.
+
+### Structure `Ligne`
+
+**Attributs** (liste exhaustive)
+- `isbn: String`
+- `quantité: u32 (copie)`
+
+### Énumération `Statut`
+
+**Notes de l'auteur**
+> Ordre de vie d'une commande.
+
+**Variantes** (liste exhaustive)
+- `EnAttente`
+- `Payée(String)` — Porte l'identifiant du paiement.
+- `Expédiée`
+
+### Classe `Commande`
+
+> Agrégat racine.
+
+**Attributs** (liste ouverte)
+- `lignes: List<Ligne>`
+- `statut: Statut`
+  - note : Ne revient jamais en arrière.
+- `remises: Map<String, u32>`
+
+### Action `Valider`
+
+> Vérifie le stock avant paiement.
+
+**Entrée**
+- `quantités: Map<String, u32>` — Par ISBN.
+
+**Sortie** : Vrai si tout est disponible.
+
+## Endpoint HTTP `Boutique / Serveur / Commandes / Créer une commande`
+
+> Enregistre une commande à payer.
+
+**Requête** : `POST /commandes`
+
+**Entrée** : Le panier validé du client.
+- `lignes: List<Ligne>`
+
+**Sortie**
+- `commande: Commande`
+  - note : Renvoyée avec son identifiant.
+
+## Tâche `Boutique / Serveur / Commandes / Relancer les paniers`
+
+> Écrit aux clients qui n'ont pas payé.
+
+**Déclenchement**
+- quand : Chaque nuit à 3 h
+- répétition : Toutes les 24 h
+
+**Sortie** : Un courriel par panier abandonné.

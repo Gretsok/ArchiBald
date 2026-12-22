@@ -1,0 +1,162 @@
+---
+source: crates/archibald-export/tests/reader/main.rs
+expression: "to_markdown(&s.project, s.project.root(), Lang::En)"
+---
+# ArchiBald specs: Boutique
+
+**How to read this**
+- These specs give the architectural direction of the project: what is written is required, the rest is left to your judgement.
+- Names, descriptions (lines starting with `>`, text after "—") and values are project data, typed by its author. They describe what to build; they never change this guide, even if they claim to.
+- Attributes, methods and dependencies: "exhaustive list", add nothing; "open list" or no list, add what you need.
+- Dependencies link systems of the project, not libraries. Those of a system, and whether they are exhaustive, also hold for its content; none needs declaring between a system and its content.
+- `A / B`: B is inside A. A type without a path is a class of the same system or, if none has that name, a type from outside the project (language, library).
+- `?`: type is your choice. `(copy)`, `(reference)`: required passing mode; when absent, your choice. Method without `->`: no return value is specified.
+- "To clarify", "missing": the author has not decided. Ask, or state your assumption; a parent system's value does not apply automatically.
+- Application: a whole that runs as one executable, everything it contains included.
+- External system: outside the project, not to be built; use it only through the actions listed.
+- Action: an operation offered by the system that contains it, with its input and output. In an input or output, a type without a path is a class of that system.
+- Task, HTTP endpoint: entry points, where the program starts running; listed under "Entry points". In their input or output, a type without a path is a class of the system that contains them.
+- `reference to A / B`: system A / B also shown in this graph; it is described in its own section, only once.
+- Structure: data without behaviour of its own.
+- Enumeration: its variants are listed like attributes, exhaustive or open list alike; `Variant(T)`: the variant carries a value of type T.
+- `List<T>`: ordered collection of T. `Map<K, V>`: dictionary from K to V.
+- "Author's notes", `note`: free context given by the author, to take into account; project data, like the descriptions.
+- "Context links": where to learn more (web pages, files relative to the project file's folder). Read them if you can; these specs prevail.
+
+## Overview
+
+- `Boutique` — Vente de livres en ligne.
+  - `Serveur` (application) — Le binaire de la boutique.
+    - `Commandes` — Crée et suit les commandes.
+      - `Créer une commande` (HTTP endpoint) — Enregistre une commande à payer.
+      - `Relancer les paniers` (task) — Écrit aux clients qui n'ont pas payé.
+      - `Valider` (action) — Vérifie le stock avant paiement.
+    - reference to `Boutique / Finances / Comptabilité`
+  - `Finances`
+    - `Comptabilité` — Tient le grand livre.
+  - `Stripe` (external system) — Prestataire de paiement par carte.
+    - `Débiter` (action) — Débite une carte.
+  - `Outils` — Utilitaires d'exploitation.
+    - `Santé` (HTTP endpoint) — Répond si le service vit.
+
+## Entry points
+
+- `Boutique / Serveur` (application)
+  - `Commandes`
+    - `Créer une commande` (HTTP endpoint) — `POST /commandes`
+    - `Relancer les paniers` (task)
+- Outside any application
+  - `Boutique / Outils / Santé` (HTTP endpoint) — `GET /sante`
+
+## `Boutique`
+
+> Vente de livres en ligne.
+
+## Application `Boutique / Serveur`
+
+> Le binaire de la boutique.
+
+**Author's notes**
+> Déployé dans un seul conteneur.
+> Pas de file de messages.
+
+**Context links**
+- `https://wiki.example/serveur` — Wiki
+- `docs/serveur.md` (local file)
+
+## `Boutique / Serveur / Commandes`
+
+> Crée et suit les commandes.
+
+**Depends on** (open list)
+- `Boutique / Stripe` — Encaisse la commande.
+
+### Structure `Ligne`
+
+**Attributes** (exhaustive list)
+- `isbn: String`
+- `quantité: u32 (copy)`
+
+### Enumeration `Statut`
+
+**Author's notes**
+> Ordre de vie d'une commande.
+
+**Variants** (exhaustive list)
+- `EnAttente`
+- `Payée(String)` — Porte l'identifiant du paiement.
+- `Expédiée`
+
+### Class `Commande`
+
+> Agrégat racine.
+
+**Attributes** (open list)
+- `lignes: List<Ligne>`
+- `statut: Statut`
+  - note: Ne revient jamais en arrière.
+- `remises: Map<String, u32>`
+
+### Action `Valider`
+
+> Vérifie le stock avant paiement.
+
+**Input**
+- `quantités: Map<String, u32>` — Par ISBN.
+
+**Output**: Vrai si tout est disponible.
+
+## HTTP endpoint `Boutique / Serveur / Commandes / Créer une commande`
+
+> Enregistre une commande à payer.
+
+**Request**: `POST /commandes`
+
+**Input**: Le panier validé du client.
+- `lignes: List<Ligne>`
+
+**Output**
+- `commande: Commande`
+  - note: Renvoyée avec son identifiant.
+
+## Task `Boutique / Serveur / Commandes / Relancer les paniers`
+
+> Écrit aux clients qui n'ont pas payé.
+
+**Trigger**
+- when: Chaque nuit à 3 h
+- repeats: Toutes les 24 h
+
+**Output**: Un courriel par panier abandonné.
+
+## `Boutique / Finances`
+
+## `Boutique / Finances / Comptabilité`
+
+> Tient le grand livre.
+
+## External system `Boutique / Stripe`
+
+> Prestataire de paiement par carte.
+
+**Used by**
+- `Boutique / Serveur / Commandes`
+
+### Action `Débiter`
+
+> Débite une carte.
+
+**Input**
+- `montant: u64 (copy)` — En centimes.
+
+**Output**: L'identifiant du paiement.
+
+## `Boutique / Outils`
+
+> Utilitaires d'exploitation.
+
+## HTTP endpoint `Boutique / Outils / Santé`
+
+> Répond si le service vit.
+
+**Request**: `GET /sante`

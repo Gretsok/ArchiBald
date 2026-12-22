@@ -358,7 +358,7 @@ fn json_is_valid_versioned_and_language_independent() {
     let r = rich();
     let text = to_json(&r.project, r.root);
     let value: serde_json::Value = serde_json::from_str(&text).expect("valid json");
-    assert_eq!(value["format_version"], 1);
+    assert_eq!(value["format_version"], 2);
     assert_eq!(
         value["system"]["children"].as_array().map(Vec::len),
         Some(4)
