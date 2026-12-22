@@ -314,6 +314,10 @@ fn describe(item: Item, scene: &Scene, input: &CanvasInput<'_>) -> String {
                     let (one, many) = ("node.entry_point_one", "node.entry_point_many");
                     parts.push(count(lang, one, many, body.entry_points));
                 }
+                if body.references > 0 {
+                    let (one, many) = ("node.reference_one", "node.reference_many");
+                    parts.push(count(lang, one, many, body.references));
+                }
                 parts.extend(details(body, lang));
                 let edges = &scene.content.edges;
                 let targets = edges.iter().filter(|e| e.from == rank);

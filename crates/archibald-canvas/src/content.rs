@@ -67,12 +67,13 @@ pub enum Body {
 pub struct SystemBody {
     pub kind: SystemKind,
     pub strict: bool,
-    /// Contenu direct, actions à part.
+    /// Contenu direct, sans les actions, points d'entrée et renvois, comptés à part.
     pub systems: usize,
+    pub references: usize,
     pub classes: usize,
     /// Noms des actions contenues, dans l'ordre.
     pub actions: Vec<String>,
-    /// Application : points d'entrée parmi tous ses descendants.
+    /// Points d'entrée : parmi tous ses descendants pour une application, sinon contenu direct.
     pub entry_points: usize,
     /// Métadonnées renseignées : (champ, valeur).
     pub metadata: Vec<(String, String)>,
@@ -299,24 +300,31 @@ impl Reader<'_> {
         let mut systems: HashMap<SystemId, usize> = HashMap::new();
         let mut actions: HashMap<SystemId, Vec<&System>> = HashMap::new();
         let mut classes: HashMap<SystemId, usize> = HashMap::new();
+        let mut references: HashMap<SystemId, usize> = HashMap::new();
+        let mut entry_points: HashMap<SystemId, usize> = HashMap::new();
         for s in project.systems() {
             let Some(parent) = s.parent else { continue };
-            if s.kind == SystemKind::Action {
-                actions.entry(parent).or_default().push(s);
-            } else {
-                *systems.entry(parent).or_default() += 1;
+            match s.kind {
+                SystemKind::Action => actions.entry(parent).or_default().push(s),
+                SystemKind::Reference => *references.entry(parent).or_default() += 1,
+                SystemKind::Task | SystemKind::HttpEndpoint => {
+                    *entry_points.entry(parent).or_default() += 1;
+                }
+                SystemKind::Standard | SystemKind::Application | SystemKind::External => {
+                    *systems.entry(parent).or_default() += 1;
+                }
             }
         }
         for class in project.classes() {
             *classes.entry(class.system).or_default() += 1;
         }
-        // Points d'entrée des applications du graphe, à toute profondeur : un seul passage.
-        let mut entry_points: HashMap<SystemId, usize> = HashMap::new();
+        // Ceux des applications du graphe comptent aussi leurs descendants : un seul passage.
         let has_application =
             (project.child_systems(self.graph)).any(|s| s.kind == SystemKind::Application);
         if has_application {
             for s in project.systems().filter(|s| s.kind.is_entry_point()) {
-                let inner = project.ancestors_or_self(s.id).skip(1);
+                // Le parent a déjà compté le point d'entrée comme contenu direct.
+                let inner = project.ancestors_or_self(s.id).skip(2);
                 for a in inner.take_while(|a| a.id != self.graph) {
                     if a.kind == SystemKind::Application && a.parent == Some(self.graph) {
                         *entry_points.entry(a.id).or_default() += 1;
@@ -365,6 +373,7 @@ impl Reader<'_> {
                     kind: s.kind,
                     strict: s.strict_dependencies,
                     systems: systems.get(&s.id).copied().unwrap_or(0),
+                    references: references.get(&s.id).copied().unwrap_or(0),
                     classes: classes.get(&s.id).copied().unwrap_or(0),
                     actions: own_actions.iter().map(|a| self.named(&a.name)).collect(),
                     entry_points: entry_points.get(&s.id).copied().unwrap_or(0),
@@ -948,8 +957,29 @@ mod tests {
         let body = c.nodes[0].system().expect("système");
         assert_eq!(body.kind, SystemKind::Application);
         assert_eq!(body.actions, ["Calculer", "Ajouter"]);
-        assert_eq!(body.systems, 2);
+        assert_eq!(
+            body.systems, 1,
+            "ni la tâche, ni l'endpoint, ni les actions"
+        );
         assert_eq!(body.entry_points, 2);
+    }
+
+    #[test]
+    fn a_classic_system_counts_its_own_entry_points_and_references_apart() {
+        let (mut w, root) = World::new();
+        let tools = w.system(root, "Outils");
+        w.kind(tools, "Purger", SystemKind::Task);
+        let inner = w.system(tools, "Santé");
+        w.kind(inner, "Répondre", SystemKind::HttpEndpoint);
+        let other = w.system(root, "Autre");
+        let target = w.system(other, "Cible");
+        w.reference(tools, target);
+        let c = w.content(root);
+        let body = c.nodes[0].system().expect("système");
+        assert_eq!(
+            (body.systems, body.entry_points, body.references),
+            (1, 1, 1)
+        );
     }
 
     #[test]

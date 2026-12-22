@@ -347,7 +347,11 @@ fn layout_system(
         let (one, many) = ("node.action_one", "node.action_many");
         inside.push(count(lang, one, many, body.actions.len()));
     }
-    if inside.is_empty() {
+    if body.references > 0 {
+        let (one, many) = ("node.reference_one", "node.reference_many");
+        inside.push(count(lang, one, many, body.references));
+    }
+    if inside.is_empty() && body.entry_points == 0 {
         inside.push(lang.tr("canvas.nothing_inside").to_owned());
     }
     if !body.externals.is_empty() {
@@ -368,7 +372,11 @@ fn layout_system(
     });
     let reserved = notes + entries.as_ref().map_or(0.0, |(_, w)| w + 14.0);
     // Le pied élargit la carte s'il le faut, sans dépasser la largeur des plus longs noms.
-    let footer = m.width(&inside.join("  ·  "), Face::Sans, 12.0) + reserved + 2.0 * SYSTEM_PAD;
+    let inside = inside.join("  ·  ");
+    let footer = m.width(&inside, Face::Sans, 12.0) + reserved + 2.0 * SYSTEM_PAD;
+    // Au-delà, les points d'entrée prennent leur propre ligne : un nombre coupé ne dit plus rien.
+    let two_lines = entries.is_some() && !inside.is_empty() && footer > SYSTEM_WIDTH.1;
+    let reserved = if two_lines { notes } else { reserved };
     let comfortable = if node.description.len() > 60 {
         240.0
     } else {
@@ -454,21 +462,38 @@ fn layout_system(
     const FOOT: f32 = 16.0;
     const ABOVE_RULE: f32 = 10.0;
     const BELOW_RULE: f32 = 8.0;
-    let height = snap_up(page.y + ABOVE_RULE + BELOW_RULE + FOOT + SYSTEM_BOTTOM);
-    page.y = height - SYSTEM_BOTTOM - FOOT;
+    const LINE: f32 = 18.0;
+    let extra = if two_lines { LINE } else { 0.0 };
+    let height = snap_up(page.y + ABOVE_RULE + BELOW_RULE + extra + FOOT + SYSTEM_BOTTOM);
+    page.y = height - SYSTEM_BOTTOM - FOOT - extra;
     page.out.marks.push(Mark::Rule(page.y - BELOW_RULE));
     page.out.footer = page.y - BELOW_RULE;
-    let (text, _) = elide(&inside.join("  ·  "), Face::Sans, 12.0, inner - reserved, m);
-    let used = m.width(&text, Face::Sans, 12.0);
+    let (text, _) = elide(&inside, Face::Sans, 12.0, inner - reserved, m);
+    let beside = match text.is_empty() || two_lines {
+        true => 0.0,
+        false => m.width(&text, Face::Sans, 12.0) + 14.0,
+    };
+    let entries_y = page.y;
+    page.y += extra;
     let y = page.y;
-    page.text(text, Face::Sans, Tone::Soft, 12.0, FOOT);
+    if !text.is_empty() {
+        page.text(text, Face::Sans, Tone::Soft, 12.0, FOOT);
+    }
     if let Some((text, _)) = entries {
         // Le seul emploi de la couleur des points d'entrée hors d'eux : leur nombre.
-        let x = SYSTEM_PAD + used + 14.0;
-        page.glyph(Icon::Endpoint, pos2(x, y + 2.0), 12.0, Tone::Entry);
-        let room = inner - (x - SYSTEM_PAD) - 16.0 - notes;
+        let x = SYSTEM_PAD + beside;
+        page.glyph(Icon::Endpoint, pos2(x, entries_y + 2.0), 12.0, Tone::Entry);
+        let room = inner - beside - 16.0 - if two_lines { 0.0 } else { notes };
         let (text, _) = elide(&text, Face::Strong, 12.0, room, m);
-        page.line_at(x + 16.0, y, text, Face::Strong, Tone::Entry, 12.0, FOOT);
+        page.line_at(
+            x + 16.0,
+            entries_y,
+            text,
+            Face::Strong,
+            Tone::Entry,
+            12.0,
+            FOOT,
+        );
     }
     page.indicators(&node.notes, width - SYSTEM_PAD, y, FOOT, m);
     page.out.size = vec2(width, height);
@@ -1352,6 +1377,35 @@ pub(crate) mod tests {
         );
         let entry = &layout.lines[3].spans[0];
         assert_eq!((entry.tone, entry.face), (Tone::Entry, Face::Strong));
+    }
+
+    #[test]
+    fn a_long_footer_takes_a_second_line_instead_of_being_cut() {
+        let body = SystemBody {
+            kind: SystemKind::Application,
+            systems: 12,
+            classes: 14,
+            references: 3,
+            entry_points: 25,
+            ..SystemBody::default()
+        };
+        let layout = system("Boutique", "", body);
+        let shown = texts(&layout);
+        assert!(shown.contains(&"12 systèmes  ·  14 classes  ·  3 renvois".to_owned()));
+        assert!(shown.contains(&"25 points d'entrée".to_owned()));
+        for line in &layout.lines {
+            assert!(line.y + line.height <= layout.size.y - SYSTEM_BOTTOM + 0.01);
+        }
+    }
+
+    #[test]
+    fn a_system_with_only_entry_points_is_not_empty() {
+        let body = SystemBody {
+            entry_points: 1,
+            ..SystemBody::default()
+        };
+        let layout = system("Outils", "", body);
+        assert_eq!(texts(&layout), ["Outils", "1 point d'entrée"]);
     }
 
     #[test]
