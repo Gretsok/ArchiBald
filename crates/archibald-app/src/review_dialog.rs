@@ -185,8 +185,8 @@ impl ReviewDialog {
             return false;
         };
         // Dire ce qui empêche d'appliquer, juste à côté du bouton.
-        let blocked = match review.unsettled() {
-            0 if review.count() == 0 => Some(lang.tr("review.nothing_to_apply").to_owned()),
+        let blocked = match review.unresolved_count() {
+            0 if review.change_count() == 0 => Some(lang.tr("review.nothing_to_apply").to_owned()),
             0 if self.reading => Some(lang.tr("review.reading").to_owned()),
             0 => None,
             n => {
@@ -198,10 +198,13 @@ impl ReviewDialog {
             ui.add_space(8.0);
             widgets::caution(ui, reason);
         }
-        if review.dropped() > 0 {
+        if review.dropped_count() > 0 {
             let (one, many) = ("review.dropped_one", "review.dropped_many");
             ui.add_space(6.0);
-            widgets::alert(ui, &widgets::count_text(lang, review.dropped(), one, many));
+            widgets::alert(
+                ui,
+                &widgets::count_text(lang, review.dropped_count(), one, many),
+            );
         }
         let is_transaction = self.subject.transaction().is_some();
         let mut done = false;

@@ -46,11 +46,11 @@ pub struct Review {
     pub groups: Vec<SystemChanges>,
     /// Conflits rencontrés, réglés ou non.
     conflicts: Vec<Conflict>,
-    unsettled: Vec<EntityId>,
+    unresolved: Vec<EntityId>,
     resolutions: Resolutions,
     merged: Option<ChangeSet>,
     /// Changements que la fusion n'a pas pu reprendre, sans qu'on les ait refusés un par un.
-    dropped: usize,
+    dropped_count: usize,
 }
 
 impl Review {
@@ -91,10 +91,10 @@ impl Review {
             changes,
             groups,
             conflicts: Vec::new(),
-            unsettled: Vec::new(),
+            unresolved: Vec::new(),
             resolutions: Resolutions::new(),
             merged: None,
-            dropped: 0,
+            dropped_count: 0,
         };
         review.merge();
         for (old, choice) in previous {
@@ -113,7 +113,7 @@ impl Review {
         &self.main.project
     }
 
-    pub fn count(&self) -> usize {
+    pub fn change_count(&self) -> usize {
         self.groups.iter().map(|g| g.lines.len()).sum()
     }
 
@@ -129,9 +129,9 @@ impl Review {
     /// Chaque conflit et le choix fait, s'il y en a un.
     pub fn choices(&self) -> impl Iterator<Item = (&Conflict, Option<Resolution>)> {
         self.conflicts.iter().map(|conflict| {
-            let settled = !self.unsettled.contains(&conflict.entity);
+            let resolved = !self.unresolved.contains(&conflict.entity);
             let choice = self.resolutions.get(&conflict.entity).copied();
-            (conflict, choice.filter(|_| settled))
+            (conflict, choice.filter(|_| resolved))
         })
     }
 
@@ -141,13 +141,13 @@ impl Review {
         chosen.collect()
     }
 
-    pub fn unsettled(&self) -> usize {
-        self.unsettled.len()
+    pub fn unresolved_count(&self) -> usize {
+        self.unresolved.len()
     }
 
     /// Changements écartés en conséquence d'un choix, quand tout est réglé.
-    pub fn dropped(&self) -> usize {
-        self.dropped
+    pub fn dropped_count(&self) -> usize {
+        self.dropped_count
     }
 
     pub fn choose(&mut self, entity: EntityId, resolution: Resolution) {
@@ -167,7 +167,7 @@ impl Review {
                 conflicts
             }
         };
-        self.unsettled = left.iter().map(|c| c.entity).collect();
+        self.unresolved = left.iter().map(|c| c.entity).collect();
         for conflict in left {
             // Un choix peut en rendre un autre impossible : il redevient une question.
             self.resolutions.remove(&conflict.entity);
@@ -181,13 +181,13 @@ impl Review {
             }
         }
         // Les conséquences d'un choix abandonné n'ont plus lieu d'être affichées.
-        let (resolutions, unsettled) = (&self.resolutions, &self.unsettled);
+        let (resolutions, unresolved) = (&self.resolutions, &self.unresolved);
         self.conflicts
-            .retain(|c| resolutions.contains_key(&c.entity) || unsettled.contains(&c.entity));
-        self.dropped = self.count_dropped();
+            .retain(|c| resolutions.contains_key(&c.entity) || unresolved.contains(&c.entity));
+        self.dropped_count = self.compute_dropped_count();
     }
 
-    fn count_dropped(&self) -> usize {
+    fn compute_dropped_count(&self) -> usize {
         let Some(merged) = &self.merged else {
             return 0;
         };
@@ -372,7 +372,7 @@ mod tests {
         let data = data(&base, base.clone(), changes);
         let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         assert_eq!(review.groups.len(), 2);
-        assert_eq!(review.count(), 2);
+        assert_eq!(review.change_count(), 2);
         let application = review.application(String::new()).unwrap();
         assert_eq!(application.expected, HERE);
         assert_eq!(application.merged.0.len(), 2);
@@ -387,11 +387,11 @@ mod tests {
         let subject = Subject::Transaction(id());
         let fresh = || data(&base, main.clone(), changes.clone());
         let mut review = Review::new(&subject, fresh(), &[], Lang::Fr).unwrap();
-        assert_eq!(review.unsettled(), 1);
+        assert_eq!(review.unresolved_count(), 1);
         assert!(review.application(String::new()).is_none());
 
         review.choose(EntityId::System(a), Resolution::TakeIncoming);
-        assert_eq!(review.unsettled(), 0);
+        assert_eq!(review.unresolved_count(), 0);
         assert_eq!(review.choices().count(), 1, "the choice can be changed");
         let application = review.application(String::new()).unwrap();
         main.apply(&application.merged);
@@ -414,10 +414,10 @@ mod tests {
         review.choose(EntityId::System(a), Resolution::TakeIncoming);
 
         let same = Review::new(&subject, read(&main), &review.kept_choices(), Lang::Fr).unwrap();
-        assert_eq!(same.unsettled(), 0);
+        assert_eq!(same.unresolved_count(), 0);
         rename(&mut main, a, "Encore autre chose");
         let changed = Review::new(&subject, read(&main), &review.kept_choices(), Lang::Fr).unwrap();
-        assert_eq!(changed.unsettled(), 1);
+        assert_eq!(changed.unresolved_count(), 1);
     }
 
     #[test]
@@ -435,11 +435,11 @@ mod tests {
         let subject = Subject::Transaction(id());
         let data = data(&base, main, changes);
         let mut review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
-        assert_eq!(review.dropped(), 0, "nothing is decided yet");
-        while let Some(entity) = review.unsettled.first().copied() {
+        assert_eq!(review.dropped_count(), 0, "nothing is decided yet");
+        while let Some(entity) = review.unresolved.first().copied() {
             review.choose(entity, Resolution::KeepTarget);
         }
-        assert_eq!(review.dropped(), 1, "C; A was refused, B is applied");
+        assert_eq!(review.dropped_count(), 1, "C; A was refused, B is applied");
     }
 
     /// Supprimer un gros système d'un coup : la relecture doit rester immédiate.
@@ -493,7 +493,7 @@ mod tests {
         let data = data(&base, main, changes);
         let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         assert!(review.application(String::new()).is_some());
-        assert_eq!(review.dropped(), 0);
+        assert_eq!(review.dropped_count(), 0);
     }
 
     #[test]

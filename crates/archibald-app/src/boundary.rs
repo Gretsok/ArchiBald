@@ -654,16 +654,21 @@ impl BoundaryDialog {
 
     fn paint_row(&self, ui: &Ui, response: &Response, row: Row, designated: bool, lang: Lang) {
         let rect = response.rect;
-        let p = Palette::of(ui.ctx());
+        let palette = Palette::of(ui.ctx());
         let hover = motion::hover_progress(response);
         let painter = ui.painter();
         let radius = theme::RADIUS_CONTROL - 2;
         if designated {
             // Fond allégé et anneau : la ligne active se voit sans dépendre de la seule teinte.
-            painter.rect_filled(rect, radius, p.halo());
-            painter.rect_stroke(rect, radius, Stroke::new(2.0, p.accent), StrokeKind::Inside);
+            painter.rect_filled(rect, radius, palette.halo());
+            painter.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(2.0, palette.accent),
+                StrokeKind::Inside,
+            );
         } else if hover > 0.0 {
-            painter.rect_filled(rect, radius, p.sheet_alt.gamma_multiply(hover));
+            painter.rect_filled(rect, radius, palette.sheet_alt.gamma_multiply(hover));
         }
         let mut x = rect.left() + 10.0 + INDENT * row.depth as f32;
         let y = rect.center().y;
@@ -673,7 +678,11 @@ impl BoundaryDialog {
         let mono = FontId::monospace(13.0);
         let mut job = LayoutJob::default();
         let append_soft = |job: &mut LayoutJob, text: &str| {
-            job.append(text, 0.0, TextFormat::simple(body.clone(), p.ink_soft));
+            job.append(
+                text,
+                0.0,
+                TextFormat::simple(body.clone(), palette.ink_soft),
+            );
         };
         match row.subject {
             RowSubject::Group(group) => {
@@ -682,14 +691,14 @@ impl BoundaryDialog {
                 } else {
                     Icon::ChevronDown
                 };
-                chevron.paint(painter, square(x + 6.0, 12.0), p.ink_soft);
+                chevron.paint(painter, square(x + 6.0, 12.0), palette.ink_soft);
                 x += 18.0;
                 let kind = self.index.group_kind(group);
                 let icon = kind.map_or(Icon::Folder, Icon::of_kind);
-                icon.paint(painter, square(x + 8.0, 16.0), p.ink);
+                icon.paint(painter, square(x + 8.0, 16.0), palette.ink);
                 x += 24.0;
                 let name = self.index.group_name(group, lang);
-                self.append_marked(&mut job, name, &strong, &strong, p.ink);
+                self.append_marked(&mut job, name, &strong, &strong, palette.ink);
                 if kind == Some(SystemKind::Application) {
                     append_soft(&mut job, &format!(" · {}", lang.tr("nodes.application")));
                 }
@@ -699,24 +708,24 @@ impl BoundaryDialog {
                 // Les couleurs du graphe : la même pastille partout. L'icône et le nom lu disent le
                 // genre, la couleur ne fait que le rappeler.
                 let (fill, glyph) = if point.kind.is_exit_point() {
-                    (p.exit, p.on_exit)
+                    (palette.exit, palette.on_exit)
                 } else {
-                    (p.entry, p.on_entry)
+                    (palette.entry, palette.on_entry)
                 };
                 painter.circle_filled(pos2(x + 9.0, y), 9.0, fill);
                 Icon::of_kind(point.kind).paint(painter, square(x + 9.0, 12.0), glyph);
                 x += 26.0;
                 let (name, connection) = (&point.name, &point.connection);
                 if connection.is_empty() {
-                    self.append_marked(&mut job, name, &body, &strong, p.ink);
+                    self.append_marked(&mut job, name, &body, &strong, palette.ink);
                 } else if leads_with_connection(point.kind) {
-                    self.append_marked(&mut job, connection, &mono, &mono, p.ink);
+                    self.append_marked(&mut job, connection, &mono, &mono, palette.ink);
                     append_soft(&mut job, "  ");
-                    self.append_marked(&mut job, name, &body, &strong, p.ink_soft);
+                    self.append_marked(&mut job, name, &body, &strong, palette.ink_soft);
                 } else {
-                    self.append_marked(&mut job, name, &body, &strong, p.ink);
+                    self.append_marked(&mut job, name, &body, &strong, palette.ink);
                     append_soft(&mut job, " · ");
-                    self.append_marked(&mut job, connection, &body, &strong, p.ink_soft);
+                    self.append_marked(&mut job, connection, &body, &strong, palette.ink_soft);
                 }
             }
         }
@@ -725,7 +734,7 @@ impl BoundaryDialog {
         job.wrap.break_anywhere = true;
         let galley = painter.layout_job(job);
         let at = pos2(x, y - galley.size().y / 2.0);
-        painter.galley(at, galley, p.ink);
+        painter.galley(at, galley, palette.ink);
     }
 
     /// Ajoute `text`, les parties trouvées par le filtre en gras.
