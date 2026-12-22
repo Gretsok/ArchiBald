@@ -2,7 +2,7 @@
 //! Appels bloquants : à faire depuis un fil de fond, jamais depuis le fil d'interface.
 
 use crate::Error;
-use crate::install::{Layout, Manifest, verify_sha256};
+use crate::install::{Layout, Manifest, matches_sha256};
 use crate::release::{
     ArchiveKind, Asset, CHECKSUMS, Platform, Release, expected_sha256, parse_releases,
 };
@@ -17,13 +17,13 @@ pub const REPOSITORY: &str = "Gretsok/ArchiBald";
 const MAX_PAGES: u32 = 10;
 const PAGE_SIZE: usize = 100;
 /// Une page de l'API, ou le fichier des sommes.
-const MAX_TEXT: u64 = 8 * 1024 * 1024;
+const MAX_TEXT_BYTES: u64 = 8 * 1024 * 1024;
 /// Une archive : les nôtres font quelques dizaines de mégaoctets.
-const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
+const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub struct Client {
     agent: Agent,
-    api: String,
+    releases_url: String,
 }
 
 impl Default for Client {
@@ -50,29 +50,29 @@ impl Client {
             .into();
         Self {
             agent,
-            api: format!("https://api.github.com/repos/{REPOSITORY}/releases"),
+            releases_url: format!("https://api.github.com/repos/{REPOSITORY}/releases"),
         }
     }
 
-    fn text(&self, url: &str) -> Result<String, Error> {
+    fn read_api_page(&self, url: &str) -> Result<String, Error> {
         self.agent
             .get(url)
             .header("Accept", "application/vnd.github+json")
             .call()
-            .map_err(network)?
+            .map_err(network_error)?
             .body_mut()
             .with_config()
-            .limit(MAX_TEXT)
+            .limit(MAX_TEXT_BYTES)
             .read_to_string()
-            .map_err(network)
+            .map_err(network_error)
     }
 
     /// Toutes les versions publiées, des deux familles, de la plus récente à la plus ancienne.
     pub fn releases(&self) -> Result<Vec<Release>, Error> {
         let mut all = Vec::new();
         for page in 1..=MAX_PAGES {
-            let url = format!("{}?per_page={PAGE_SIZE}&page={page}", self.api);
-            let text = self.text(&url)?;
+            let url = format!("{}?per_page={PAGE_SIZE}&page={page}", self.releases_url);
+            let text = self.read_api_page(&url)?;
             let count = serde_json::from_str::<Vec<serde_json::Value>>(&text)
                 .map_err(|e| Error::Answer(e.to_string()))?
                 .len();
@@ -85,16 +85,16 @@ impl Client {
         Ok(all)
     }
 
-    fn download(&self, asset: &Asset, limit: u64) -> Result<Vec<u8>, Error> {
+    fn download_asset(&self, asset: &Asset, limit: u64) -> Result<Vec<u8>, Error> {
         self.agent
             .get(&asset.url)
             .call()
-            .map_err(network)?
+            .map_err(network_error)?
             .body_mut()
             .with_config()
             .limit(limit)
             .read_to_vec()
-            .map_err(network)
+            .map_err(network_error)
     }
 
     /// L'archive d'une version pour une plateforme, vérifiée par le `SHA256SUMS` publié avec elle.
@@ -109,11 +109,11 @@ impl Client {
         let sums = release
             .asset(CHECKSUMS)
             .ok_or_else(|| Error::Answer(format!("no {CHECKSUMS} in {}", release.version)))?;
-        let sums = String::from_utf8(self.download(sums, MAX_TEXT)?)
+        let sums = String::from_utf8(self.download_asset(sums, MAX_TEXT_BYTES)?)
             .map_err(|_| Error::Answer(format!("{CHECKSUMS} is not text")))?;
         let expected = expected_sha256(&sums, &archive.name).ok_or(Error::Checksum)?;
-        let bytes = self.download(archive, MAX_ARCHIVE)?;
-        if !verify_sha256(&bytes, &expected) {
+        let bytes = self.download_asset(archive, MAX_ARCHIVE_BYTES)?;
+        if !matches_sha256(&bytes, &expected) {
             return Err(Error::Checksum);
         }
         Ok((bytes, platform.archive_kind()))
@@ -131,6 +131,6 @@ impl Client {
     }
 }
 
-fn network(e: ureq::Error) -> Error {
+fn network_error(e: ureq::Error) -> Error {
     Error::Network(e.to_string())
 }

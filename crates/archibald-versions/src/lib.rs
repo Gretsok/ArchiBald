@@ -11,19 +11,20 @@ mod release;
 mod settings;
 
 pub use choose::{
-    Choice, Installed, Line, Need, Offer, OfferKind, Project, Request, choose, offers,
+    Installed, Offer, OfferKind, ProjectRequirement, VersionChoice, VersionLine, VersionRequest,
+    WantedVersion, choose_version, offers,
 };
 pub use github::{Client, REPOSITORY};
-pub use install::{HOME_VARIABLE, Layout, MANIFEST, Manifest, extract_archive, verify_sha256};
+pub use install::{HOME_VARIABLE, Layout, MANIFEST, Manifest, extract_archive, matches_sha256};
 pub use release::{
     ArchiveKind, Asset, CHECKSUMS, Family, Platform, Release, expected_sha256, parse_releases,
 };
 pub use semver::Version;
+pub use settings::Settings;
 
 /// Donné par le lanceur à la version qu'il démarre : son dossier, où elle trouve `archibald-mcp`
 /// à confier à une IA et `archibald` pour rouvrir un projet dans une autre version.
 pub const LAUNCHER_VARIABLE: &str = "ARCHIBALD_LAUNCHER";
-pub use settings::Settings;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -53,19 +54,18 @@ impl Error {
     /// Le message pour l'utilisateur, dans sa langue. Le détail technique (système, réseau) reste
     /// tel quel : il sert à qui aidera.
     pub fn describe(&self, lang: archibald_i18n::Lang) -> String {
+        let with_reason = |key, reason: &str| lang.tr_with(key, &[("reason", reason)]);
+        let with_version =
+            |key, version: &Version| lang.tr_with(key, &[("version", &version.to_string())]);
         match self {
-            Self::Io(e) => lang.tr_with("versions.io", &[("reason", &e.to_string())]),
-            Self::Network(reason) => lang.tr_with("versions.network", &[("reason", reason)]),
-            Self::Answer(reason) => lang.tr_with("versions.answer", &[("reason", reason)]),
+            Self::Io(e) => with_reason("versions.io", &e.to_string()),
+            Self::Network(reason) => with_reason("versions.network", reason),
+            Self::Answer(reason) => with_reason("versions.answer", reason),
             Self::Checksum => lang.tr("versions.checksum").to_owned(),
-            Self::NoArchive(v) => {
-                lang.tr_with("versions.no_archive", &[("version", &v.to_string())])
-            }
-            Self::Archive(reason) => lang.tr_with("versions.archive", &[("reason", reason)]),
-            Self::Manifest(reason) => lang.tr_with("versions.manifest", &[("reason", reason)]),
-            Self::AlreadyInstalled(v) => {
-                lang.tr_with("versions.already_installed", &[("version", &v.to_string())])
-            }
+            Self::NoArchive(version) => with_version("versions.no_archive", version),
+            Self::Archive(reason) => with_reason("versions.archive", reason),
+            Self::Manifest(reason) => with_reason("versions.manifest", reason),
+            Self::AlreadyInstalled(version) => with_version("versions.already_installed", version),
             Self::UnexpectedVersion { expected, found } => lang.tr_with(
                 "versions.unexpected_version",
                 &[

@@ -27,14 +27,14 @@ impl Family {
     }
 
     /// Famille et version d'un tag ; `None` pour un tag qui n'est d'aucune famille.
-    pub fn of_tag(tag: &str) -> Option<(Self, Version)> {
+    pub fn from_tag(tag: &str) -> Option<(Self, Version)> {
         [Self::Launcher, Self::App].into_iter().find_map(|family| {
             let version = Version::parse(tag.strip_prefix(family.tag_prefix())?).ok()?;
             Some((family, version))
         })
     }
 
-    fn asset_stem(self) -> &'static str {
+    fn archive_stem(self) -> &'static str {
         match self {
             Self::App => "ArchiBald",
             Self::Launcher => "ArchiBald-Launcher",
@@ -83,12 +83,12 @@ impl Platform {
     }
 
     /// Nom de l'archive d'une famille pour cette plateforme.
-    pub fn asset_name(self, family: Family) -> String {
+    pub fn archive_name(self, family: Family) -> String {
         let ext = match self.archive_kind() {
             ArchiveKind::Zip => "zip",
             ArchiveKind::TarGz => "tar.gz",
         };
-        format!("{}-{}.{ext}", family.asset_stem(), self.target())
+        format!("{}-{}.{ext}", family.archive_stem(), self.target())
     }
 }
 
@@ -117,13 +117,21 @@ impl Release {
         !self.prerelease && self.version.pre.is_empty()
     }
 
+    /// La plus récente des versions stables que retient `accepts`.
+    pub fn latest_stable(releases: &[Self], accepts: impl Fn(&Self) -> bool) -> Option<&Self> {
+        releases
+            .iter()
+            .filter(|r| r.is_stable() && accepts(r))
+            .max_by(|a, b| a.version.cmp(&b.version))
+    }
+
     pub fn asset(&self, name: &str) -> Option<&Asset> {
         self.assets.iter().find(|a| a.name == name)
     }
 
     /// L'archive de cette version pour une plateforme.
     pub fn archive(&self, platform: Platform) -> Option<&Asset> {
-        self.asset(&platform.asset_name(self.family))
+        self.asset(&platform.archive_name(self.family))
     }
 }
 
@@ -159,7 +167,7 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, serde_json::Error> {
         .into_iter()
         .filter(|r| !r.draft)
         .filter_map(|r| {
-            let (family, version) = Family::of_tag(&r.tag_name)?;
+            let (family, version) = Family::from_tag(&r.tag_name)?;
             Some(Release {
                 family,
                 prerelease: r.prerelease || !version.pre.is_empty(),
@@ -216,13 +224,13 @@ mod tests {
     #[test]
     fn tags_tell_the_family() {
         let v = |s| Version::parse(s).unwrap();
-        assert_eq!(Family::of_tag("v0.3.0"), Some((Family::App, v("0.3.0"))));
+        assert_eq!(Family::from_tag("v0.3.0"), Some((Family::App, v("0.3.0"))));
         assert_eq!(
-            Family::of_tag("launcher-v1.2.0"),
+            Family::from_tag("launcher-v1.2.0"),
             Some((Family::Launcher, v("1.2.0")))
         );
-        assert_eq!(Family::of_tag("v0.3"), None);
-        assert_eq!(Family::of_tag("version-1"), None);
+        assert_eq!(Family::from_tag("v0.3"), None);
+        assert_eq!(Family::from_tag("version-1"), None);
         assert_eq!(Family::Launcher.tag(&v("1.2.0")), "launcher-v1.2.0");
     }
 
@@ -255,15 +263,15 @@ mod tests {
     #[test]
     fn asset_names_match_the_publication_workflow() {
         assert_eq!(
-            Platform::WindowsX86_64.asset_name(Family::App),
+            Platform::WindowsX86_64.archive_name(Family::App),
             "ArchiBald-windows-x86_64.zip"
         );
         assert_eq!(
-            Platform::LinuxX86_64.asset_name(Family::Launcher),
+            Platform::LinuxX86_64.archive_name(Family::Launcher),
             "ArchiBald-Launcher-linux-x86_64.tar.gz"
         );
         assert_eq!(
-            Platform::MacosArm64.asset_name(Family::App),
+            Platform::MacosArm64.archive_name(Family::App),
             "ArchiBald-macos-arm64.zip"
         );
     }

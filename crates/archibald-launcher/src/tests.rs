@@ -1,6 +1,6 @@
 use super::*;
-use crate::manage::parse_spec;
-use crate::update::{clean_leftovers_in, replace_files};
+use crate::update::{remove_old_files_in, replace_files};
+use crate::version_manager::parse_wanted_version;
 use archibald_core::Project as Model;
 use archibald_store::Pin;
 use std::fs;
@@ -15,37 +15,46 @@ fn os(args: &[&str]) -> Vec<OsString> {
 
 #[test]
 fn the_name_says_what_to_start() {
-    assert_eq!(Tool::from_exe("archibald"), Tool::App);
-    assert_eq!(Tool::from_exe("ArchiBald"), Tool::App);
-    assert_eq!(Tool::from_exe("archibald-cli"), Tool::Cli);
-    assert_eq!(Tool::from_exe("ARCHIBALD-MCP"), Tool::Mcp);
-    assert_eq!(Tool::from_exe("archibald-launcher"), Tool::Manage);
-    assert_eq!(Tool::from_exe("archibald-launcher-gui"), Tool::Manage);
-    assert_eq!(Tool::Manage.binary(), None);
+    assert_eq!(Tool::from_executable_name("archibald"), Tool::App);
+    assert_eq!(Tool::from_executable_name("ArchiBald"), Tool::App);
+    assert_eq!(Tool::from_executable_name("archibald-cli"), Tool::Cli);
+    assert_eq!(Tool::from_executable_name("ARCHIBALD-MCP"), Tool::Mcp);
+    assert_eq!(
+        Tool::from_executable_name("archibald-launcher"),
+        Tool::VersionManager
+    );
+    assert_eq!(
+        Tool::from_executable_name("archibald-launcher-gui"),
+        Tool::VersionManager
+    );
+    assert_eq!(Tool::VersionManager.binary(), None);
     let cli = Tool::Cli.binary().unwrap();
     assert!(cli.starts_with("archibald-cli"));
 }
 
 #[test]
 fn a_leading_plus_names_the_version() {
-    let (version, rest) = split_explicit(os(&["+0.3.2", "p.archibald"]), None).unwrap();
+    let (version, rest) = split_explicit_version(os(&["+0.3.2", "p.archibald"]), None).unwrap();
     assert_eq!(version, Some(v("0.3.2")));
     assert_eq!(rest, os(&["p.archibald"]));
     // La variable n'est lue qu'en l'absence de `+…`.
-    let (version, rest) = split_explicit(os(&["p.archibald"]), Some("0.5.0".into())).unwrap();
+    let (version, rest) =
+        split_explicit_version(os(&["p.archibald"]), Some("0.5.0".into())).unwrap();
     assert_eq!(version, Some(v("0.5.0")));
     assert_eq!(rest, os(&["p.archibald"]));
-    let (version, _) = split_explicit(os(&["+1.0.0"]), Some("0.5.0".into())).unwrap();
+    let (version, _) = split_explicit_version(os(&["+1.0.0"]), Some("0.5.0".into())).unwrap();
     assert_eq!(version, Some(v("1.0.0")));
     assert_eq!(
-        split_explicit(os(&[]), Some(String::new())).unwrap().0,
+        split_explicit_version(os(&[]), Some(String::new()))
+            .unwrap()
+            .0,
         None
     );
     assert_eq!(
-        split_explicit(os(&["+0.3"]), None),
+        split_explicit_version(os(&["+0.3"]), None),
         Err(InvalidVersion("0.3".into()))
     );
-    assert!(split_explicit(os(&[]), Some("abc".into())).is_err());
+    assert!(split_explicit_version(os(&[]), Some("abc".into())).is_err());
 }
 
 #[test]
@@ -64,12 +73,18 @@ fn finds_the_project_among_the_arguments() {
         other.into_os_string(),
         path.into_os_string(),
     ];
-    let project = project_of(&args, None).unwrap();
+    let project = find_project_requirement(&args, None).unwrap();
     assert_eq!(project.format, archibald_store::FORMAT);
-    assert_eq!(project.pin, Some(Line { major: 0, minor: 3 }));
-    assert_eq!(project_of(&os(&["--help", "absent.archibald"]), None), None);
+    assert_eq!(project.pin, Some(VersionLine { major: 0, minor: 3 }));
+    assert_eq!(
+        find_project_requirement(&os(&["--help", "absent.archibald"]), None),
+        None
+    );
     // Base injoignable : comme sans projet, sans attendre.
-    assert_eq!(project_of(&os(&["postgres://u@[::1]:1/d"]), None), None);
+    assert_eq!(
+        find_project_requirement(&os(&["postgres://u@[::1]:1/d"]), None),
+        None
+    );
 }
 
 fn release(family: Family, version: &str) -> Release {
@@ -92,36 +107,45 @@ fn picks_the_release_that_fills_the_gap() {
         release(Family::App, "0.3.3"),
         release(Family::App, "0.2.0"),
     ];
-    let pick = |need| pick_release(&releases, &need).map(|r| r.version.to_string());
-    assert_eq!(pick(Need::Exact(v("0.3.3"))).as_deref(), Some("0.3.3"));
+    let pick = |need| find_release(&releases, &need).map(|r| r.version.to_string());
     assert_eq!(
-        pick(Need::Exact(v("0.4.0-beta.1"))).as_deref(),
+        pick(WantedVersion::Exact(v("0.3.3"))).as_deref(),
+        Some("0.3.3")
+    );
+    assert_eq!(
+        pick(WantedVersion::Exact(v("0.4.0-beta.1"))).as_deref(),
         Some("0.4.0-beta.1")
     );
     assert_eq!(
-        pick(Need::Exact(v("9.0.0"))),
+        pick(WantedVersion::Exact(v("9.0.0"))),
         None,
         "le lanceur n'est pas l'application"
     );
     assert_eq!(
-        pick(Need::Line(Line { major: 0, minor: 3 })).as_deref(),
+        pick(WantedVersion::Line(VersionLine { major: 0, minor: 3 })).as_deref(),
         Some("0.3.4")
     );
-    assert_eq!(pick(Need::Line(Line { major: 0, minor: 1 })), None);
-    assert_eq!(pick(Need::Any).as_deref(), Some("0.3.4"));
-    assert_eq!(pick(Need::Format(9)).as_deref(), Some("0.3.4"));
+    assert_eq!(
+        pick(WantedVersion::Line(VersionLine { major: 0, minor: 1 })),
+        None
+    );
+    assert_eq!(pick(WantedVersion::Any).as_deref(), Some("0.3.4"));
+    assert_eq!(pick(WantedVersion::Format(9)).as_deref(), Some("0.3.4"));
 }
 
 #[test]
 fn install_accepts_latest_a_version_or_a_line() {
-    assert_eq!(parse_spec("latest"), Some(Need::Any));
-    assert_eq!(parse_spec("0.3.2"), Some(Need::Exact(v("0.3.2"))));
+    assert_eq!(parse_wanted_version("latest"), Some(WantedVersion::Any));
     assert_eq!(
-        parse_spec("0.3"),
-        Some(Need::Line(Line { major: 0, minor: 3 }))
+        parse_wanted_version("0.3.2"),
+        Some(WantedVersion::Exact(v("0.3.2")))
     );
-    assert_eq!(parse_spec("0."), None);
-    assert_eq!(parse_spec("dernière"), None);
+    assert_eq!(
+        parse_wanted_version("0.3"),
+        Some(WantedVersion::Line(VersionLine { major: 0, minor: 3 }))
+    );
+    assert_eq!(parse_wanted_version("0."), None);
+    assert_eq!(parse_wanted_version("dernière"), None);
 }
 
 #[test]
@@ -139,30 +163,30 @@ fn replacing_files_keeps_the_old_ones_aside() {
     assert_eq!(fs::read_to_string(here.join("archibald-cli")).unwrap(), "2");
     assert_eq!(fs::read_to_string(here.join("archibald.old")).unwrap(), "1");
     fs::write(here.join("autre.old"), "x").unwrap();
-    clean_leftovers_in(&here);
+    remove_old_files_in(&here);
     assert!(!here.join("archibald.old").exists());
     assert!(here.join("autre.old").exists(), "seulement les nôtres");
 }
 
 #[test]
 fn archives_are_known_by_their_name() {
-    use crate::manage::archive_kind;
+    use crate::version_manager::archive_kind_from_name;
     use archibald_versions::ArchiveKind;
     use std::path::Path;
     assert_eq!(
-        archive_kind(Path::new("a/ArchiBald-windows-x86_64.zip")),
+        archive_kind_from_name(Path::new("a/ArchiBald-windows-x86_64.zip")),
         Some(ArchiveKind::Zip)
     );
     assert_eq!(
-        archive_kind(Path::new("ArchiBald-linux-x86_64.TAR.GZ")),
+        archive_kind_from_name(Path::new("ArchiBald-linux-x86_64.TAR.GZ")),
         Some(ArchiveKind::TarGz)
     );
-    assert_eq!(archive_kind(Path::new("notes.txt")), None);
+    assert_eq!(archive_kind_from_name(Path::new("notes.txt")), None);
 }
 
 #[test]
 fn a_version_may_ask_for_a_newer_launcher() {
-    assert!(launcher_suffices(&v("0.0.1")));
-    assert!(launcher_suffices(&Version::parse(VERSION).unwrap()));
-    assert!(!launcher_suffices(&v("999.0.0")));
+    assert!(is_launcher_recent_enough(&v("0.0.1")));
+    assert!(is_launcher_recent_enough(&Version::parse(VERSION).unwrap()));
+    assert!(!is_launcher_recent_enough(&v("999.0.0")));
 }
