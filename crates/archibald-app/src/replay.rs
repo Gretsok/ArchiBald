@@ -342,11 +342,11 @@ impl Replay {
             };
         }
         if let Scene::AwaitingBatch(replaced) = &mut playback.scene {
-            let shown = replaced.with_removed.take().filter(|_| !batch.from_base);
+            let with_removed = replaced.with_removed.take().filter(|_| !batch.from_base);
             if batch.from_base {
                 playback.marks.clear();
             }
-            playback.scene = Scene::Playing(shown.unwrap_or_else(|| Box::new(batch.before)));
+            playback.scene = Scene::Playing(with_removed.unwrap_or_else(|| Box::new(batch.before)));
         }
         if playback.queue.is_empty() {
             let delay = if announced {

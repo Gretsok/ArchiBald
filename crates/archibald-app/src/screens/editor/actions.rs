@@ -5,7 +5,7 @@ use crate::{
     action::{Action, PickerPurpose},
     ai_dialog::AiDialog,
     boundary::BoundaryDialog,
-    draft::{self},
+    draft,
     export_dialog::ExportDialog,
     history::History,
     picker::Picker,
@@ -14,7 +14,7 @@ use crate::{
     review::Subject as ReviewSubject,
     review_dialog::ReviewDialog,
     session::{Session, analysis::Findings},
-    sounds::{self},
+    sounds,
     text_field::validate_orphans,
 };
 use archibald_canvas::{CanvasInput, NewNode, theme::Palette};
@@ -95,18 +95,13 @@ impl Editor {
             Action::ExplainRemoved => self.notices.refuse(lang.tr("notice.removed_element")),
             Action::Undo | Action::Redo => {
                 let path = self.path_of_open_graph();
-                let (possible, cue) = if action == Action::Undo {
-                    (self.session.can_undo(), Cue::Undo)
+                let (done, cue) = if action == Action::Undo {
+                    (self.session.undo(), Cue::Undo)
                 } else {
-                    (self.session.can_redo(), Cue::Redo)
+                    (self.session.redo(), Cue::Redo)
                 };
                 self.sound
-                    .offer(Sound::new(if possible { cue } else { Cue::Refuse }));
-                if action == Action::Undo {
-                    self.session.undo();
-                } else {
-                    self.session.redo();
-                }
+                    .offer(Sound::new(if done { cue } else { Cue::Refuse }));
                 self.repair_graph_and_selection(&path);
             }
             Action::NewSystem => self.create_node(None, lang),
@@ -123,10 +118,8 @@ impl Editor {
                 self.references = Some(ReferencesDialog::new(project, target, lang));
             }
             Action::ShowBoundary => {
-                self.boundary = Some(BoundaryDialog::new(
-                    self.session.project_with_removed(),
-                    lang,
-                ));
+                let project = self.session.project_with_removed();
+                self.boundary = Some(BoundaryDialog::new(project, lang));
             }
             Action::Refresh => self.session.refresh(),
             Action::OpenGraph(id) => self.open_graph(id),
@@ -299,14 +292,11 @@ impl Editor {
                 if !explicit {
                     self.announce_dependencies(&changes, lang);
                 }
-                for change in &changes.0 {
-                    if let (None, Some(Entity::MetadataField(field))) =
-                        (&change.before, &change.after)
-                    {
-                        // Un champ neuf reste à régler : le montrer déplié.
-                        self.expanded.insert(EntityId::MetadataField(field.id));
-                    }
-                }
+                // Un champ neuf reste à régler : le montrer déplié.
+                let new_fields = created_entities(&changes)
+                    .map(Entity::id)
+                    .filter(|id| matches!(id, EntityId::MetadataField(_)));
+                self.expanded.extend(new_fields);
             }
             Err(CommandError::NotFound(id)) if self.session.is_removed(id) => {
                 self.notices.refuse(lang.tr("notice.removed_element"));
@@ -319,15 +309,10 @@ impl Editor {
     fn announce_dependencies(&mut self, changes: &ChangeSet, lang: Lang) {
         let project = self.session.project();
         let name = |id| display_name(lang, project.system(id).map_or("", |s| &s.name));
-        let created: Vec<_> = changes
-            .0
-            .iter()
-            .filter_map(|change| match (&change.before, &change.after) {
-                (None, Some(Entity::Dependency(d))) => Some(d.clone()),
-                _ => None,
-            })
-            .collect();
-        for link in created {
+        for entity in created_entities(changes) {
+            let Entity::Dependency(link) = entity else {
+                continue;
+            };
             let args = [("from", &*name(link.from)), ("to", &*name(link.to))];
             let text = lang.tr_with("notice.dependency_added", &args);
             let action = Action::Reveal(EntityId::Dependency(link.id));
@@ -409,6 +394,11 @@ fn without_removed_targets(session: &Session, command: Command) -> Option<Comman
         }
         other => Some(other),
     }
+}
+
+fn created_entities(changes: &ChangeSet) -> impl Iterator<Item = &Entity> {
+    let created = changes.0.iter().filter(|change| change.before.is_none());
+    created.filter_map(|change| change.after.as_ref())
 }
 
 fn creates_dependency(command: &Command) -> bool {

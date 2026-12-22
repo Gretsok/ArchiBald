@@ -6,7 +6,7 @@ use crate::{
     diff::path_to_root,
     replay::{self, ReplayEvent},
     session::{SyncStatus, worker::is_in_progress},
-    sounds::{self},
+    sounds,
 };
 use archibald_canvas::Selection;
 use archibald_core::{EntityId, NodeId, Project, Step, StepKind, SystemId};
@@ -25,8 +25,8 @@ impl Editor {
     /// Avance la lecture des changements venus d'ailleurs.
     pub(super) fn advance_replay(&mut self, ctx: &Context, gesture: bool, lang: Lang) {
         let held = gesture || self.has_dialog();
-        for beat in self.replay.play_due_steps(self.now, held, self.graph) {
-            match beat {
+        for event in self.replay.play_due_steps(self.now, held, self.graph) {
+            match event {
                 ReplayEvent::GraphChanged(graph) => self.show_replayed_graph(graph),
                 ReplayEvent::StepPlayed(step) => self.present_replayed_step(&step),
                 ReplayEvent::Finished { first_time: true } => {
@@ -132,11 +132,11 @@ impl Editor {
 
     /// Va au résultat à la demande de l'utilisateur : ce qui arrive d'un coup vient sous ses yeux.
     pub(super) fn skip_replay(&mut self) {
-        let coming = self.replay.upcoming_steps_in(self.graph);
-        let coming: Vec<EntityId> = coming.map(|step| step.subject).collect();
+        let upcoming = self.replay.upcoming_steps_in(self.graph);
+        let upcoming: Vec<EntityId> = upcoming.map(|step| step.subject).collect();
         self.show_actual_project();
         self.sound.offer(sounds::replay_finished_sound());
-        let nodes: Vec<NodeId> = (coming.into_iter())
+        let nodes: Vec<NodeId> = (upcoming.into_iter())
             .flat_map(|id| nodes_showing(self.current_project(), self.graph, id))
             .collect();
         if !nodes.is_empty() {

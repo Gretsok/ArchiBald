@@ -491,8 +491,8 @@ impl StoreWorker {
     }
 
     /// Un changement s'écrit là où il a été fait, même si sa transaction vient d'être terminée :
-    /// `adapt_queue_to_store` la prolongera. L'envoyer dans la version principale passerait outre l'accord de
-    /// l'utilisateur.
+    /// `adapt_queue_to_store` la prolongera. L'envoyer dans la version principale passerait outre
+    /// l'accord de l'utilisateur.
     fn direct_writes_to(&mut self, place: Option<TransactionId>) {
         if place.is_some() && place == self.continued {
             return;

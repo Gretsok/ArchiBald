@@ -38,7 +38,7 @@ fn create(
         .session
         .execute(Command::Create(Entity::System(system)))
         .unwrap();
-    app.settle();
+    app.wait_until_idle();
     id
 }
 
@@ -139,7 +139,7 @@ fn the_window_lists_entries_and_exits_and_leads_to_them() {
     // Le filtre ne garde que ce qui répond, ses groupes compris ; Entrée y va.
     app.field("Filtrer les entrées et sorties")
         .type_text("debits");
-    app.settle();
+    app.wait_until_idle();
     assert_eq!(tree_items(&app).len(), 3);
     app.snapshot(&mut shots, "boundary_fr_filtered");
     app.key(Key::Enter);
@@ -167,7 +167,7 @@ fn the_window_shows_entries_or_exits_alone_with_the_keyboard() {
     }
     // Maj+Tab quitte la recherche pour le dernier choix ; les flèches choisissent.
     app.harness.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
-    app.settle();
+    app.wait_until_idle();
     assert!(segment(&app, "Sorties · 4").is_focused());
     app.key(Key::ArrowLeft);
     assert!(segment(&app, "Entrées · 3").is_focused());
@@ -181,7 +181,7 @@ fn the_window_shows_entries_or_exits_alone_with_the_keyboard() {
     assert!(app.field("Filtrer les entrées et sorties").is_focused());
     app.field("Filtrer les entrées et sorties")
         .type_text("réindexer");
-    app.settle();
+    app.wait_until_idle();
     assert!(app.has("Aucun point de sortie ne correspond."));
 }
 
@@ -190,7 +190,7 @@ fn clicking_a_choice_keeps_the_search_at_hand() {
     let (mut app, _) = with_entries(options(Lang::Fr, ThemeChoice::Light));
     app.shortcut(CTRL_SHIFT, Key::E);
     segment(&app, "Sorties · 0").click();
-    app.settle();
+    app.wait_until_idle();
     assert!(tree_items(&app).is_empty());
     assert!(
         app.harness
@@ -243,13 +243,6 @@ fn with_reference(options: Options) -> (App, SystemId, SystemId) {
     (app, payment, reference)
 }
 
-fn act(app: &mut App, action: Action) {
-    let lang = app.harness.state().settings().lang();
-    let editor = app.harness.state_mut().editor_mut().unwrap();
-    assert!(editor.perform(action, lang).is_none());
-    app.settle();
-}
-
 #[test]
 fn a_reference_leads_to_its_target_and_back() {
     let mut shots = SnapshotResults::new();
@@ -260,7 +253,7 @@ fn a_reference_leads_to_its_target_and_back() {
         let (mut app, payment, reference) = with_reference(options(lang, theme));
         let orders = ai::system(app.project(), "Commandes").id;
         // Double-clic sur le renvoi : la cible, dans son graphe, sélectionnée.
-        act(&mut app, Action::GoToTarget(reference));
+        app.perform_and_wait(Action::GoToTarget(reference));
         let editor = app.harness.state().editor().unwrap();
         assert_eq!(editor.graph, app.project().root());
         assert!(
@@ -272,7 +265,7 @@ fn a_reference_leads_to_its_target_and_back() {
         );
 
         // Menu « Voir les références » de la cible : une ligne par renvoi, qui y mène.
-        act(&mut app, Action::ShowReferences(payment));
+        app.perform_and_wait(Action::ShowReferences(payment));
         let go = lang.tr_with(
             "references.go",
             &[("place", "Boutique en ligne / Commandes")],
@@ -301,7 +294,7 @@ fn a_reference_leads_to_its_target_and_back() {
 fn a_reference_without_target_says_so() {
     let mut app = App::shop(options(Lang::Fr, ThemeChoice::Light));
     let orders = ai::system(app.project(), "Commandes").id;
-    act(&mut app, Action::GoToTarget(orders));
+    app.perform_and_wait(Action::GoToTarget(orders));
     assert!(app.has("Ce renvoi ne vise plus aucun système."));
 }
 
@@ -309,10 +302,10 @@ fn a_reference_without_target_says_so() {
 fn refresh_reads_the_database_now() {
     let mut app = App::shop(options(Lang::Fr, ThemeChoice::Light));
     app.click("Rafraîchir");
-    app.until("answered", |a| a.has("Déjà à jour."));
+    app.wait_until("answered", |a| a.has("Déjà à jour."));
     ai::edit_main(&app, |p| ai::rename(p, "Paiement", "Encaissement"));
     app.key(Key::F5);
-    app.until("reloaded", |a| {
+    app.wait_until("reloaded", |a| {
         a.project().systems().any(|s| s.name == "Encaissement")
     });
 }
@@ -330,25 +323,19 @@ fn other_kinds_are_created_where_allowed() {
     assert_eq!(task.name, "Nouvelle tâche");
     let task = task.id;
     // Un point d'entrée ne contient rien : le menu le dit, rien n'est créé.
-    act(&mut app, Action::OpenGraph(task));
-    act(
-        &mut app,
-        Action::NewNode(NewNode::System(SystemKind::Action)),
-    );
+    app.perform_and_wait(Action::OpenGraph(task));
+    app.perform_and_wait(Action::NewNode(NewNode::System(SystemKind::Action)));
     assert_eq!(app.project().child_systems(task).count(), 0);
     assert!(app.has("Ce genre d'élément ne peut pas aller ici."));
 
     // Un renvoi se crée en choisissant sa cible, jamais plus haut qu'elle dans sa branche.
     let payment = ai::system(app.project(), "Paiement").id;
-    act(&mut app, Action::OpenGraph(payment));
-    act(
-        &mut app,
-        Action::NewNode(NewNode::System(SystemKind::Reference)),
-    );
+    app.perform_and_wait(Action::OpenGraph(payment));
+    app.perform_and_wait(Action::NewNode(NewNode::System(SystemKind::Reference)));
     app.field("Filtrer les systèmes").type_text("Stock");
-    app.settle();
+    app.wait_until_idle();
     app.key(Key::Enter);
-    app.settle();
+    app.wait_until_idle();
     let stock = ai::system(app.project(), "Stock").id;
     let made = app
         .project()
@@ -357,7 +344,7 @@ fn other_kinds_are_created_where_allowed() {
         .expect("a reference");
     assert_eq!((made.target, made.name.as_str()), (Some(stock), "Stock"));
     // Une seule commande : une seule annulation l'efface.
-    act(&mut app, Action::Undo);
+    app.perform_and_wait(Action::Undo);
     assert!(app.project().child_systems(payment).count() == 0);
 }
 
@@ -367,14 +354,14 @@ fn other_kinds_are_created_where_allowed() {
 fn refused_targets_are_shown_with_their_reason() {
     let mut app = App::shop(options(Lang::Fr, ThemeChoice::Light));
     let root = app.project().root();
-    act(&mut app, Action::NewReference(Position::new(0.0, 400.0)));
+    app.perform_and_wait(Action::NewReference(Position::new(0.0, 400.0)));
     app.field("Filtrer les systèmes").type_text("Paiement");
-    app.settle();
+    app.wait_until_idle();
     let why = "Paiement — Le renvoi serait au niveau de sa cible ou plus haut dans sa branche.";
     let row = app.harness.get_by_label(why);
     assert!(row.accesskit_node().is_disabled());
     app.key(Key::Enter);
-    app.settle();
+    app.wait_until_idle();
     assert!(
         !app.project()
             .child_systems(root)
@@ -404,7 +391,7 @@ fn a_double_click_on_a_leaf_renames_it() {
         }
         app.harness.run();
     }
-    app.settle();
+    app.wait_until_idle();
     let editor = app.harness.state().editor().unwrap();
     assert_eq!(editor.graph, root, "a leaf does not open");
     let name = app.harness.get_by_label("Nom");
@@ -420,7 +407,7 @@ fn a_sqlite_project_offers_local_paths() {
     let mut app = App::shop(options(Lang::Fr, ThemeChoice::Light));
     app.go_to("Commandes");
     let path = Lang::Fr.tr("inspecting.add_path");
-    app.until("links shown", |a| {
+    app.wait_until("links shown", |a| {
         a.harness
             .query_by_role_and_label(Role::Button, path)
             .is_some()
@@ -436,7 +423,7 @@ fn the_inspector_goes_to_the_target_like_the_canvas() {
         nodes: std::collections::BTreeSet::from([NodeId::System(reference)]),
         dependency: None,
     };
-    act(&mut app, Action::Select(orders, selection));
+    app.perform_and_wait(Action::Select(orders, selection));
     app.click_containing("Aller à la cible");
     let editor = app.harness.state().editor().unwrap();
     assert_eq!(editor.graph, app.project().root());
@@ -468,7 +455,7 @@ fn the_menu_of_new_nodes_scrolls_in_a_low_window() {
     let window = app.harness.ctx.content_rect();
     for name in ["Nouveau renvoi…", "Nouvelle action"] {
         app.harness.get_by_label(name).focus();
-        app.settle();
+        app.wait_until_idle();
         let rect = app.harness.get_by_label(name).rect();
         assert!(window.contains_rect(rect), "{name}: {rect:?} in {window:?}");
     }

@@ -46,12 +46,12 @@ impl Editor {
             return;
         }
         self.focus = match target {
-            EntityId::Attribute(_) | EntityId::Method(_) | EntityId::Parameter(_) => {
-                Some(FieldKey::new(target, Slot::Name))
-            }
+            EntityId::Attribute(_)
+            | EntityId::Method(_)
+            | EntityId::Parameter(_)
+            | EntityId::MetadataField(_) => Some(FieldKey::new(target, Slot::Name)),
             EntityId::ReturnValue(_) => Some(FieldKey::new(target, Slot::Type)),
             EntityId::MetadataValue(..) => Some(FieldKey::new(target, Slot::Value)),
-            EntityId::MetadataField(_) => Some(FieldKey::new(target, Slot::Name)),
             _ => None,
         };
         // Un paramètre ou un retour n'est visible que dans sa méthode dépliée.
@@ -87,13 +87,12 @@ impl Editor {
                 self.focus_graph();
             }
             // La racine n'est un nœud nulle part : l'inspecteur la montre quand rien n'est choisi.
-            None if project.get(target).is_some() => {
+            None => {
                 let root = project.root();
                 self.open_graph(root);
                 self.canvas.selection = Selection::default();
                 self.inspector_open = true;
             }
-            None => {}
         }
     }
 

@@ -4,12 +4,9 @@ use super::{Editor, EditorEnv};
 use crate::{
     action::{Action, PickerPurpose},
     app::repaint_waker,
-    boundary::{self},
-    dialog,
-    history::{self},
+    boundary, dialog, history,
     picker::{Outcome, Picker},
-    reference_target::{self},
-    references_dialog::{self},
+    reference_target, references_dialog,
     widgets::{self, Look},
 };
 use archibald_core::{Command, Dependency, DependencyId, Entity, EntityId};

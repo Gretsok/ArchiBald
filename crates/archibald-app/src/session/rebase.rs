@@ -72,11 +72,11 @@ mod tests {
         let mut local = base.clone();
         local.apply(&first);
         let second = renamed(&local, id, "Local 2");
-        let mut elsewhere = base.clone();
-        elsewhere.apply(&renamed(&base, id, "Ailleurs"));
+        let mut changed_elsewhere = base.clone();
+        changed_elsewhere.apply(&renamed(&base, id, "Ailleurs"));
 
-        let mut result = elsewhere.clone();
-        let (rebased, dropped) = rebase_pending(&elsewhere, [&first, &second]);
+        let mut result = changed_elsewhere.clone();
+        let (rebased, dropped) = rebase_pending(&changed_elsewhere, [&first, &second]);
         assert!(!dropped);
         for changes in rebased {
             result.apply(&changes);
@@ -91,9 +91,9 @@ mod tests {
         base.apply(&ChangeSet(vec![Change::created(parent.clone())]));
         let child = System::new(Some(parent.id), "Enfant", Position::default());
         let pending = ChangeSet(vec![Change::created(child)]);
-        let mut elsewhere = base.clone();
-        elsewhere.apply(&ChangeSet(vec![Change::deleted(parent)]));
-        let (rebased, dropped) = rebase_pending(&elsewhere, [&pending]);
+        let mut changed_elsewhere = base.clone();
+        changed_elsewhere.apply(&ChangeSet(vec![Change::deleted(parent)]));
+        let (rebased, dropped) = rebase_pending(&changed_elsewhere, [&pending]);
         assert!(dropped);
         assert!(rebased[0].is_empty());
     }

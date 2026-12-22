@@ -41,10 +41,10 @@ impl Findings {
 
     /// Suit une modification en attendant le prochain calcul : le graphe montre `with_removed`.
     pub(super) fn apply_changes(&mut self, changes: &ChangeSet) {
-        let Some(shown) = &mut self.with_removed else {
+        let Some(with_removed) = &mut self.with_removed else {
             return;
         };
-        shown.apply(changes);
+        with_removed.apply(changes);
         for entity in changes.0.iter().filter_map(|c| c.after.as_ref()) {
             // Rétabli, ou créé : ce n'est plus un élément supprimé.
             if self.marks.get(&entity.id()) == Some(&ChangeMark::Removed) {
@@ -87,13 +87,13 @@ pub struct Exported {
     pub text: String,
 }
 
-/// D'où part le récit d'un projet qui arrive.
+/// À quoi comparer un projet qui arrive, pour en rejouer les changements.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Baseline {
     None,
-    /// De la version précédente.
+    /// À la version précédente.
     PreviousVersion,
-    /// Du point de départ de la transaction.
+    /// Au point de départ de la transaction.
     TransactionBase,
 }
 
@@ -162,7 +162,7 @@ fn run_jobs(jobs: &Receiver<Job>, reports: &Sender<Report>, wake: &Waker) {
                             baseline == Baseline::TransactionBase,
                         );
                         let _ = reports.send(Report::Changed(Box::new(batch)));
-                        // Les contrôles qui suivent peuvent durer : le graphe attend ce récit.
+                        // Les contrôles qui suivent peuvent durer : le graphe attend ces changements.
                         wake();
                     }
                     project = Some(*new);
@@ -246,9 +246,9 @@ fn restore_removed(base: &Project, project: &Project, diff: &ProjectDiff) -> Opt
         .filter(|e| !matches!(e, Entity::Dependency(d) if pairs.contains(&(d.from, d.to))))
         .collect();
     let complete = |entities: &mut dyn Iterator<Item = &Entity>| {
-        let mut shown = project.clone();
-        shown.apply(&ChangeSet(entities.cloned().map(Change::created).collect()));
-        shown.is_valid().then_some(shown)
+        let mut completed = project.clone();
+        completed.apply(&ChangeSet(entities.cloned().map(Change::created).collect()));
+        completed.is_valid().then_some(completed)
     };
     if removed.is_empty() {
         return None;

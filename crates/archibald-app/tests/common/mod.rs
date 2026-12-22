@@ -6,6 +6,7 @@ pub mod demo;
 mod gpu;
 
 use archibald_app::{
+    action::Action,
     app::{ArchiBald, Services},
     files::Files,
     session::{
@@ -351,16 +352,16 @@ impl App {
             sounds,
         };
         if opens {
-            app.until("project opened", |app| {
+            app.wait_until("project opened", |app| {
                 app.harness.state().editor().is_some()
             });
         }
-        app.settle();
+        app.wait_until_idle();
         app
     }
 
     /// Laisse l'interface et le fil de la base finir.
-    pub fn settle(&mut self) {
+    pub fn wait_until_idle(&mut self) {
         // Les événements en attente (un clic) peuvent ouvrir un projet. L'indicateur d'ouverture
         // redessine sans fin : `run` épuiserait ses images avant que la base ait répondu, d'autant
         // plus vite que les tests tournent en parallèle.
@@ -388,8 +389,22 @@ impl App {
         self.harness.run();
     }
 
+    /// Fait dans l'éditeur ce que demanderait un bouton ou un raccourci.
     #[track_caller]
-    pub fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+    pub fn perform(&mut self, action: Action) {
+        let lang = self.harness.state().settings().lang();
+        let editor = self.harness.state_mut().editor_mut().unwrap();
+        assert!(editor.perform(action, lang).is_none());
+    }
+
+    #[track_caller]
+    pub fn perform_and_wait(&mut self, action: Action) {
+        self.perform(action);
+        self.wait_until_idle();
+    }
+
+    #[track_caller]
+    pub fn wait_until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         for _ in 0..1000 {
             self.harness.step();
             if done(self) {
@@ -402,7 +417,7 @@ impl App {
 
     /// Ce qui s'est entendu depuis le dernier appel, sans les petits sons des gestes de la souris
     /// (sélection, prise, crans) : le graphe les signale, et ses propres tests les vérifient.
-    pub fn cues(&mut self) -> Vec<Cue> {
+    pub fn take_cues(&mut self) -> Vec<Cue> {
         let played = std::mem::take(&mut *self.sounds.played.lock().unwrap());
         let gesture = |cue: &Cue| matches!(cue, Cue::Select | Cue::Lift | Cue::Tick);
         let cues = played.into_iter().map(|s| s.cue);
@@ -428,7 +443,7 @@ impl App {
     /// peut déjà se trouver derrière elle, dans le graphe.
     #[track_caller]
     pub fn until_button(&mut self, name: &str) {
-        self.until(name, |app| {
+        self.wait_until(name, |app| {
             app.harness
                 .query_by_role_and_label(Role::Button, name)
                 .is_some()
@@ -443,7 +458,7 @@ impl App {
     #[track_caller]
     pub fn click(&mut self, name: &str) {
         self.button(name).click();
-        self.settle();
+        self.wait_until_idle();
     }
 
     #[track_caller]
@@ -461,7 +476,7 @@ impl App {
         let button = buttons.next().unwrap_or_else(|| panic!("no button {text}"));
         button.click();
         drop(buttons);
-        self.settle();
+        self.wait_until_idle();
     }
 
     /// Premier choix dont le nom commence ainsi.
@@ -475,7 +490,7 @@ impl App {
             .unwrap_or_else(|| panic!("no choice {text}"))
             .click();
         drop(choices);
-        self.settle();
+        self.wait_until_idle();
     }
 
     pub fn is_disabled(&self, name: &str) -> bool {
@@ -513,12 +528,12 @@ impl App {
 
     pub fn key(&mut self, key: egui::Key) {
         self.harness.key_press(key);
-        self.settle();
+        self.wait_until_idle();
     }
 
     pub fn shortcut(&mut self, modifiers: egui::Modifiers, key: egui::Key) {
         self.harness.key_press_modifiers(modifiers, key);
-        self.settle();
+        self.wait_until_idle();
     }
 
     /// Va à un élément par la recherche, comme un utilisateur.
@@ -531,7 +546,7 @@ impl App {
             .lang()
             .tr("picker.search_title");
         self.field(search).type_text(name);
-        self.settle();
+        self.wait_until_idle();
         self.key(egui::Key::Enter);
     }
 
@@ -553,7 +568,7 @@ impl App {
         name: &str,
         hidden: &[egui::Rect],
     ) {
-        self.settle();
+        self.wait_until_idle();
         // Sans pointeur ni curseur clignotant dans l'image.
         self.harness.remove_cursor();
         self.harness.run();

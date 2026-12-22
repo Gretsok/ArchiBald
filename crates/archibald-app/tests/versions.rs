@@ -34,8 +34,8 @@ fn an_old_project_is_updated_only_on_request_with_a_copy() {
     *app.files.0.lock().unwrap() = Some(copy.clone());
     // L'ouverture tourne en fond, avec son indicateur : attendre l'éditeur, pas le repos.
     app.button("Garder une copie et mettre à jour…").click();
-    app.until("project opened", |a| a.harness.state().editor().is_some());
-    app.settle();
+    app.wait_until("project opened", |a| a.harness.state().editor().is_some());
+    app.wait_until_idle();
     assert_eq!(app.format("Boutique.archibald"), FORMAT);
     assert_eq!(app.format("copie.archibald"), 3);
     let editor = app.harness.state().editor().unwrap();
@@ -52,8 +52,8 @@ fn an_old_project_can_be_read_then_updated_later() {
     });
     app.until_button("Open read-only");
     app.button("Open read-only").click();
-    app.until("project opened", |a| a.harness.state().editor().is_some());
-    app.settle();
+    app.wait_until("project opened", |a| a.harness.state().editor().is_some());
+    app.wait_until_idle();
     assert!(app.has("Read-only: this project comes from an older version of ArchiBald"));
     app.snapshot(&mut shots, "read_only_en_dark");
 
@@ -66,7 +66,7 @@ fn an_old_project_can_be_read_then_updated_later() {
     app.click("Update…");
     app.until_button("Update without a copy");
     app.button("Update without a copy").click();
-    app.until("project reopened", |a| {
+    app.wait_until("project reopened", |a| {
         a.harness
             .state()
             .editor()
@@ -80,13 +80,13 @@ fn a_project_updated_by_a_newer_version_turns_read_only() {
     let mut shots = SnapshotResults::new();
     let mut app = App::shop(Options::default());
     app.set_format(FORMAT + 1);
-    app.until("read-only", |a| {
+    app.wait_until("read-only", |a| {
         a.harness
             .state()
             .editor()
             .is_some_and(|e| e.session.read_only().is_some())
     });
-    app.settle();
+    app.wait_until_idle();
     assert!(app.has("Ce projet a été mis à jour par une version plus récente d'ArchiBald"));
     // Sans lanceur, rien pour rouvrir : il faut le faire à la main.
     assert!(!app.has("Rouvrir avec la bonne version"));
@@ -120,7 +120,7 @@ fn a_shared_project_is_offered_a_pin_once() {
     app.snapshot(&mut shots, "pin_fr_light");
     app.click(&accept);
     let location = archibald_store::Location::Sqlite(app.dir.path().join("Boutique.archibald"));
-    app.until("pinned", |_| {
+    app.wait_until("pinned", |_| {
         archibald_store::Store::inspect(&location)
             .unwrap()
             .pin
@@ -218,7 +218,7 @@ fn a_new_version_is_announced_installed_and_managed() {
     app.snapshot(&mut shots, "update_offer_fr_light");
     app.click(&install);
     let done = format!("ArchiBald {next} est installée : elle servira à la prochaine ouverture.");
-    app.until("installed", |app| app.has(&done));
+    app.wait_until("installed", |app| app.has(&done));
     assert_eq!(launcher.installed.lock().unwrap().len(), 3);
     assert!(launcher.settings().last_check_ms.is_some());
 
@@ -227,13 +227,13 @@ fn a_new_version_is_announced_installed_and_managed() {
     app.snapshot(&mut shots, "versions_fr_light");
 
     app.click("Retirer la 0.0.9");
-    app.until("removed", |app| app.has("ArchiBald 0.0.9 est retirée."));
+    app.wait_until("removed", |app| app.has("ArchiBald 0.0.9 est retirée."));
     assert_eq!(launcher.installed.lock().unwrap().len(), 2);
 
     app.harness
         .get_by_role_and_label(Role::CheckBox, "Ouvrir avec la plus récente installée")
         .click();
-    app.settle();
-    app.until("default", |_| launcher.settings().default.is_some());
+    app.wait_until_idle();
+    app.wait_until("default", |_| launcher.settings().default.is_some());
     assert_eq!(launcher.settings().default, Some(current));
 }

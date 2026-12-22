@@ -413,20 +413,22 @@ impl Session {
         Ok(changes)
     }
 
-    pub fn undo(&mut self) {
-        if self.read_only.is_none()
-            && let Some(changes) = self.workspace.undo()
-        {
-            self.record_changes(&changes);
+    /// Vrai si quelque chose a été annulé.
+    pub fn undo(&mut self) -> bool {
+        if self.read_only.is_some() {
+            return false;
         }
+        let changes = self.workspace.undo();
+        changes.inspect(|c| self.record_changes(c)).is_some()
     }
 
-    pub fn redo(&mut self) {
-        if self.read_only.is_none()
-            && let Some(changes) = self.workspace.redo()
-        {
-            self.record_changes(&changes);
+    /// Vrai si quelque chose a été rétabli.
+    pub fn redo(&mut self) -> bool {
+        if self.read_only.is_some() {
+            return false;
         }
+        let changes = self.workspace.redo();
+        changes.inspect(|c| self.record_changes(c)).is_some()
     }
 
     fn record_changes(&mut self, changes: &ChangeSet) {
@@ -592,13 +594,13 @@ impl Session {
                 self.has_moved = true;
                 self.events.push(SessionEvent::TransactionDiscarded);
             }
-            Reply::Refused(asked, failure) => {
-                if asked == RequestKind::Move {
+            Reply::Refused(kind, failure) => {
+                if kind == RequestKind::Move {
                     self.moving = false;
                     self.entering_to_replay = None;
                 }
                 self.events
-                    .push(SessionEvent::RequestRefused(asked, failure));
+                    .push(SessionEvent::RequestRefused(kind, failure));
             }
             Reply::Connection(offline) => self.offline = offline,
             Reply::LoadFailed(failure) => {

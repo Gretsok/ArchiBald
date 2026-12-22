@@ -8,7 +8,7 @@ use crate::{
     replay_bar::ReplayBar,
     session::analysis::Findings,
     settings::LiveChanges,
-    sounds::{self},
+    sounds,
     text_field::FieldState,
     title_block::{self, TitleBlock},
     top_bar::{self, TopBar},

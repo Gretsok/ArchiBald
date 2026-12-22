@@ -20,13 +20,6 @@ const CTRL: Modifiers = Modifiers::COMMAND;
 const CTRL_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const NONE: [Cue; 0] = [];
 
-fn act(app: &mut App, action: Action) {
-    let lang = app.harness.state().settings().lang();
-    let editor = app.harness.state_mut().editor_mut().unwrap();
-    assert!(editor.perform(action, lang).is_none());
-    app.settle();
-}
-
 fn saved(app: &App) -> Settings {
     Settings::load(&app.dir.path().join("settings.toml"))
 }
@@ -34,23 +27,23 @@ fn saved(app: &App) -> Settings {
 #[test]
 fn creating_is_heard_once_and_typing_never() {
     let mut app = App::shop(Options::default());
-    assert_eq!(app.cues(), NONE, "opening a project is silent");
+    assert_eq!(app.take_cues(), NONE, "opening a project is silent");
     app.click("Nouveau système");
-    assert_eq!(app.cues(), [Cue::Create]);
+    assert_eq!(app.take_cues(), [Cue::Create]);
     app.harness.get_by(|n| n.is_focused()).type_text("Achats");
     app.key(Key::Enter);
     assert!(app.project().systems().any(|s| s.name == "Achats"));
-    assert_eq!(app.cues(), NONE);
+    assert_eq!(app.take_cues(), NONE);
     app.shortcut(CTRL, Key::N);
     app.shortcut(CTRL_SHIFT, Key::N);
-    assert_eq!(app.cues(), [Cue::Create, Cue::Create]);
+    assert_eq!(app.take_cues(), [Cue::Create, Cue::Create]);
     for (item, cue) in [
         ("Nouvelle action", Cue::CreateAction),
         ("Nouvelle tâche", Cue::CreateEntry),
         ("Nouvel appel HTTP", Cue::CreateExit),
     ] {
         app.menu("Autres nœuds", item);
-        assert_eq!(app.cues(), [cue], "{item}");
+        assert_eq!(app.take_cues(), [cue], "{item}");
     }
 }
 
@@ -58,16 +51,13 @@ fn creating_is_heard_once_and_typing_never() {
 fn linking_deleting_undoing_and_redoing() {
     let mut app = App::shop(Options::default());
     let from = ai::system(app.project(), "Paiement").id;
-    act(
-        &mut app,
-        Action::Pick(PickerPurpose::AddDependency { from }),
-    );
+    app.perform_and_wait(Action::Pick(PickerPurpose::AddDependency { from }));
     app.harness.get_by(|n| n.is_focused()).type_text("Clients");
-    app.settle();
+    app.wait_until_idle();
     let count = app.project().dependencies().count();
     app.key(Key::Enter);
     assert_eq!(app.project().dependencies().count(), count + 1);
-    assert_eq!(app.cues(), [Cue::Link]);
+    assert_eq!(app.take_cues(), [Cue::Link]);
 
     // La même encore : refusée.
     let to = ai::system(app.project(), "Clients").id;
@@ -78,22 +68,22 @@ fn linking_deleting_undoing_and_redoing() {
         description: String::new(),
     };
     let again = Command::Create(Entity::Dependency(again));
-    act(&mut app, Action::Execute(again));
-    assert_eq!(app.cues(), [Cue::Refuse]);
+    app.perform_and_wait(Action::Execute(again));
+    assert_eq!(app.take_cues(), [Cue::Refuse]);
 
     app.go_to("Notifications");
     app.key(Key::Delete);
     assert!(!app.project().systems().any(|s| s.name == "Notifications"));
-    assert_eq!(app.cues(), [Cue::Delete]);
+    assert_eq!(app.take_cues(), [Cue::Delete]);
 
     app.shortcut(CTRL, Key::Z);
     app.shortcut(CTRL, Key::Y);
     app.shortcut(CTRL, Key::Z);
     app.shortcut(CTRL, Key::Z);
     let undone = [Cue::Undo, Cue::Redo, Cue::Undo, Cue::Undo];
-    assert_eq!(app.cues(), undone);
+    assert_eq!(app.take_cues(), undone);
     app.shortcut(CTRL, Key::Z);
-    assert_eq!(app.cues(), [Cue::Refuse], "nothing left to undo");
+    assert_eq!(app.take_cues(), [Cue::Refuse], "nothing left to undo");
 }
 
 #[test]
@@ -102,27 +92,27 @@ fn moving_into_a_system_drops() {
     let node = NodeId::System(ai::system(app.project(), "Paiement").id);
     let orders = ai::system(app.project(), "Commandes").id;
     let into = archibald_canvas::move_into(app.project(), &[node], orders);
-    act(&mut app, Action::Execute(into));
+    app.perform_and_wait(Action::Execute(into));
     assert_eq!(ai::system(app.project(), "Paiement").parent, Some(orders));
-    assert_eq!(app.cues(), [Cue::Drop]);
+    assert_eq!(app.take_cues(), [Cue::Drop]);
 }
 
 #[test]
 fn going_in_and_out() {
     let mut app = App::shop(Options::default());
     app.go_to("Commandes");
-    assert_eq!(app.cues(), NONE, "already in this graph");
+    assert_eq!(app.take_cues(), NONE, "already in this graph");
     app.key(Key::Enter);
-    assert_eq!(app.cues(), [Cue::Enter]);
+    assert_eq!(app.take_cues(), [Cue::Enter]);
     app.key(Key::Backspace);
-    assert_eq!(app.cues(), [Cue::Leave]);
+    assert_eq!(app.take_cues(), [Cue::Leave]);
     // Un saut par la recherche, puis le fil d'Ariane.
     app.go_to("Stock");
-    assert_eq!(app.cues(), [Cue::Enter]);
+    assert_eq!(app.take_cues(), [Cue::Enter]);
     app.click("Boutique en ligne");
     let editor = app.harness.state().editor().unwrap();
     assert_eq!(editor.graph, app.project().root());
-    assert_eq!(app.cues(), [Cue::Leave]);
+    assert_eq!(app.take_cues(), [Cue::Leave]);
 }
 
 #[test]
@@ -133,27 +123,27 @@ fn a_read_only_project_refuses() {
     });
     app.until_button("Open read-only");
     app.button("Open read-only").click();
-    app.until("project opened", |a| a.harness.state().editor().is_some());
-    app.settle();
-    assert_eq!(app.cues(), NONE);
+    app.wait_until("project opened", |a| a.harness.state().editor().is_some());
+    app.wait_until_idle();
+    assert_eq!(app.take_cues(), NONE);
     app.shortcut(CTRL, Key::N);
     assert!(app.has("This project is read-only"));
-    assert_eq!(app.cues(), [Cue::Refuse]);
+    assert_eq!(app.take_cues(), [Cue::Refuse]);
 }
 
 #[test]
 fn what_happens_elsewhere_is_silent() {
     let mut app = App::shop(Options::default());
     ai::edit_main(&app, |p| ai::delete(p, "Clients"));
-    app.until("reloaded", |a| {
+    app.wait_until("reloaded", |a| {
         !a.project().systems().any(|s| s.name == "Clients")
     });
-    app.settle();
+    app.wait_until_idle();
     assert!(app.has("hors de cette fenêtre"));
     ai::submit_returns(&app);
-    app.until("announced", |a| a.has("est prête à relire"));
-    app.settle();
-    assert_eq!(app.cues(), NONE);
+    app.wait_until("announced", |a| a.has("est prête à relire"));
+    app.wait_until_idle();
+    assert_eq!(app.take_cues(), NONE);
 }
 
 #[test]
@@ -161,17 +151,17 @@ fn an_applied_transaction_is_celebrated_once() {
     let mut shots = SnapshotResults::new();
     let mut app = App::shop(Options::default());
     ai::submit_returns(&app);
-    app.until("announced", |a| a.has("est prête à relire"));
-    app.settle();
+    app.wait_until("announced", |a| a.has("est prête à relire"));
+    app.wait_until_idle();
     app.click("Relire");
     app.until_button("Appliquer");
-    app.settle();
+    app.wait_until_idle();
     app.click("Appliquer");
-    app.until("applied", |a| {
+    app.wait_until("applied", |a| {
         a.project().systems().any(|s| s.name == "Retours")
     });
-    app.settle();
-    assert_eq!(app.cues(), [Cue::Done]);
+    app.wait_until_idle();
+    assert_eq!(app.take_cues(), [Cue::Done]);
     app.snapshot(&mut shots, "applied_fr_light");
 }
 
@@ -185,14 +175,14 @@ fn the_sound_is_cut_and_restored_from_the_keyboard() {
     assert_eq!(saved(&app).volume, 50, "kept for later");
     assert_eq!(app.tuning().volume, 0);
     app.shortcut(CTRL, Key::N);
-    assert_eq!(app.cues(), NONE);
+    assert_eq!(app.take_cues(), NONE);
 
     app.shortcut(CTRL_SHIFT, Key::M);
     assert!(app.has("Son remis") && !app.has("Son coupé"));
     assert_eq!(app.tuning().volume, 50);
     assert!(saved(&app).sound);
     app.harness.run_steps(40);
-    assert_eq!(app.cues(), [Cue::Create, Cue::Drop], "a sample");
+    assert_eq!(app.take_cues(), [Cue::Create, Cue::Drop], "a sample");
 }
 
 #[test]
@@ -205,13 +195,13 @@ fn volume_and_tone_are_heard_when_chosen_and_kept() {
         app.harness.run_steps(40);
     };
     choose(&mut app, "75");
-    assert_eq!(app.cues(), [Cue::Create, Cue::Drop]);
+    assert_eq!(app.take_cues(), [Cue::Create, Cue::Drop]);
     choose(&mut app, "Verre");
-    assert_eq!(app.cues(), [Cue::Create, Cue::Drop]);
+    assert_eq!(app.take_cues(), [Cue::Create, Cue::Drop]);
     let tuning = app.tuning();
     assert_eq!((tuning.volume, tuning.timbre), (75, Timbre::Glass));
     choose(&mut app, "Coupés");
-    assert_eq!(app.cues(), NONE);
+    assert_eq!(app.take_cues(), NONE);
     let kept = saved(&app);
     assert_eq!(
         (kept.sound, kept.volume, kept.timbre),
@@ -219,7 +209,7 @@ fn volume_and_tone_are_heard_when_chosen_and_kept() {
     );
     // Choisir un volume remet le son.
     choose(&mut app, "25");
-    assert_eq!(app.cues(), [Cue::Create, Cue::Drop]);
+    assert_eq!(app.take_cues(), [Cue::Create, Cue::Drop]);
     assert_eq!(app.tuning().volume, 25);
 }
 

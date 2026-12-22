@@ -82,11 +82,11 @@ impl Editor {
 
     /// Un autre projet vient de prendre la place de celui qu'on voyait.
     fn show_reloaded_project(&mut self, reloaded: Reloaded) {
-        let told = !reloaded.place_changed || reloaded.from_base;
+        let can_be_replayed = !reloaded.place_changed || reloaded.from_base;
         if reloaded.place_changed {
             self.replay.clear();
         }
-        if told && self.replay_enabled && !self.is_editing_in_dialog() {
+        if can_be_replayed && self.replay_enabled && !self.is_editing_in_dialog() {
             let open = self.session.transaction();
             let origin = ChangeOrigin {
                 by_ai: open.is_some_and(|t| t.has_ai_commits),
@@ -194,11 +194,11 @@ impl Editor {
                 self.notices.important(lang.tr("notice.continued"))
             }
             SessionEvent::ChangeDropped => self.notices.error(lang.tr("notice.dropped")),
-            SessionEvent::RequestRefused(asked, failure) => {
-                if asked == RequestKind::Move {
+            SessionEvent::RequestRefused(request, failure) => {
+                if request == RequestKind::Move {
                     self.reveal_after_move = None;
                 }
-                if asked == RequestKind::History {
+                if request == RequestKind::History {
                     // Sans page à montrer, la fenêtre attendrait sans fin.
                     self.history.take_if(|history| !history.give_up());
                 }
@@ -212,7 +212,8 @@ impl Editor {
                     }
                     return;
                 }
-                if failure.kind == FailureKind::TransactionClosed || asked == RequestKind::Review {
+                if failure.kind == FailureKind::TransactionClosed || request == RequestKind::Review
+                {
                     self.review = None;
                 }
                 self.notices.error(lang.tr(failure.message_key()));

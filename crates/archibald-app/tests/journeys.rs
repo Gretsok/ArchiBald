@@ -51,13 +51,13 @@ fn create_a_project_then_a_system() {
     let mut app = App::home(Options::default());
     app.click("Nouveau projet");
     app.field("Nom du projet").type_text("Atelier");
-    app.settle();
+    app.wait_until_idle();
     let path = app.dir.path().join("Atelier.archibald");
     *app.files.0.lock().unwrap() = Some(path.clone());
     app.click("Parcourir…");
     app.button("Créer le projet").click();
-    app.until("project created", |a| a.harness.state().editor().is_some());
-    app.settle();
+    app.wait_until("project created", |a| a.harness.state().editor().is_some());
+    app.wait_until_idle();
     assert!(path.is_file());
 
     app.shortcut(CTRL, Key::N);
@@ -157,7 +157,7 @@ fn metadata_is_chosen_from_the_list() {
     app.harness
         .get_by_role_and_label(Role::ComboBox, "Criticité")
         .click();
-    app.settle();
+    app.wait_until_idle();
     app.choose("Importante");
     let project = app.stored("Boutique.archibald");
     let payment = system(&project, "Paiement").id;
@@ -212,11 +212,11 @@ fn a_failed_write_is_shown_and_retried() {
     app.click("Plus d'actions");
     app.click("Fermer le projet");
     app.click("Rester et réessayer");
-    app.until("still failing", |a| a.has("pas enregistré"));
+    app.wait_until("still failing", |a| a.has("pas enregistré"));
 
     app.broken.store(false, Ordering::SeqCst);
     app.click("Réessayer");
-    app.until("written", |a| !a.has("pas enregistré"));
+    app.wait_until("written", |a| !a.has("pas enregistré"));
     system(&app.stored("Boutique.archibald"), "Caisse");
 }
 
@@ -230,10 +230,10 @@ fn changes_made_elsewhere_appear_without_losing_the_place() {
         payment.name = "Caisse".into();
         w.execute(Command::Update(payment.into())).unwrap();
     });
-    app.until("reloaded", |a| {
+    app.wait_until("reloaded", |a| {
         a.project().systems().any(|s| s.name == "Caisse")
     });
-    app.settle();
+    app.wait_until_idle();
     assert!(app.has("Projet mis à jour hors de cette fenêtre"));
     let editor = app.harness.state().editor().unwrap();
     assert_eq!(editor.graph, graph);
@@ -244,7 +244,7 @@ fn changes_made_elsewhere_appear_without_losing_the_place() {
         w.execute(Command::Delete(vec![EntityId::System(graph)]))
             .unwrap();
     });
-    app.until("went up", |a| {
+    app.wait_until("went up", |a| {
         let editor = a.harness.state().editor().unwrap();
         editor.graph == a.project().root()
     });
@@ -266,7 +266,7 @@ fn a_reload_waits_for_the_text_being_typed() {
     }
     assert_eq!(app.field("Nom").value().as_deref(), Some("Caisse"));
     app.key(Key::Enter);
-    app.until("both changes are there", |a| {
+    app.wait_until("both changes are there", |a| {
         let names: Vec<_> = a.project().systems().map(|s| s.name.as_str()).collect();
         names.contains(&"Caisse") && names.contains(&"Comptes")
     });
@@ -294,7 +294,7 @@ fn a_checkbox_does_not_undo_the_text_being_typed() {
         .harness
         .get_by_role_and_label(Role::CheckBox, "Strictes");
     strict.click_accesskit();
-    app.settle();
+    app.wait_until_idle();
     app.key(Key::Enter);
     let stored = app.stored("Boutique.archibald");
     assert!(system(&stored, "Caisse").strict_dependencies);
@@ -330,11 +330,11 @@ fn a_project_reopened_at_once_has_the_last_text_typed() {
     app.fill("Nom", "Caisse");
     app.click("Plus d'actions");
     app.button("Fermer le projet").click();
-    app.until("closed", |a| a.harness.state().editor().is_none());
+    app.wait_until("closed", |a| a.harness.state().editor().is_none());
     // L'accueil n'est dessiné qu'à l'image suivante.
     app.harness.step();
     app.click_containing("Boutique");
-    app.until("open again", |a| a.harness.state().editor().is_some());
+    app.wait_until("open again", |a| a.harness.state().editor().is_some());
     assert!(app.project().systems().any(|s| s.name == "Caisse"));
 }
 
@@ -444,14 +444,14 @@ fn nodes_are_copied_elsewhere_and_dragged_up_the_path() {
         _ => None,
     });
     let copied = copied.expect("texte copié");
-    app.settle();
+    app.wait_until_idle();
 
     app.go_to("Commandes");
     app.key(Key::Enter);
     let orders = system(app.project(), "Commandes").id;
     assert_eq!(app.harness.state().editor().unwrap().graph, orders);
     app.harness.event(Event::Paste(copied));
-    app.settle();
+    app.wait_until_idle();
     let stored = app.stored("Boutique.archibald");
     let stock = system(&stored, "Stock");
     let copy = stored.child_systems(orders).find(|s| s.name == "Stock");
@@ -479,7 +479,7 @@ fn nodes_are_copied_elsewhere_and_dragged_up_the_path() {
         app.harness.run();
     }
     app.harness.drop_at(to);
-    app.settle();
+    app.wait_until_idle();
     let stored = app.stored("Boutique.archibald");
     let moved = stored.system(copy.id).expect("toujours là");
     assert_eq!(moved.parent, Some(stored.root()));
