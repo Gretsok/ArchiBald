@@ -16,12 +16,12 @@ use archibald_i18n::Lang;
 use egui::{Context, ScrollArea, TextEdit, TextStyle, Ui};
 
 /// Octets montrés dans l'aperçu : au-delà, afficher le texte bloquerait l'interface à chaque image.
-const SHOWN: usize = 60_000;
+const PREVIEW_BYTES: usize = 60_000;
 
 pub struct ExportDialog {
     /// Système ouvert quand la fenêtre a été demandée.
     open: SystemId,
-    whole: bool,
+    whole_project: bool,
     format: Format,
     /// Dernier export demandé, et pour quelle époque du projet : il n'est redemandé que si l'un
     /// des deux change.
@@ -32,7 +32,7 @@ impl ExportDialog {
     pub fn new(open: SystemId) -> Self {
         Self {
             open,
-            whole: true,
+            whole_project: true,
             format: Format::Markdown,
             asked: None,
         }
@@ -49,12 +49,12 @@ impl ExportDialog {
         let title = lang.tr("export_dialog.title");
         let close = lang.tr("app.close");
         let ((), closed) = dialog::show(ctx, "export", title, close, 760.0, |ui, opened| {
-            self.content(ui, session, lang, opened, out);
+            self.show_content(ui, session, lang, opened, out);
         });
         !closed
     }
 
-    fn content(
+    fn show_content(
         &mut self,
         ui: &mut Ui,
         session: &mut Session,
@@ -65,7 +65,7 @@ impl ExportDialog {
         let project = session.project();
         let can_scope = self.open != project.root() && project.system(self.open).is_some();
         if !can_scope {
-            self.whole = true;
+            self.whole_project = true;
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(24.0, 12.0);
@@ -79,7 +79,7 @@ impl ExportDialog {
                     options.push((false, name.as_str()));
                 }
                 let id = ui.scope_id().with("scope");
-                let (_, chosen) = widgets::segmented(ui, id, &mut self.whole, &options);
+                let (_, chosen) = widgets::segmented(ui, id, &mut self.whole_project, &options);
                 if just_opened {
                     chosen.request_focus();
                 }
@@ -93,7 +93,7 @@ impl ExportDialog {
         });
         ui.add_space(14.0);
 
-        let scope = if self.whole {
+        let scope = if self.whole_project {
             project.root()
         } else {
             self.open
@@ -147,7 +147,7 @@ impl ExportDialog {
                             return;
                         }
                         // Lecture seule, mais sélectionnable et parcourable au clavier.
-                        let mut text = beginning(text);
+                        let mut text = preview_text(text);
                         let edit = TextEdit::multiline(&mut text)
                             .font(TextStyle::Monospace)
                             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 10)))
@@ -157,7 +157,7 @@ impl ExportDialog {
                     });
             });
 
-        if beginning(text).len() < text.len() {
+        if preview_text(text).len() < text.len() {
             ui.add_space(6.0);
             widgets::hint(ui, lang.tr("export_dialog.partial"));
         }
@@ -180,11 +180,11 @@ impl ExportDialog {
 }
 
 /// Le début du texte, jusqu'à une fin de ligne si possible.
-fn beginning(text: &str) -> &str {
-    if text.len() <= SHOWN {
+fn preview_text(text: &str) -> &str {
+    if text.len() <= PREVIEW_BYTES {
         return text;
     }
-    let cut = text.floor_char_boundary(SHOWN);
+    let cut = text.floor_char_boundary(PREVIEW_BYTES);
     let line = text[..cut].rfind('\n');
     &text[..line.unwrap_or(cut)]
 }
@@ -212,11 +212,11 @@ mod tests {
 
     #[test]
     fn a_long_preview_stops_at_the_end_of_a_line() {
-        assert_eq!(beginning("a\nb"), "a\nb");
-        let long = "é\n".repeat(SHOWN);
-        let shown = beginning(&long);
-        assert!(shown.len() <= SHOWN && shown.ends_with('é'));
-        assert!(beginning(&"é".repeat(SHOWN)).len() <= SHOWN);
+        assert_eq!(preview_text("a\nb"), "a\nb");
+        let long = "é\n".repeat(PREVIEW_BYTES);
+        let shown = preview_text(&long);
+        assert!(shown.len() <= PREVIEW_BYTES && shown.ends_with('é'));
+        assert!(preview_text(&"é".repeat(PREVIEW_BYTES)).len() <= PREVIEW_BYTES);
     }
 
     #[test]

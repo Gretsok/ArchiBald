@@ -11,9 +11,9 @@ use egui::Ui;
 use std::collections::BTreeSet;
 
 impl View<'_> {
-    pub(super) fn several(&mut self, ui: &mut Ui, nodes: &BTreeSet<NodeId>) {
+    pub(super) fn show_several_nodes(&mut self, ui: &mut Ui, nodes: &BTreeSet<NodeId>) {
         let all: Vec<_> = nodes.iter().copied().collect();
-        self.header(
+        self.show_header(
             ui,
             self.tr("inspector.selection"),
             Icon::Inspector,
@@ -36,7 +36,7 @@ impl View<'_> {
                 NodeId::System(id) => (Icon::System, self.system_name(id)),
                 NodeId::Class(id) => {
                     let name = self.project.class(id).map_or("", |c| &c.name);
-                    (Icon::Class, self.name(name))
+                    (Icon::Class, self.shown_name(name))
                 }
             };
             ui.push_id(node, |ui| {

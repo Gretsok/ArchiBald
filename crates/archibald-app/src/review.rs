@@ -32,9 +32,9 @@ impl Subject {
     }
 }
 
-/// Changements d'un même système.
+/// Changements d'un même système, sous son chemin.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Group {
+pub struct SystemChanges {
     pub title: String,
     pub lines: Vec<ChangeLine>,
 }
@@ -43,14 +43,14 @@ pub struct Review {
     main: Snapshot,
     transaction: Option<Transaction>,
     changes: ChangeSet,
-    pub groups: Vec<Group>,
+    pub groups: Vec<SystemChanges>,
     /// Conflits rencontrés, réglés ou non.
     conflicts: Vec<Conflict>,
-    unsettled: Vec<EntityId>,
+    unresolved: Vec<EntityId>,
     resolutions: Resolutions,
     merged: Option<ChangeSet>,
     /// Changements que la fusion n'a pas pu reprendre, sans qu'on les ait refusés un par un.
-    dropped: usize,
+    dropped_count: usize,
 }
 
 impl Review {
@@ -65,7 +65,8 @@ impl Review {
         let ReviewData { main, transaction } = data;
         let (changes, transaction, groups) = match (subject, transaction) {
             (Subject::Transaction(_), Some(snapshot)) => {
-                let groups = group(&snapshot.base, &snapshot.project, &snapshot.changes, lang);
+                let groups =
+                    group_by_system(&snapshot.base, &snapshot.project, &snapshot.changes, lang);
                 (snapshot.changes, Some(snapshot.transaction), groups)
             }
             (Subject::Revert(commit), _) => {
@@ -79,7 +80,7 @@ impl Review {
                 } else {
                     &main.project
                 };
-                let groups = group(&main.project, after, &changes, lang);
+                let groups = group_by_system(&main.project, after, &changes, lang);
                 (changes, None, groups)
             }
             (Subject::Transaction(_), None) => return None,
@@ -90,10 +91,10 @@ impl Review {
             changes,
             groups,
             conflicts: Vec::new(),
-            unsettled: Vec::new(),
+            unresolved: Vec::new(),
             resolutions: Resolutions::new(),
             merged: None,
-            dropped: 0,
+            dropped_count: 0,
         };
         review.merge();
         for (old, choice) in previous {
@@ -112,7 +113,7 @@ impl Review {
         &self.main.project
     }
 
-    pub fn count(&self) -> usize {
+    pub fn change_count(&self) -> usize {
         self.groups.iter().map(|g| g.lines.len()).sum()
     }
 
@@ -128,9 +129,9 @@ impl Review {
     /// Chaque conflit et le choix fait, s'il y en a un.
     pub fn choices(&self) -> impl Iterator<Item = (&Conflict, Option<Resolution>)> {
         self.conflicts.iter().map(|conflict| {
-            let settled = !self.unsettled.contains(&conflict.entity);
+            let resolved = !self.unresolved.contains(&conflict.entity);
             let choice = self.resolutions.get(&conflict.entity).copied();
-            (conflict, choice.filter(|_| settled))
+            (conflict, choice.filter(|_| resolved))
         })
     }
 
@@ -140,13 +141,13 @@ impl Review {
         chosen.collect()
     }
 
-    pub fn unsettled(&self) -> usize {
-        self.unsettled.len()
+    pub fn unresolved_count(&self) -> usize {
+        self.unresolved.len()
     }
 
     /// Changements écartés en conséquence d'un choix, quand tout est réglé.
-    pub fn dropped(&self) -> usize {
-        self.dropped
+    pub fn dropped_count(&self) -> usize {
+        self.dropped_count
     }
 
     pub fn choose(&mut self, entity: EntityId, resolution: Resolution) {
@@ -166,7 +167,7 @@ impl Review {
                 conflicts
             }
         };
-        self.unsettled = left.iter().map(|c| c.entity).collect();
+        self.unresolved = left.iter().map(|c| c.entity).collect();
         for conflict in left {
             // Un choix peut en rendre un autre impossible : il redevient une question.
             self.resolutions.remove(&conflict.entity);
@@ -180,13 +181,13 @@ impl Review {
             }
         }
         // Les conséquences d'un choix abandonné n'ont plus lieu d'être affichées.
-        let (resolutions, unsettled) = (&self.resolutions, &self.unsettled);
+        let (resolutions, unresolved) = (&self.resolutions, &self.unresolved);
         self.conflicts
-            .retain(|c| resolutions.contains_key(&c.entity) || unsettled.contains(&c.entity));
-        self.dropped = self.count_dropped();
+            .retain(|c| resolutions.contains_key(&c.entity) || unresolved.contains(&c.entity));
+        self.dropped_count = self.compute_dropped_count();
     }
 
-    fn count_dropped(&self) -> usize {
+    fn compute_dropped_count(&self) -> usize {
         let Some(merged) = &self.merged else {
             return 0;
         };
@@ -198,7 +199,7 @@ impl Review {
                 return false;
             };
             let refused = self.resolutions.get(&entity.id()) == Some(&Resolution::KeepTarget);
-            !refused && !landed(change, result.get(entity.id()).as_ref())
+            !refused && !is_applied(change, result.get(entity.id()).as_ref())
         });
         dropped.count()
     }
@@ -219,7 +220,7 @@ impl Review {
 }
 
 /// Vrai si le résultat contient ce que voulait ce changement.
-fn landed(change: &Change, result: Option<&Entity>) -> bool {
+fn is_applied(change: &Change, result: Option<&Entity>) -> bool {
     match (&change.before, &change.after, result) {
         (_, None, result) => result.is_none(),
         (_, Some(_), None) => false,
@@ -227,12 +228,12 @@ fn landed(change: &Change, result: Option<&Entity>) -> bool {
         (Some(before), Some(after), Some(result)) => {
             // Champ par champ : la version principale a pu changer les autres.
             let value = |entity: &Entity| serde_json::to_value(entity).unwrap_or_default();
-            fields_landed(&value(before), &value(after), &value(result))
+            are_fields_applied(&value(before), &value(after), &value(result))
         }
     }
 }
 
-fn fields_landed(before: &Value, after: &Value, result: &Value) -> bool {
+fn are_fields_applied(before: &Value, after: &Value, result: &Value) -> bool {
     if before == after || after == result {
         return true;
     }
@@ -242,7 +243,7 @@ fn fields_landed(before: &Value, after: &Value, result: &Value) -> bool {
     let keys = old.keys().chain(new.keys());
     // La fusion renumérote : la place dans la liste n'est pas une information perdue.
     keys.filter(|key| *key != "order")
-        .all(|key| fields_landed(&before[key], &after[key], &result[key]))
+        .all(|key| are_fields_applied(&before[key], &after[key], &result[key]))
 }
 
 /// Vrai si l'élément contesté a un contenu, que le choix garde ou emporte avec lui.
@@ -257,9 +258,14 @@ pub fn can_take_incoming(conflict: &Conflict) -> bool {
 }
 
 /// Lignes décrivant les changements, réunies par système dans l'ordre où ils apparaissent.
-pub fn group(before: &Project, after: &Project, changes: &ChangeSet, lang: Lang) -> Vec<Group> {
+pub fn group_by_system(
+    before: &Project,
+    after: &Project,
+    changes: &ChangeSet,
+    lang: Lang,
+) -> Vec<SystemChanges> {
     let home = |id| [after, before].into_iter().find_map(|p| system_of(p, id));
-    let mut groups: Vec<Group> = Vec::new();
+    let mut groups: Vec<SystemChanges> = Vec::new();
     let mut group_of = HashMap::new();
     for line in describe_changes(before, after, changes, lang) {
         let system = home(line.entity);
@@ -270,7 +276,7 @@ pub fn group(before: &Project, after: &Project, changes: &ChangeSet, lang: Lang)
                 _ => archibald_export::display_name(lang, after.name()),
             };
             let lines = Vec::new();
-            groups.push(Group { title, lines });
+            groups.push(SystemChanges { title, lines });
             groups.len() - 1
         });
         groups[group].lines.push(line);
@@ -366,7 +372,7 @@ mod tests {
         let data = data(&base, base.clone(), changes);
         let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         assert_eq!(review.groups.len(), 2);
-        assert_eq!(review.count(), 2);
+        assert_eq!(review.change_count(), 2);
         let application = review.application(String::new()).unwrap();
         assert_eq!(application.expected, HERE);
         assert_eq!(application.merged.0.len(), 2);
@@ -381,11 +387,11 @@ mod tests {
         let subject = Subject::Transaction(id());
         let fresh = || data(&base, main.clone(), changes.clone());
         let mut review = Review::new(&subject, fresh(), &[], Lang::Fr).unwrap();
-        assert_eq!(review.unsettled(), 1);
+        assert_eq!(review.unresolved_count(), 1);
         assert!(review.application(String::new()).is_none());
 
         review.choose(EntityId::System(a), Resolution::TakeIncoming);
-        assert_eq!(review.unsettled(), 0);
+        assert_eq!(review.unresolved_count(), 0);
         assert_eq!(review.choices().count(), 1, "the choice can be changed");
         let application = review.application(String::new()).unwrap();
         main.apply(&application.merged);
@@ -408,10 +414,10 @@ mod tests {
         review.choose(EntityId::System(a), Resolution::TakeIncoming);
 
         let same = Review::new(&subject, read(&main), &review.kept_choices(), Lang::Fr).unwrap();
-        assert_eq!(same.unsettled(), 0);
+        assert_eq!(same.unresolved_count(), 0);
         rename(&mut main, a, "Encore autre chose");
         let changed = Review::new(&subject, read(&main), &review.kept_choices(), Lang::Fr).unwrap();
-        assert_eq!(changed.unsettled(), 1);
+        assert_eq!(changed.unresolved_count(), 1);
     }
 
     #[test]
@@ -429,11 +435,11 @@ mod tests {
         let subject = Subject::Transaction(id());
         let data = data(&base, main, changes);
         let mut review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
-        assert_eq!(review.dropped(), 0, "nothing is decided yet");
-        while let Some(entity) = review.unsettled.first().copied() {
+        assert_eq!(review.dropped_count(), 0, "nothing is decided yet");
+        while let Some(entity) = review.unresolved.first().copied() {
             review.choose(entity, Resolution::KeepTarget);
         }
-        assert_eq!(review.dropped(), 1, "C; A was refused, B is applied");
+        assert_eq!(review.dropped_count(), 1, "C; A was refused, B is applied");
     }
 
     /// Supprimer un gros système d'un coup : la relecture doit rester immédiate.
@@ -462,7 +468,7 @@ mod tests {
         let changes = ChangeSet(all.into_iter().rev().map(Change::created).collect());
         after.apply(&changes);
         let start = std::time::Instant::now();
-        let groups = group(&before, &after, &changes, Lang::Fr);
+        let groups = group_by_system(&before, &after, &changes, Lang::Fr);
         // Il faudrait des minutes si tout était comparé à tout.
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
         assert_eq!(groups.len(), 60);
@@ -487,7 +493,7 @@ mod tests {
         let data = data(&base, main, changes);
         let review = Review::new(&subject, data, &[], Lang::Fr).unwrap();
         assert!(review.application(String::new()).is_some());
-        assert_eq!(review.dropped(), 0);
+        assert_eq!(review.dropped_count(), 0);
     }
 
     #[test]

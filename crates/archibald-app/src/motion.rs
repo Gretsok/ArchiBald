@@ -8,7 +8,7 @@
 //! qu'un mouvement est en cours.
 
 use archibald_canvas::theme::motion::{QUICK, ease_out, spring};
-use egui::{Context, Id, Pos2, Ui, emath::TSTransform, layers::ShapeIdx, vec2};
+use egui::{Context, Id, Pos2, Response, Ui, emath::TSTransform, layers::ShapeIdx, vec2};
 
 /// Ouverture d'une fenêtre ou d'un menu.
 pub const OPEN: f32 = 0.2;
@@ -17,18 +17,18 @@ const PRESS: f32 = 0.08;
 /// Profondeur de l'enfoncement.
 const PRESSED_SCALE: f32 = 0.96;
 
-fn flag() -> Id {
+fn enabled_id() -> Id {
     Id::unique("archibald-motion")
 }
 
 /// Active ou coupe les animations, celles d'egui comprises (fondus, dépliages, défilements).
 pub fn set_enabled(ctx: &Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(flag(), on));
+    ctx.data_mut(|d| d.insert_temp(enabled_id(), on));
     ctx.all_styles_mut(|style| style.animation_time = if on { QUICK } else { 0.0 });
 }
 
 pub fn enabled(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp(flag())).unwrap_or(true)
+    ctx.data(|d| d.get_temp(enabled_id())).unwrap_or(true)
 }
 
 fn now(ctx: &Context) -> f64 {
@@ -92,8 +92,16 @@ pub fn toggle(ctx: &Context, id: Id, on: bool, duration: f32) -> f32 {
     ctx.animate_bool_with_time_and_easing(id, on, duration, ease_out)
 }
 
+/// Avancement du survol, de 0 à 1 ; un contrôle désactivé reste à 0.
+pub fn hover_progress(response: &Response) -> f32 {
+    let id = response.id.with("hover");
+    toggle(&response.ctx, id, response.hovered(), QUICK)
+}
+
+/// État d'un bouton pressé, gardé d'une image à l'autre : relâché en plein enfoncement, il repart de
+/// l'échelle où il en était au lieu de sauter.
 #[derive(Clone, Copy)]
-struct Press {
+struct PressMotion {
     down: bool,
     since: f64,
     /// Échelle au moment du dernier changement.
@@ -107,13 +115,13 @@ pub fn press_scale(ctx: &Context, id: Id, down: bool) -> f32 {
     }
     let key = id.with("press");
     let time = now(ctx);
-    let state = ctx.data(|d| d.get_temp::<Press>(key));
-    let state = state.unwrap_or(Press {
+    let state = ctx.data(|d| d.get_temp::<PressMotion>(key));
+    let state = state.unwrap_or(PressMotion {
         down: false,
         since: f64::MIN,
         from: 1.0,
     });
-    let scale_of = |state: Press| {
+    let scale_of = |state: PressMotion| {
         if state.down {
             let t = progress(ctx, state.since, PRESS);
             state.from + (PRESSED_SCALE - state.from) * ease_out(t)
@@ -125,7 +133,7 @@ pub fn press_scale(ctx: &Context, id: Id, down: bool) -> f32 {
     let state = if state.down == down {
         state
     } else {
-        let changed = Press {
+        let changed = PressMotion {
             down,
             since: time,
             from: scale_of(state),

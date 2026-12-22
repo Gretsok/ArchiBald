@@ -73,14 +73,14 @@ impl AiDialog {
             });
             let title = format!("Claude Code ({shell})");
             if let Some(command) = link.claude_code_command() {
-                block(ui, lang, &title, "Claude Code", &command, out);
+                copyable_text(ui, lang, &title, "Claude Code", &command, out);
             } else {
                 ui.add_space(10.0);
                 ui.label(widgets::small(ui, title));
                 widgets::alert(ui, lang.tr("ai.unsafe_path"));
             }
             let json = link.claude_desktop_json();
-            block(ui, lang, "Claude Desktop", "Claude Desktop", &json, out);
+            copyable_text(ui, lang, "Claude Desktop", "Claude Desktop", &json, out);
             if matches!(location, Location::Postgres(_)) {
                 ui.add_space(6.0);
                 let variable = [("variable", PASSWORD_VARIABLE)];
@@ -92,7 +92,14 @@ impl AiDialog {
 }
 
 /// Texte à copier tel quel : son titre, le bouton qui le copie, puis le texte en police fixe.
-fn block(ui: &mut Ui, lang: Lang, title: &str, tool: &str, text: &str, out: &mut Vec<Action>) {
+fn copyable_text(
+    ui: &mut Ui,
+    lang: Lang,
+    title: &str,
+    tool: &str,
+    text: &str,
+    out: &mut Vec<Action>,
+) {
     ui.add_space(16.0);
     let palette = Palette::of(ui.ctx());
     let copy = lang.tr_with("ai.copy_for", &[("name", tool)]);

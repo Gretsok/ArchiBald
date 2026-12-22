@@ -5,21 +5,17 @@ use crate::{
     background::Background,
     dialog,
     icons::Icon,
-    motion,
-    review::{self, Group},
-    review_dialog::{byline, list_height, show_groups},
+    review::{self, SystemChanges},
+    review_dialog::{byline, list_height, show_changes},
     session::worker::{HistoryPage, PAGE, Waker},
     widgets::{self, Look},
 };
-use archibald_canvas::theme::{self, Palette, motion::QUICK};
+use archibald_canvas::theme::{self, Palette};
 use archibald_core::Project;
 use archibald_export::summarize;
 use archibald_i18n::Lang;
 use archibald_store::LoggedCommit;
-use egui::{
-    Align2, Context, Rect, Role, ScrollArea, Sense, Stroke, TextStyle, TextWrapMode, Ui,
-    WidgetInfo, WidgetText, vec2,
-};
+use egui::{Align2, Context, Rect, Role, Sense, Stroke, TextStyle, Ui, WidgetInfo, vec2};
 use std::sync::Arc;
 
 const ROW: f32 = 54.0;
@@ -44,7 +40,7 @@ impl Entry {
 }
 
 /// Une page de l'historique, décrite à part.
-struct Read {
+struct DescribedPage {
     lang: Lang,
     /// Première page : elle remplace tout ce qui était lu.
     newest: Option<Arc<Project>>,
@@ -55,10 +51,10 @@ struct Read {
 }
 
 /// Commit dont on lit le détail ; `groups` manque le temps de le décrire.
-struct Opened {
+struct OpenedCommit {
     index: usize,
     lang: Lang,
-    groups: Option<Vec<Group>>,
+    groups: Option<Vec<SystemChanges>>,
 }
 
 /// Ce dont la fenêtre a besoin pour s'afficher.
@@ -80,13 +76,13 @@ pub struct History {
     /// Un commit plus ancien ne s'annule pas en un projet cohérent : la lecture s'arrête avant lui.
     damaged: bool,
     reading: bool,
-    opened: Option<Opened>,
+    opened: Option<OpenedCommit>,
     /// Langue des titres affichés.
     lang: Option<Lang>,
     /// Sur un grand projet, annuler et décrire des commits prend plusieurs images : c'est fait à
     /// part.
-    pages: Background<Read>,
-    details: Background<(usize, Lang, Vec<Group>)>,
+    pages: Background<DescribedPage>,
+    details: Background<(usize, Lang, Vec<SystemChanges>)>,
 }
 
 impl History {
@@ -109,7 +105,7 @@ impl History {
         };
         let commits = page.commits;
         self.pages
-            .start(wake, move || describe(start, fresh, commits, lang));
+            .start(wake, move || describe_page(start, fresh, commits, lang));
     }
 
     /// Reçoit ce qui a été décrit à part. Vrai s'il faut tout relire : la langue a changé.
@@ -143,7 +139,7 @@ impl History {
         if let Some(opened) = &self.opened
             && opened.lang != lang
         {
-            self.open(opened.index, lang, wake.clone());
+            self.open_commit(opened.index, lang, wake.clone());
         }
         false
     }
@@ -159,7 +155,7 @@ impl History {
     }
 
     /// Décrit, à part, les changements du commit avec les noms de son époque.
-    fn open(&mut self, index: usize, lang: Lang, wake: Waker) {
+    fn open_commit(&mut self, index: usize, lang: Lang, wake: Waker) {
         let Some(newest) = self.newest.clone() else {
             return;
         };
@@ -171,7 +167,7 @@ impl History {
             .iter()
             .map(|e| e.commit.changes.clone())
             .collect();
-        self.opened = Some(Opened {
+        self.opened = Some(OpenedCommit {
             index,
             lang,
             groups: None,
@@ -183,7 +179,11 @@ impl History {
             }
             let mut before = after.clone();
             before.apply(&changes.inverse());
-            (index, lang, review::group(&before, &after, &changes, lang))
+            (
+                index,
+                lang,
+                review::group_by_system(&before, &after, &changes, lang),
+            )
         });
     }
 
@@ -196,17 +196,17 @@ impl History {
             let height = list_height(ui, 250.0, 500.0);
             match self.opened.take() {
                 Some(opened) => {
-                    if self.detail(ui, lang, env.now_ms, height, &opened, out) {
+                    if self.show_commit(ui, lang, env.now_ms, height, &opened, out) {
                         self.opened = Some(opened);
                     }
                 }
-                None => self.list(ui, env, height, out),
+                None => self.show_commits(ui, env, height, out),
             }
         });
         !closed
     }
 
-    fn list(&mut self, ui: &mut Ui, env: Shown<'_>, height: f32, out: &mut Vec<Action>) {
+    fn show_commits(&mut self, ui: &mut Ui, env: Shown<'_>, height: f32, out: &mut Vec<Action>) {
         let Shown { lang, now_ms, wake } = env;
         widgets::hint(ui, lang.tr("history.help"));
         ui.add_space(12.0);
@@ -221,48 +221,44 @@ impl History {
             return;
         }
         let mut opened = None;
-        ScrollArea::vertical()
-            .id_salt("commits")
-            .max_height(height)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let count = self.entries.len();
-                for (index, entry) in self.entries.iter().enumerate() {
-                    let last = index + 1 == count && self.complete;
-                    if commit_row(ui, lang, now_ms, (entry, index == 0, last)) {
-                        opened = Some(index);
-                    }
+        dialog::scrolled_list("commits", height).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let count = self.entries.len();
+            for (index, entry) in self.entries.iter().enumerate() {
+                let last = index + 1 == count && self.complete;
+                if commit_row(ui, lang, now_ms, (entry, index == 0, last)) {
+                    opened = Some(index);
                 }
-                if self.damaged {
-                    ui.add_space(8.0);
-                    widgets::alert(ui, lang.tr("history.damaged"));
+            }
+            if self.damaged {
+                ui.add_space(8.0);
+                widgets::alert(ui, lang.tr("history.damaged"));
+            }
+            if !self.complete {
+                ui.add_space(8.0);
+                let more = lang.tr("history.older");
+                let button = ui.add_enabled_ui(!self.reading, |ui| {
+                    widgets::button(ui, Look::Outline, None, more)
+                });
+                if button.inner.clicked() {
+                    self.reading = true;
+                    out.push(Action::MoreHistory(self.last_revision()));
                 }
-                if !self.complete {
-                    ui.add_space(8.0);
-                    let more = lang.tr("history.older");
-                    let button = ui.add_enabled_ui(!self.reading, |ui| {
-                        widgets::button(ui, Look::Outline, None, more)
-                    });
-                    if button.inner.clicked() {
-                        self.reading = true;
-                        out.push(Action::MoreHistory(self.last_revision()));
-                    }
-                }
-            });
+            }
+        });
         if let Some(index) = opened {
-            self.open(index, lang, wake.clone());
+            self.open_commit(index, lang, wake.clone());
         }
     }
 
     /// Faux pour revenir à la liste.
-    fn detail(
+    fn show_commit(
         &self,
         ui: &mut Ui,
         lang: Lang,
         now_ms: i64,
         height: f32,
-        opened: &Opened,
+        opened: &OpenedCommit,
         out: &mut Vec<Action>,
     ) -> bool {
         let Some(entry) = self.entries.get(opened.index) else {
@@ -295,17 +291,13 @@ impl History {
             },
         );
         ui.add_space(6.0);
-        ScrollArea::vertical()
-            .id_salt("changes")
-            .max_height(height)
-            .auto_shrink([false, true])
-            .show(ui, |ui| match &opened.groups {
-                Some(groups) => {
-                    let mut go = |entity| out.push(Action::RevealIn(None, entity));
-                    show_groups(ui, lang, groups, &mut go);
-                }
-                None => widgets::busy(ui, lang.tr("review.reading")),
-            });
+        dialog::scrolled_list("changes", height).show(ui, |ui| match &opened.groups {
+            Some(groups) => {
+                let mut go = |entity| out.push(Action::RevealIn(None, entity));
+                show_changes(ui, lang, groups, &mut go);
+            }
+            None => widgets::busy(ui, lang.tr("review.reading")),
+        });
         dialog::buttons(ui, |ui| {
             let revert = lang.tr("history.revert");
             if widgets::button(ui, Look::Outline, Some(Icon::Undo), revert).clicked() {
@@ -317,7 +309,12 @@ impl History {
 }
 
 /// Remonte les commits d'une page à partir du projet qui les suit.
-fn describe(start: Project, fresh: bool, commits: Vec<LoggedCommit>, lang: Lang) -> Read {
+fn describe_page(
+    start: Project,
+    fresh: bool,
+    commits: Vec<LoggedCommit>,
+    lang: Lang,
+) -> DescribedPage {
     let newest = fresh.then(|| Arc::new(start.clone()));
     let mut after = start;
     let mut complete = commits.len() < PAGE;
@@ -343,7 +340,7 @@ fn describe(start: Project, fresh: bool, commits: Vec<LoggedCommit>, lang: Lang)
         after.apply(&undo);
         entries.push(Entry { commit, title });
     }
-    Read {
+    DescribedPage {
         lang,
         newest,
         oldest: after,
@@ -373,19 +370,7 @@ fn commit_row(
     if !ui.is_rect_visible(rect) {
         return response.clicked();
     }
-    let hover = motion::toggle(
-        ui.ctx(),
-        response.id.with("hover"),
-        response.hovered(),
-        QUICK,
-    );
-    if hover > 0.0 {
-        let fill = palette.sheet_alt.gamma_multiply(hover);
-        ui.painter().rect_filled(rect, theme::RADIUS_CONTROL, fill);
-    }
-    if response.has_focus() {
-        widgets::focus_ring_inside(ui, rect, theme::RADIUS_CONTROL);
-    }
+    let hover = widgets::row_background(ui, &response, rect, theme::RADIUS_CONTROL, 0.0);
     // Le fil relie les commits ; il s'arrête au dernier lu.
     let x = rect.left() + 18.0;
     let dot = egui::pos2(x, rect.top() + 17.0);
@@ -430,9 +415,7 @@ fn commit_row(
         palette.ink_soft,
     );
     let font = egui::FontId::new(14.0, theme::medium());
-    let title = WidgetText::from(&entry.title);
-    let width = right - inner.left();
-    let title = title.into_galley(ui, Some(TextWrapMode::Truncate), width, font);
+    let title = widgets::elided_line(ui, &entry.title, right - inner.left(), font);
     ui.painter().galley(inner.min, title, palette.ink);
     ui.painter().text(
         inner.left_bottom(),
@@ -468,7 +451,7 @@ mod tests {
         panic!("timeout");
     }
 
-    fn groups(history: &History) -> &[Group] {
+    fn groups(history: &History) -> &[SystemChanges] {
         let opened = history.opened.as_ref().unwrap();
         opened.groups.as_deref().unwrap()
     }
@@ -523,7 +506,7 @@ mod tests {
         assert_eq!(history.entries[0].title, "Renommage");
         assert!(history.entries[1].title.contains("Ancien"));
         assert!(history.complete && !history.reading);
-        history.open(1, Lang::Fr, wake());
+        history.open_commit(1, Lang::Fr, wake());
         wait(&mut history, Lang::Fr);
         assert!(groups(&history)[0].lines[0].title.contains("Ancien"));
     }
@@ -539,7 +522,7 @@ mod tests {
         let mut history = History::new();
         history.receive(renamed(), Lang::En, wake());
         assert!(!wait(&mut history, Lang::En));
-        history.open(1, Lang::En, wake());
+        history.open_commit(1, Lang::En, wake());
         assert!(!wait(&mut history, Lang::En));
         let english = groups(&history)[0].lines[0].title.clone();
         // Ce qui est affiché aussi : la liste est à relire, le détail se décrit à nouveau.
@@ -588,7 +571,7 @@ mod tests {
         wait(&mut history, Lang::Fr);
         assert_eq!(history.entries.len(), 1);
         assert!(history.damaged && history.complete);
-        history.open(0, Lang::Fr, wake());
+        history.open_commit(0, Lang::Fr, wake());
         wait(&mut history, Lang::Fr);
         assert!(!groups(&history).is_empty());
     }

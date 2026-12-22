@@ -61,10 +61,10 @@ impl AiLink {
     /// tromper ce terminal : le nom d'un projet reçu d'ailleurs ne doit rien pouvoir exécuter.
     pub fn claude_code_command(&self) -> Option<String> {
         let words = || std::iter::once(&self.server).chain(&self.args);
-        if words().any(|word| word.chars().any(is_unsafe)) {
+        if words().any(|word| word.chars().any(is_unsafe_in_terminal)) {
             return None;
         }
-        let quoted: Vec<_> = words().map(|w| quote(w)).collect();
+        let quoted: Vec<_> = words().map(|w| quote_for_terminal(w)).collect();
         // Cité aussi : PowerShell garderait pour lui un `--` nu.
         Some(format!(
             "claude mcp add archibald '--' {}",
@@ -84,14 +84,14 @@ impl AiLink {
 /// Caractères refusés même entre apostrophes. `claude` peut être un script que PowerShell confie à
 /// `cmd`, où `%` et `&` gardent leur sens ; et la commande peut être collée dans un autre terminal
 /// que celui annoncé.
-fn is_unsafe(c: char) -> bool {
+fn is_unsafe_in_terminal(c: char) -> bool {
     let anywhere = c.is_control() || "$`%\"“”„‟".contains(c);
     anywhere || cfg!(windows) && "&^|<>".contains(c)
 }
 
 /// Entre apostrophes, rien n'est interprété. PowerShell accepte aussi les apostrophes
 /// typographiques comme délimiteurs : toutes se doublent.
-fn quote(word: &str) -> String {
+fn quote_for_terminal(word: &str) -> String {
     let mut out = String::from("'");
     for c in word.chars() {
         match c {
@@ -109,18 +109,18 @@ fn url_without_password(config: &PostgresConfig) -> String {
     let host = if config.host.contains(':') {
         format!("[{}]", config.host)
     } else {
-        encode(&config.host)
+        percent_encode(&config.host)
     };
     format!(
         "postgres://{}@{host}:{}/{}?sslmode={}",
-        encode(&config.user),
+        percent_encode(&config.user),
         config.port,
-        encode(&config.database),
+        percent_encode(&config.database),
         if config.tls { "require" } else { "disable" },
     )
 }
 
-fn encode(text: &str) -> String {
+fn percent_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {

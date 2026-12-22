@@ -1,9 +1,9 @@
 //! Barre du haut : où l'on est, et les actions principales. Le reste est dans le menu « ⋯ ».
 
-use crate::motion;
 use crate::{
     action::{Action, PickerPurpose},
     icons::Icon,
+    motion,
     session::Session,
     settings::{
         Effects, LiveChanges, Motion, Settings, ThemeChoice, UI_SCALES, VOLUMES, Wheel,
@@ -14,15 +14,14 @@ use crate::{
 };
 use archibald_canvas::{
     DraggedNodes, NewNode, creatable, move_into,
-    theme::{self, Palette, motion::QUICK},
+    theme::{self, Palette},
 };
 use archibald_core::{ClassKind, EntityId, Project, SystemId, SystemKind};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
 use archibald_sound::Timbre;
 use egui::{
-    Align, FontId, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, WidgetText, pos2,
-    vec2,
+    Align, FontId, Layout, Rect, Role, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 
 pub const HEIGHT: f32 = 56.0;
@@ -77,11 +76,11 @@ impl TopBar<'_> {
                 ui.add_space(14.0);
             }
             let room = ui.available_rect_before_wrap();
-            self.breadcrumb(ui, palette, room, out);
+            self.show_breadcrumb(ui, palette, room, out);
         });
         ui.scope_builder(UiBuilder::new().max_rect(actions).layout(layout), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            self.actions(ui, palette, compact, out);
+            self.show_actions(ui, palette, compact, out);
             let used = ui.min_rect().right() - actions.left();
             if (used - width).abs() > 0.5 {
                 ui.data_mut(|d| d.insert_temp(id, used));
@@ -93,7 +92,7 @@ impl TopBar<'_> {
     /// Le chemin du système ouvert, en pastille : chaque ancêtre est un segment, celui qu'on
     /// regarde est une carte blanche posée dessus. Des nœuds tirés du graphe et lâchés sur un
     /// ancêtre y remontent.
-    fn breadcrumb(&self, ui: &mut Ui, palette: &Palette, room: Rect, out: &mut Vec<Action>) {
+    fn show_breadcrumb(&self, ui: &mut Ui, palette: &Palette, room: Rect, out: &mut Vec<Action>) {
         let project = self.project;
         let mut path: Vec<_> = project
             .ancestors_or_self(self.graph)
@@ -180,7 +179,7 @@ impl TopBar<'_> {
             };
             let rect = Rect::from_min_size(pos2(x, track.top() + INSET), vec2(width, height));
             x += width;
-            let response = crumb(ui, rect, name, &galleys[index], current, palette);
+            let response = breadcrumb_segment(ui, rect, name, &galleys[index], current, palette);
             if !current && let Some(dragged) = response.dnd_release_payload::<DraggedNodes>() {
                 out.push(Action::Execute(move_into(project, &dragged.0, *id)));
             }
@@ -194,38 +193,36 @@ impl TopBar<'_> {
         }
     }
 
-    fn actions(&self, ui: &mut Ui, palette: &Palette, compact: bool, out: &mut Vec<Action>) {
+    /// Bouton d'une action principale, son raccourci en infobulle. Vrai s'il vient d'être pressé.
+    fn action_button(
+        &self,
+        ui: &mut Ui,
+        compact: bool,
+        (look, icon): (Look, Icon),
+        (name, shortcut): (&'static str, &'static str),
+    ) -> bool {
+        let text = self.lang.tr(name);
+        let response = widgets::button_with(ui, look, Some(icon), text, compact);
+        let shortcut = keys(ui.ctx(), self.lang, shortcut);
+        response.on_hover_text(shortcut).clicked()
+    }
+
+    fn show_actions(&self, ui: &mut Ui, palette: &Palette, compact: bool, out: &mut Vec<Action>) {
         let tr = |key| self.lang.tr(key);
-        let mut main = |ui: &mut Ui, look, icon, name, shortcut, action| {
-            let response = widgets::button_with(ui, look, Some(icon), tr(name), compact);
-            if response
-                .on_hover_text(keys(ui.ctx(), self.lang, shortcut))
-                .clicked()
-            {
-                out.push(action);
-            }
+        // Dans une transaction, l'action principale est de la relire.
+        let look = if self.session.transaction().is_some() {
+            Look::Outline
+        } else {
+            Look::Accent
         };
-        main(
-            ui,
-            // Dans une transaction, l'action principale est de la relire.
-            if self.session.transaction().is_some() {
-                Look::Outline
-            } else {
-                Look::Accent
-            },
-            Icon::System,
-            "bar.new_system",
-            "keys.new_system",
-            Action::NewSystem,
-        );
-        main(
-            ui,
-            Look::Outline,
-            Icon::Class,
-            "bar.new_class",
-            "keys.new_class",
-            Action::NewClass,
-        );
+        let names = ("bar.new_system", "keys.new_system");
+        if self.action_button(ui, compact, (look, Icon::System), names) {
+            out.push(Action::NewSystem);
+        }
+        let names = ("bar.new_class", "keys.new_class");
+        if self.action_button(ui, compact, (Look::Outline, Icon::Class), names) {
+            out.push(Action::NewClass);
+        }
         self.new_node_menu(ui, out);
         separator(ui, palette);
         for (icon, name, shortcut, enabled, action) in [
@@ -268,23 +265,10 @@ impl TopBar<'_> {
         }
         separator(ui, palette);
         self.refresh_button(ui, palette, compact, out);
-        let mut main = |ui: &mut Ui, look, icon, name, shortcut, action| {
-            let response = widgets::button_with(ui, look, Some(icon), tr(name), compact);
-            if response
-                .on_hover_text(keys(ui.ctx(), self.lang, shortcut))
-                .clicked()
-            {
-                out.push(action);
-            }
-        };
-        main(
-            ui,
-            Look::Ink,
-            Icon::Export,
-            "bar.export",
-            "keys.export",
-            Action::ShowExport,
-        );
+        let names = ("bar.export", "keys.export");
+        if self.action_button(ui, compact, (Look::Ink, Icon::Export), names) {
+            out.push(Action::ShowExport);
+        }
         let inspector = if self.inspector_open {
             "bar.hide_inspector"
         } else {
@@ -293,7 +277,7 @@ impl TopBar<'_> {
         if widgets::icon_button(ui, Icon::Inspector, tr(inspector)).clicked() {
             out.push(Action::ToggleInspector);
         }
-        widgets::more_menu(ui, tr("bar.more"), |ui| self.menu(ui, out));
+        widgets::more_menu(ui, tr("bar.more"), |ui| self.show_more_menu(ui, out));
     }
 
     /// Les autres genres de nœuds permis dans le graphe ouvert : la liste, l'ordre et les mots du
@@ -380,7 +364,7 @@ impl TopBar<'_> {
         }
     }
 
-    fn menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {
+    fn show_more_menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {
         let tr = |key| self.lang.tr(key);
         if widgets::menu_item(ui, tr("bar.project_settings"), None, true) {
             out.push(Action::Reveal(EntityId::System(
@@ -414,7 +398,7 @@ impl TopBar<'_> {
 }
 
 /// Un segment du fil d'Ariane.
-fn crumb(
+fn breadcrumb_segment(
     ui: &mut Ui,
     rect: Rect,
     name: &str,
@@ -427,12 +411,7 @@ fn crumb(
     let radius = theme::RADIUS_CONTROL - 2;
     // Des nœuds tirés du graphe passent au-dessus : ce segment peut les recevoir.
     let target = !current && response.dnd_hover_payload::<DraggedNodes>().is_some();
-    let hover = motion::toggle(
-        ui.ctx(),
-        response.id.with("hover"),
-        response.hovered(),
-        QUICK,
-    );
+    let hover = motion::hover_progress(&response);
     if current {
         // Où l'on est : une carte posée sur la pastille.
         ui.painter()
@@ -467,14 +446,9 @@ fn crumb(
             .first()
             .map(|s| s.format.font_id.clone());
         let font = font.unwrap_or_default();
-        let wrapped = WidgetText::from(name).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            text.width(),
-            font,
-        );
+        let elided = widgets::elided_line(ui, name, text.width(), font);
         response.clone().on_hover_text(name);
-        wrapped
+        elided
     } else {
         galley.clone()
     };
@@ -489,6 +463,37 @@ fn separator(ui: &mut Ui, palette: &Palette) {
     ui.painter().vline(rect.center().x, rect.y_range(), stroke);
 }
 
+/// Un choix exclusif en entrées de menu ; renvoie celle qu'on vient de choisir.
+fn show_choices<T: PartialEq, S: AsRef<str>>(
+    ui: &mut Ui,
+    current: &T,
+    options: impl IntoIterator<Item = (T, S)>,
+) -> Option<T> {
+    let mut chosen = None;
+    for (value, text) in options {
+        if widgets::menu_choice(ui, text.as_ref(), value == *current) {
+            chosen = Some(value);
+        }
+    }
+    chosen
+}
+
+/// Choix sans effet tant que les animations sont réduites : `reduced` dit alors pourquoi, sinon
+/// choisir sans rien voir changer passerait pour une panne.
+fn show_motion_choices<T: PartialEq, S: AsRef<str>>(
+    ui: &mut Ui,
+    motion: Motion,
+    reduced: &str,
+    current: &T,
+    options: impl IntoIterator<Item = (T, S)>,
+) -> Option<T> {
+    if !motion.is_on() {
+        widgets::menu_heading(ui, reduced);
+    }
+    ui.add_enabled_ui(motion.is_on(), |ui| show_choices(ui, current, options))
+        .inner
+}
+
 /// Thème, langue, taille de l'interface, animations, effets, changements en direct, sons et molette.
 pub fn preferences_menu(
     ui: &mut Ui,
@@ -497,70 +502,36 @@ pub fn preferences_menu(
     versions: bool,
     out: &mut Vec<Action>,
 ) {
+    let percent = |n: &str| lang.tr_with("block.percent", &[("n", n)]);
     ui.menu_button(lang.tr("app.theme"), |ui| {
-        for theme in ThemeChoice::ALL {
-            let selected = settings.theme == theme;
-            if widgets::menu_choice(ui, lang.tr(theme.label_key()), selected) {
-                out.push(Action::SetTheme(theme));
-            }
-        }
+        let themes = ThemeChoice::ALL.map(|t| (t, lang.tr(t.label_key())));
+        out.extend(show_choices(ui, &settings.theme, themes).map(Action::SetTheme));
     });
     ui.menu_button(lang.tr("app.language"), |ui| {
         let system = lang.tr_with("app.lang_system", &[("name", system_lang().native_name())]);
-        if widgets::menu_choice(ui, &system, settings.lang.is_none()) {
-            out.push(Action::SetLang(None));
-        }
-        for choice in Lang::ALL {
-            let selected = settings.lang == Some(choice);
-            if widgets::menu_choice(ui, choice.native_name(), selected) {
-                out.push(Action::SetLang(Some(choice)));
-            }
-        }
+        let langs = Lang::ALL.map(|l| (Some(l), l.native_name().to_owned()));
+        let langs = std::iter::once((None, system)).chain(langs);
+        out.extend(show_choices(ui, &settings.lang, langs).map(Action::SetLang));
     });
     ui.menu_button(lang.tr("app.ui_scale"), |ui| {
-        for scale in UI_SCALES {
-            let text = lang.tr_with("block.percent", &[("n", &scale.to_string())]);
-            if widgets::menu_choice(ui, &text, settings.ui_scale == scale) {
-                out.push(Action::SetUiScale(scale));
-            }
-        }
+        let scales = UI_SCALES.map(|scale| (scale, percent(&scale.to_string())));
+        out.extend(show_choices(ui, &settings.ui_scale, scales).map(Action::SetUiScale));
     });
     ui.menu_button(lang.tr("app.motion"), |ui| {
-        for motion in Motion::ALL {
-            let selected = settings.motion == motion;
-            if widgets::menu_choice(ui, lang.tr(motion.label_key()), selected) {
-                out.push(Action::SetMotion(motion));
-            }
-        }
+        let motions = Motion::ALL.map(|m| (m, lang.tr(m.label_key())));
+        out.extend(show_choices(ui, &settings.motion, motions).map(Action::SetMotion));
     });
     ui.menu_button(lang.tr("app.effects"), |ui| {
-        let on = settings.motion.is_on();
-        if !on {
-            // Sinon, choisir « Généreux » sans rien voir changer passerait pour une panne.
-            widgets::menu_heading(ui, lang.tr("app.effects_reduced"));
-        }
-        ui.add_enabled_ui(on, |ui| {
-            for effects in Effects::ALL {
-                let selected = settings.effects == effects;
-                if widgets::menu_choice(ui, lang.tr(effects.label_key()), selected) {
-                    out.push(Action::SetEffects(effects));
-                }
-            }
-        });
+        let reduced = lang.tr("app.effects_reduced");
+        let effects = Effects::ALL.map(|e| (e, lang.tr(e.label_key())));
+        let chosen = show_motion_choices(ui, settings.motion, reduced, &settings.effects, effects);
+        out.extend(chosen.map(Action::SetEffects));
     });
     ui.menu_button(lang.tr("app.live"), |ui| {
-        let on = settings.motion.is_on();
-        if !on {
-            widgets::menu_heading(ui, lang.tr("app.live_reduced"));
-        }
-        ui.add_enabled_ui(on, |ui| {
-            for live in LiveChanges::ALL {
-                let selected = settings.live == live;
-                if widgets::menu_choice(ui, lang.tr(live.label_key()), selected) {
-                    out.push(Action::SetLive(live));
-                }
-            }
-        });
+        let reduced = lang.tr("app.live_reduced");
+        let lives = LiveChanges::ALL.map(|l| (l, lang.tr(l.label_key())));
+        let chosen = show_motion_choices(ui, settings.motion, reduced, &settings.live, lives);
+        out.extend(chosen.map(Action::SetLive));
         ui.separator();
         let follows = settings.follow_ai;
         if widgets::menu_choice(ui, lang.tr("app.follow_ai"), follows) {
@@ -568,35 +539,22 @@ pub fn preferences_menu(
         }
     });
     ui.menu_button(lang.tr("app.sounds"), |ui| {
-        if widgets::menu_choice(ui, lang.tr("app.sounds_off"), !settings.sound) {
-            out.push(Action::SetVolume(None));
-        }
-        for volume in VOLUMES {
-            let text = lang.tr_with("block.percent", &[("n", &volume.to_string())]);
-            let selected = settings.sound && settings.volume == volume;
-            if widgets::menu_choice(ui, &text, selected) {
-                out.push(Action::SetVolume(Some(volume)));
-            }
-        }
+        let volumes = VOLUMES.map(|volume| (Some(volume), percent(&volume.to_string())));
+        let off = (None, lang.tr("app.sounds_off").to_owned());
+        let current = settings.sound.then_some(settings.volume);
+        let chosen = show_choices(ui, &current, std::iter::once(off).chain(volumes));
+        out.extend(chosen.map(Action::SetVolume));
         ui.separator();
         widgets::menu_heading(ui, lang.tr("app.timbre"));
         // Son coupé, un timbre ne se jugerait pas.
         ui.add_enabled_ui(settings.sound, |ui| {
-            for timbre in Timbre::ALL {
-                let selected = settings.timbre == timbre;
-                if widgets::menu_choice(ui, lang.tr(timbre_key(timbre)), selected) {
-                    out.push(Action::SetTimbre(timbre));
-                }
-            }
+            let timbres = Timbre::ALL.map(|t| (t, lang.tr(timbre_key(t))));
+            out.extend(show_choices(ui, &settings.timbre, timbres).map(Action::SetTimbre));
         });
     });
     ui.menu_button(lang.tr("app.wheel"), |ui| {
-        for wheel in Wheel::ALL {
-            let selected = settings.wheel == wheel;
-            if widgets::menu_choice(ui, lang.tr(wheel.label_key()), selected) {
-                out.push(Action::SetWheel(wheel));
-            }
-        }
+        let wheels = Wheel::ALL.map(|w| (w, lang.tr(w.label_key())));
+        out.extend(show_choices(ui, &settings.wheel, wheels).map(Action::SetWheel));
     });
     if versions && widgets::menu_item(ui, lang.tr("versions.menu"), None, true) {
         out.push(Action::ShowVersions);

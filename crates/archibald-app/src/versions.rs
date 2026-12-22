@@ -246,7 +246,7 @@ impl Updates {
         let version = release.version.clone();
         let started = self.spawn(move |source| {
             let result = source.install(&release);
-            vec![Reply::Installed(result), reload(source)]
+            vec![Reply::Installed(result), read_installed(source)]
         });
         if started {
             self.busy = Some(version);
@@ -267,7 +267,7 @@ impl Updates {
                 settings.default = None;
                 let _ = source.save_settings(&settings);
             }
-            vec![Reply::Uninstalled(result), reload(source)]
+            vec![Reply::Uninstalled(result), read_installed(source)]
         });
         if started {
             self.busy = Some(version);
@@ -286,7 +286,7 @@ impl Updates {
         self.offer = None;
     }
 
-    /// Traite ce que les fils ont rapporté.
+    /// Met à jour l'état avec ce que les fils ont rapporté.
     pub fn poll(&mut self) {
         while let Ok(reply) = self.rx.try_recv() {
             match reply {
@@ -307,26 +307,22 @@ impl Updates {
                     }
                 }
                 Reply::Installed(result) => {
-                    self.busy = None;
-                    self.outcome = Some(match result {
-                        Ok(version) => {
-                            self.offer.take_if(|o| o.version == version);
-                            Outcome::Installed(version)
-                        }
-                        Err(error) => Outcome::Failed(error),
-                    });
+                    if let Ok(version) = &result {
+                        self.offer.take_if(|o| o.version == *version);
+                    }
+                    self.finish(result.map(Outcome::Installed));
                 }
-                Reply::Uninstalled(result) => {
-                    self.busy = None;
-                    self.outcome = Some(match result {
-                        Ok(version) => Outcome::Uninstalled(version),
-                        Err(error) => Outcome::Failed(error),
-                    });
-                }
+                Reply::Uninstalled(result) => self.finish(result.map(Outcome::Uninstalled)),
                 Reply::Saved(Err(error)) => self.outcome = Some(Outcome::Failed(error)),
                 Reply::Saved(Ok(())) => {}
             }
         }
+    }
+
+    /// L'installation ou le retrait en cours est terminé.
+    fn finish(&mut self, result: Result<Outcome, Error>) {
+        self.busy = None;
+        self.outcome = Some(result.unwrap_or_else(Outcome::Failed));
     }
 
     /// Versions publiées pas encore installées, de la plus récente à la plus ancienne.
@@ -341,7 +337,7 @@ impl Updates {
     }
 }
 
-fn reload(source: &dyn Versions) -> Reply {
+fn read_installed(source: &dyn Versions) -> Reply {
     Reply::Loaded {
         installed: source.installed().unwrap_or_default(),
         settings: source.settings(),

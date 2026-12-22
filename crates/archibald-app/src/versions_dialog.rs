@@ -16,12 +16,12 @@ pub fn show(ctx: &Context, updates: &Updates, lang: Lang, out: &mut Vec<Action>)
     let title = lang.tr("versions.title");
     let close = lang.tr("app.close");
     let ((), closed) = dialog::show(ctx, "versions", title, close, 520.0, |ui, _| {
-        content(ui, updates, lang, out);
+        show_content(ui, updates, lang, out);
     });
     closed
 }
 
-fn content(ui: &mut Ui, updates: &Updates, lang: Lang, out: &mut Vec<Action>) {
+fn show_content(ui: &mut Ui, updates: &Updates, lang: Lang, out: &mut Vec<Action>) {
     if !updates.loaded {
         widgets::busy(ui, lang.tr("versions.loading"));
         return;
@@ -33,7 +33,9 @@ fn content(ui: &mut Ui, updates: &Updates, lang: Lang, out: &mut Vec<Action>) {
     }
     let mut newest = updates.settings.default.is_none();
     if widgets::checkbox(ui, &mut newest, lang.tr("versions.newest_default")).changed() {
-        out.push(Action::SetDefaultVersion((!newest).then(current).flatten()));
+        out.push(Action::SetDefaultVersion(
+            (!newest).then(current_version).flatten(),
+        ));
     }
 
     widgets::section(ui, lang.tr("versions.installed"));
@@ -49,7 +51,7 @@ fn content(ui: &mut Ui, updates: &Updates, lang: Lang, out: &mut Vec<Action>) {
             Some(default) => default == version,
             None => Some(version) == newest_installed,
         };
-        row(
+        version_row(
             ui,
             |ui| {
                 ui.label(&text);
@@ -92,7 +94,7 @@ fn content(ui: &mut Ui, updates: &Updates, lang: Lang, out: &mut Vec<Action>) {
             }
             for release in installable {
                 let text = release.version.to_string();
-                row(
+                version_row(
                     ui,
                     |ui| {
                         ui.label(&text);
@@ -118,12 +120,12 @@ fn content(ui: &mut Ui, updates: &Updates, lang: Lang, out: &mut Vec<Action>) {
     }
 
     ui.add_space(12.0);
-    status(ui, updates, lang);
+    show_status(ui, updates, lang);
     widgets::hint(ui, lang.tr("versions.help"));
 }
 
 /// Une ligne : à gauche le numéro et ses marques, à droite les boutons.
-fn row(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+fn version_row(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), widgets::CONTROL + 6.0),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -135,30 +137,27 @@ fn row(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
 }
 
 /// Ce qui se passe, ou vient de se passer : installation en cours, faite, ou échouée.
-pub fn status(ui: &mut Ui, updates: &Updates, lang: Lang) {
+fn show_status(ui: &mut Ui, updates: &Updates, lang: Lang) {
     if let Some(version) = &updates.busy {
-        let text = lang.tr_with("versions.working", &[("version", &version.to_string())]);
-        widgets::busy(ui, &text);
+        widgets::busy(ui, &version_text(lang, "versions.working", version));
         return;
     }
-    match &updates.outcome {
-        Some(Outcome::Installed(version)) => {
-            let text = lang.tr_with(
-                "versions.installed_done",
-                &[("version", &version.to_string())],
-            );
-            ui.add(Label::new(text).wrap());
-        }
+    let text = match &updates.outcome {
+        Some(Outcome::Installed(version)) => version_text(lang, "versions.installed_done", version),
         Some(Outcome::Uninstalled(version)) => {
-            let text = lang.tr_with(
-                "versions.uninstalled_done",
-                &[("version", &version.to_string())],
-            );
-            ui.add(Label::new(text).wrap());
+            version_text(lang, "versions.uninstalled_done", version)
         }
-        Some(Outcome::Failed(error)) => widgets::alert(ui, &error.describe(lang)),
-        None => {}
-    }
+        Some(Outcome::Failed(error)) => {
+            widgets::alert(ui, &error.describe(lang));
+            return;
+        }
+        None => return,
+    };
+    ui.add(Label::new(text).wrap());
+}
+
+fn version_text(lang: Lang, key: &'static str, version: &Version) -> String {
+    lang.tr_with(key, &[("version", &version.to_string())])
 }
 
 /// La ligne du pied de l'accueil : une nouvelle version, son installation, ou rien.
@@ -174,15 +173,14 @@ pub fn footer_line(ui: &mut Ui, updates: &Updates, lang: Lang, out: &mut Vec<Act
         ui.separator();
     }
     if let Some(version) = &updates.busy {
-        let text = lang.tr_with("versions.working", &[("version", &version.to_string())]);
+        let text = version_text(lang, "versions.working", version);
         ui.label(widgets::small(ui, text));
         return;
     }
     if let Some(offer) = &updates.offer {
-        let version = offer.version.to_string();
-        let text = lang.tr_with("versions.available", &[("version", &version)]);
+        let text = version_text(lang, "versions.available", &offer.version);
         ui.label(widgets::small(ui, text));
-        let install = lang.tr_with("versions.install", &[("version", &version)]);
+        let install = version_text(lang, "versions.install", &offer.version);
         if widgets::button(ui, Look::Outline, None, &install).clicked() {
             out.push(Action::InstallVersion(offer.version.clone()));
         }
@@ -193,10 +191,7 @@ pub fn footer_line(ui: &mut Ui, updates: &Updates, lang: Lang, out: &mut Vec<Act
     }
     match &updates.outcome {
         Some(Outcome::Installed(version)) => {
-            let text = lang.tr_with(
-                "versions.installed_done",
-                &[("version", &version.to_string())],
-            );
+            let text = version_text(lang, "versions.installed_done", version);
             ui.label(widgets::small(ui, text));
         }
         Some(Outcome::Failed(error)) => {
@@ -207,6 +202,6 @@ pub fn footer_line(ui: &mut Ui, updates: &Updates, lang: Lang, out: &mut Vec<Act
     }
 }
 
-fn current() -> Option<Version> {
+fn current_version() -> Option<Version> {
     Version::parse(CURRENT).ok()
 }
