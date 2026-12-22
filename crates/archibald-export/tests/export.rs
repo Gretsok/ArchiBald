@@ -535,6 +535,14 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
         DiagnosticKind::DependencyCycle {
             systems: vec![r.catalog, r.payment],
         },
+        DiagnosticKind::MissingIo,
+        DiagnosticKind::MissingSchedule,
+        DiagnosticKind::MissingRoute,
+        DiagnosticKind::EmptyEnumeration,
+        DiagnosticKind::EntryPointOutsideApplication,
+        DiagnosticKind::LinkOutsideProject {
+            link: ContextLinkId(uuid(500)),
+        },
     ];
     let targets = [
         EntityId::System(r.catalog),
@@ -547,6 +555,7 @@ fn describe_covers_every_kind_without_leaking_placeholders() {
         EntityId::MetadataField(MetadataFieldId(uuid(110))),
         EntityId::MetadataValue(r.catalog, MetadataFieldId(uuid(110))),
         EntityId::System(SystemId(uuid(404))),
+        EntityId::IoValue(IoValueId(uuid(404))),
     ];
     for lang in Lang::ALL {
         for kind in &kinds {

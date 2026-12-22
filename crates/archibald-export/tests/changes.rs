@@ -287,3 +287,186 @@ fn conflict_text_explains_a_hierarchy_too_deep() {
         assert!(reason.contains(&MAX_DEPTH.to_string()), "{reason}");
     }
 }
+
+// --- Genres, entrées et sorties, notes, liens ---
+
+/// Un endpoint HTTP sous Catalogue, avec une entrée et une sortie.
+fn endpoint(b: &Base) -> (Vec<Entity>, System) {
+    let mut s = System::new(Some(b.shop.id), "Lister", Position::default());
+    s.kind = SystemKind::HttpEndpoint;
+    s.http_method = HttpMethod::Get;
+    s.route = "/produits".into();
+    let value = |name: &str, direction| IoValue {
+        id: IoValueId::new(),
+        owner: s.id,
+        direction,
+        name: name.into(),
+        description: String::new(),
+        comment: String::new(),
+        spec: TypeSpec::default(),
+        order: 0,
+    };
+    let entities = vec![
+        s.clone().into(),
+        value("filtre", IoDirection::Input).into(),
+        value("page", IoDirection::Input).into(),
+        value("produits", IoDirection::Output).into(),
+    ];
+    (entities, s)
+}
+
+#[test]
+fn a_node_is_titled_by_its_kind_and_folds_its_inputs_and_outputs() {
+    let b = base();
+    let (entities, _) = endpoint(&b);
+    let before = project(&b, vec![]);
+    let after = project(&b, entities.clone());
+    let lines = describe_changes(&before, &after, &created(&entities), Lang::Fr);
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert_eq!(
+        lines[0].title,
+        "Endpoint HTTP Boutique / Catalogue / Lister"
+    );
+    let find = |label: &str| {
+        let found = lines[0].details.iter().find(|d| d.label == label);
+        found.expect(label).after.clone()
+    };
+    assert_eq!(find("Entrées").as_deref(), Some("filtre, page"));
+    assert_eq!(find("Sorties").as_deref(), Some("produits"));
+    assert_eq!(
+        summarize(&before, &after, &created(&entities), Lang::Fr),
+        "Ajout de l'endpoint HTTP Lister, de 2 entrées et de la sortie produits"
+    );
+    // Seule, une entrée garde sa ligne, titrée par son sens.
+    let alone = created(&entities[1..2]);
+    let lines = describe_changes(&after, &after, &alone, Lang::En);
+    assert_eq!(
+        lines[0].title,
+        "Input Boutique / Catalogue / Lister / filtre"
+    );
+}
+
+#[test]
+fn every_new_field_has_its_own_label() {
+    let b = base();
+    let mut after = b.shop.clone();
+    after.kind = SystemKind::Task;
+    after.comment = "Lancée par l'ordonnanceur.".into();
+    after.schedule = "Chaque nuit".into();
+    after.recurrence = "Toutes les heures".into();
+    after.input = "Rien".into();
+    after.output = "Un rapport".into();
+    after.links = vec![ContextLink {
+        id: ContextLinkId::new(),
+        kind: LinkKind::Url,
+        target: "https://exemple.org".into(),
+        label: "Doc".into(),
+    }];
+    let p = project(&b, vec![]);
+    let changes = ChangeSet(vec![Change::updated(b.shop.clone(), after.clone())]);
+    let lines = describe_changes(&p, &p, &changes, Lang::En);
+    let details: Vec<_> = lines[0]
+        .details
+        .iter()
+        .map(|d| (d.label.as_str(), d.before.as_deref(), d.after.as_deref()))
+        .collect();
+    assert_eq!(
+        details,
+        vec![
+            ("Kind", Some("System"), Some("Task")),
+            ("Comment", None, Some("Lancée par l'ordonnanceur.")),
+            ("Context links", None, Some("Doc (https://exemple.org)")),
+            ("Input", None, Some("Rien")),
+            ("Output", None, Some("Un rapport")),
+            ("Schedule", None, Some("Chaque nuit")),
+            ("Repeats", None, Some("Toutes les heures")),
+        ]
+    );
+    let mut http = b.shop.clone();
+    http.kind = SystemKind::HttpEndpoint;
+    http.http_method = HttpMethod::Delete;
+    http.route = "/x".into();
+    let changes = ChangeSet(vec![Change::updated(b.shop.clone(), http)]);
+    let lines = describe_changes(&p, &p, &changes, Lang::Fr);
+    let labels: Vec<_> = lines[0]
+        .details
+        .iter()
+        .map(|d| (d.label.as_str(), d.after.as_deref()))
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            ("Genre", Some("Endpoint HTTP")),
+            ("Méthode HTTP", Some("DELETE")),
+            ("Route", Some("/x")),
+        ]
+    );
+}
+
+#[test]
+fn the_kind_of_a_class_is_not_called_a_field_type() {
+    let b = base();
+    let class = Class::new(b.shop.id, "Statut", Position::default());
+    let mut enumeration = class.clone();
+    enumeration.kind = ClassKind::Enumeration;
+    let p = project(&b, vec![class.clone().into()]);
+    let changes = ChangeSet(vec![Change::updated(class.clone(), enumeration.clone())]);
+    let lines = describe_changes(&p, &p, &changes, Lang::Fr);
+    assert_eq!(lines[0].title, "Énumération Boutique / Catalogue / Statut");
+    assert_eq!(lines[0].details[0].label, "Genre");
+    assert_eq!(lines[0].details[0].before.as_deref(), Some("Classe"));
+    assert_eq!(lines[0].details[0].after.as_deref(), Some("Énumération"));
+    let conflict = Conflict {
+        entity: EntityId::Class(class.id),
+        kind: ConflictKind::BothChanged(vec![Field::Kind]),
+        base: Some(class.clone().into()),
+        target: Some(enumeration.into()),
+        incoming: Some(
+            Class {
+                kind: ClassKind::Struct,
+                ..class
+            }
+            .into(),
+        ),
+    };
+    let text = describe_conflict(&p, &conflict, Lang::En);
+    assert_eq!(text.reason, "Both versions changed: Kind");
+    assert_eq!(text.main, "Kind: Enumeration");
+    assert_eq!(text.incoming, "Kind: Structure");
+    // Le type d'un champ de métadonnées garde son nom.
+    let field = MetadataField {
+        id: MetadataFieldId::new(),
+        owner: b.root.id,
+        name: "Langage".into(),
+        description: String::new(),
+        kind: MetadataKind::FreeText,
+        scope: MetadataScope::Descendants,
+        required: false,
+        order: 0,
+    };
+    let mut choice = field.clone();
+    choice.kind = MetadataKind::Enumeration(vec![]);
+    let changes = ChangeSet(vec![Change::updated(field, choice)]);
+    let lines = describe_changes(&p, &p, &changes, Lang::En);
+    assert_eq!(lines[0].details[0].label, "Field type");
+}
+
+#[test]
+fn a_reference_is_named_after_its_target() {
+    let b = base();
+    let mut reference = System::new(Some(b.root.id), "", Position::default());
+    reference.kind = SystemKind::Reference;
+    reference.target = Some(b.shop.id);
+    let before = project(&b, vec![]);
+    let after = project(&b, vec![reference.clone().into()]);
+    let changes = created(&[reference.into()]);
+    let lines = describe_changes(&before, &after, &changes, Lang::Fr);
+    assert_eq!(
+        lines[0].title,
+        "Référence Boutique / → Boutique / Catalogue"
+    );
+    assert_eq!(
+        summarize(&before, &after, &changes, Lang::Fr),
+        "Ajout de la référence → Boutique / Catalogue"
+    );
+}

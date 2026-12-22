@@ -3,10 +3,12 @@
 use crate::names::{Names, one_line, visible};
 use crate::view::*;
 use archibald_core::{
-    Class, Dependency, DiagnosticKind, EntityId, MetadataField, Method, Passing, Project, System,
-    SystemId, TypeSpec,
+    Class, ClassKind, ContextLink, Dependency, DiagnosticKind, EntityId, IoDirection, LinkKind,
+    MetadataField, Method, Passing, Project, System, SystemId, SystemKind, TypeRef, TypeSpec,
 };
 use archibald_i18n::Lang;
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 // --- Échappement ---
 
@@ -139,27 +141,45 @@ struct Renderer<'a> {
     scope: SystemId,
     names: Names<'a>,
     dependencies: Dependencies<'a>,
+    /// Lignes du mode d'emploi dont le document a besoin : seules celles-là sont écrites.
+    guides: RefCell<HashSet<&'static str>>,
 }
 
+/// Lignes du mode d'emploi propres à certains éléments, dans l'ordre où il les donne.
+const OPTIONAL_GUIDES: [&str; 10] = [
+    "export.guide_application",
+    "export.guide_external",
+    "export.guide_action",
+    "export.guide_entry_points",
+    "export.guide_reference",
+    "export.guide_structure",
+    "export.guide_enumeration",
+    "export.guide_collections",
+    "export.guide_notes",
+    "export.guide_links",
+];
+
 pub(crate) fn render(project: &Project, scope: SystemId, lang: Lang) -> String {
-    let scope = if project.system(scope).is_some() {
-        scope
-    } else {
-        project.root()
-    };
+    let scope = effective_scope(project, scope);
     let r = Renderer {
         project,
         lang,
         scope,
         names: Names::new(project, lang),
         dependencies: Dependencies::of(project),
+        guides: RefCell::default(),
     };
     let mut blocks = Vec::new();
     r.overview(scope, &mut blocks);
+    r.entry_points(scope, &mut blocks);
     r.issues(scope, &mut blocks);
     r.context(scope, &mut blocks);
     for system in subtree(project, scope) {
-        r.system(system, &mut blocks);
+        // Une action se lit dans la section de son système ; une référence renvoie à sa cible.
+        let nested = system.kind == SystemKind::Action && system.id != scope;
+        if !nested && system.kind != SystemKind::Reference {
+            r.system(system, &mut blocks);
+        }
     }
     // En dernier : le mode d'emploi n'explique que les conventions employées plus bas.
     blocks.insert(0, r.header(scope));
@@ -171,6 +191,46 @@ pub(crate) fn render(project: &Project, scope: SystemId, lang: Lang) -> String {
 impl Renderer<'_> {
     fn t(&self, key: &'static str) -> &'static str {
         self.lang.tr(key)
+    }
+
+    /// Le document emploie une notion que le mode d'emploi doit expliquer.
+    fn uses(&self, guide: &'static str) {
+        self.guides.borrow_mut().insert(guide);
+    }
+
+    /// Ligne du mode d'emploi qui explique un genre de système.
+    fn kind_guide(&self, kind: SystemKind) {
+        let guide = match kind {
+            SystemKind::Standard => return,
+            SystemKind::Application => "export.guide_application",
+            SystemKind::External => "export.guide_external",
+            SystemKind::Action => "export.guide_action",
+            SystemKind::Task | SystemKind::HttpEndpoint => "export.guide_entry_points",
+            SystemKind::Reference => "export.guide_reference",
+        };
+        self.uses(guide);
+    }
+
+    /// `` `chemin` `` suivi du genre en minuscules, `` `chemin` (application) ``.
+    fn tagged(&self, code: String, kind: SystemKind) -> String {
+        let tag = match kind {
+            SystemKind::Application => "export.tag_application",
+            SystemKind::External => "export.tag_external",
+            SystemKind::Action => "export.tag_action",
+            SystemKind::Task => "export.tag_task",
+            SystemKind::HttpEndpoint => "export.tag_http_endpoint",
+            SystemKind::Standard | SystemKind::Reference => return code,
+        };
+        self.kind_guide(kind);
+        format!("{code} ({})", self.t(tag))
+    }
+
+    /// « renvoi vers `cible` ».
+    fn reference_line(&self, s: &System) -> String {
+        self.kind_guide(SystemKind::Reference);
+        let target = reference_target(s).filter(|t| self.project.system(*t).is_some());
+        let target = target.map_or_else(|| code("?"), |t| self.path_code(t));
+        fill(self.lang, "export.reference_to", &[("target", &target)])
     }
 
     /// « étiquette : valeur », avec la ponctuation de la langue ; sans valeur, l'étiquette seule
@@ -218,13 +278,21 @@ impl Renderer<'_> {
             ("export.guide_types", true),
             ("export.guide_free", true),
             ("export.guide_unknown", true),
+        ];
+        let guides = self.guides.borrow();
+        let optional = OPTIONAL_GUIDES
+            .iter()
+            .map(|key| (*key, guides.contains(key)));
+        let names = [
             ("export.guide_unnamed", used.unnamed.get()),
             ("export.guide_quoted", used.quoted.get()),
             ("export.guide_numbered", used.numbered.get()),
         ];
         // Ces phrases contiennent déjà leur code en ligne : pas d'échappement.
         let items: Vec<_> = guide
-            .iter()
+            .into_iter()
+            .chain(optional)
+            .chain(names)
             .filter(|(_, shown)| *shown)
             .map(|(key, _)| format!("- {}", self.t(key)))
             .collect();
@@ -249,7 +317,13 @@ impl Renderer<'_> {
             let Some(s) = self.project.system(id) else {
                 continue;
             };
-            let mut line = format!("{}- {}", "  ".repeat(depth), code(&self.names.system(id)));
+            let indent = "  ".repeat(depth);
+            if s.kind == SystemKind::Reference {
+                lines.push(format!("{indent}- {}", self.reference_line(s)));
+                continue;
+            }
+            let name = self.tagged(code(&self.names.system(id)), s.kind);
+            let mut line = format!("{indent}- {name}");
             let summary = summary(&s.description);
             if !summary.is_empty() {
                 line.push_str(" — ");
@@ -296,6 +370,14 @@ impl Renderer<'_> {
 
     /// Chemin de ce qui porte un type.
     fn element(&self, id: EntityId) -> Option<String> {
+        if let EntityId::IoValue(id) = id {
+            let v = self.project.io_value(id)?;
+            return Some(format!(
+                "{} / {}",
+                self.names.path(v.owner),
+                self.names.name(&v.name)
+            ));
+        }
         let class = self.project.class(self.project.owning_class(id)?)?;
         let class = self.names.class_path(class);
         let method = |id| {
@@ -338,7 +420,8 @@ impl Renderer<'_> {
         let mut lines = vec![format!("**{}**", self.t("export.context_ancestors"))];
         let mut fields = Vec::new();
         for a in &ancestors {
-            let line = self.described(self.path_code(a.id), &a.description, "  ");
+            let head = self.tagged(self.path_code(a.id), a.kind);
+            let line = self.described(head, &a.description, "  ");
             lines.push(format!("- {line}"));
             lines.extend(self.metadata_lines(a.id, "  ", false));
             if let Some(list) = self.depends_on(a) {
@@ -358,7 +441,7 @@ impl Renderer<'_> {
             .iter()
             .filter(|e| !self.project.is_ancestor_or_self(e.system.id, scope))
             .map(|e| {
-                let path = self.path_code(e.system.id);
+                let path = self.tagged(self.path_code(e.system.id), e.system.kind);
                 format!("- {}", self.described(path, &e.system.description, "  "))
             })
             .collect();
@@ -369,15 +452,251 @@ impl Renderer<'_> {
         for class in externals.iter().flat_map(|e| &e.classes) {
             self.class(&self.names.class_path(class), class, out);
         }
+        // Ce qu'offre un système externe : sans ses actions, le périmètre ne saurait pas l'utiliser.
+        let offered = externals
+            .iter()
+            .filter(|e| e.system.kind == SystemKind::External);
+        for action in offered.flat_map(|e| self.actions_of(e.system.id)) {
+            let heading = format!(
+                "### {} {}",
+                self.t("export.kind_action"),
+                self.path_code(action.id)
+            );
+            self.kind_guide(SystemKind::Action);
+            out.push(heading);
+            self.node_head(action, out);
+        }
+    }
+
+    // --- Points d'entrée ---
+
+    /// Où le programme démarre : chaque application, puis le chemin de ses systèmes jusqu'à ses
+    /// points d'entrée ; à la fin, ceux qu'aucune application ne contient.
+    fn entry_points(&self, scope: SystemId, out: &mut Vec<String>) {
+        let mut groups: Vec<(Option<SystemId>, Vec<SystemId>)> = Vec::new();
+        for s in subtree(self.project, scope) {
+            if !s.kind.is_entry_point() {
+                continue;
+            }
+            let app = application_of(self.project, s.id).map(|a| a.id);
+            match groups.iter_mut().find(|(a, _)| *a == app) {
+                Some((_, ids)) => ids.push(s.id),
+                None => groups.push((app, vec![s.id])),
+            }
+        }
+        if groups.is_empty() {
+            return;
+        }
+        // Hors application en dernier : c'est l'exception.
+        groups.sort_by_key(|(app, _)| app.is_none());
+        self.kind_guide(SystemKind::Task);
+        let mut lines = vec![
+            format!("## {}", self.t("export.entry_points_title")),
+            String::new(),
+        ];
+        for (app, ids) in groups {
+            match app {
+                Some(app) => {
+                    let head = self.tagged(self.path_code(app), SystemKind::Application);
+                    lines.push(format!("- {head}"));
+                    let mut keep = HashSet::new();
+                    for id in &ids {
+                        let chain = self.project.ancestors_or_self(*id);
+                        keep.extend(chain.map(|s| s.id).take_while(|s| *s != app));
+                    }
+                    self.entry_tree(app, &keep, 1, &mut lines);
+                }
+                None => {
+                    lines.push(format!("- {}", self.t("export.entry_points_outside")));
+                    for id in ids {
+                        lines.push(format!("  - {}", self.entry_line(self.path_code(id), id)));
+                    }
+                }
+            }
+        }
+        out.push(lines.join("\n"));
+    }
+
+    /// Branches de `from` qui mènent à un point d'entrée. La profondeur est celle de la hiérarchie,
+    /// bornée par le cœur.
+    fn entry_tree(
+        &self,
+        from: SystemId,
+        keep: &HashSet<SystemId>,
+        depth: usize,
+        lines: &mut Vec<String>,
+    ) {
+        for child in ordered_children(self.project, from) {
+            if !keep.contains(&child.id) {
+                continue;
+            }
+            let indent = "  ".repeat(depth);
+            let name = code(&self.names.system(child.id));
+            if child.kind.is_entry_point() {
+                lines.push(format!("{indent}- {}", self.entry_line(name, child.id)));
+            } else {
+                lines.push(format!("{indent}- {}", self.tagged(name, child.kind)));
+                self.entry_tree(child.id, keep, depth + 1, lines);
+            }
+        }
+    }
+
+    /// `` `nom` (endpoint HTTP) — `POST /route` ``.
+    fn entry_line(&self, name: String, id: SystemId) -> String {
+        let Some(s) = self.project.system(id) else {
+            return name;
+        };
+        let line = self.tagged(name, s.kind);
+        match self.request(s) {
+            Some(request) => format!("{line} — {request}"),
+            None => line,
+        }
+    }
+
+    /// Méthode et route d'un endpoint, en code ; `None` si rien n'est précisé.
+    fn request(&self, s: &System) -> Option<String> {
+        let method = http_method_text(s.http_method);
+        let route = one_line(&s.route);
+        let text = match (method, route.is_empty()) {
+            (None, true) => return None,
+            (Some(m), true) => m.to_owned(),
+            (None, false) => route,
+            (Some(m), false) => format!("{m} {route}"),
+        };
+        Some(code(&text))
     }
 
     // --- Un système ---
 
     fn system(&self, s: &System, out: &mut Vec<String>) {
-        out.push(format!("## {}", self.path_code(s.id)));
+        let path = self.path_code(s.id);
+        let heading = match system_kind_key(s.kind) {
+            Some(kind) => {
+                self.kind_guide(s.kind);
+                format!("## {} {path}", self.t(kind))
+            }
+            None => format!("## {path}"),
+        };
+        self.system_body(s, heading, out);
+    }
+
+    fn actions_of(&self, system: SystemId) -> Vec<&System> {
+        let children = ordered_children(self.project, system).into_iter();
+        children.filter(|c| c.kind == SystemKind::Action).collect()
+    }
+
+    /// Ce qui dit à quoi sert un nœud : description, notes, liens, déclenchement, entrée, sortie.
+    fn node_head(&self, s: &System, out: &mut Vec<String>) {
         if !s.description.trim().is_empty() {
             out.push(quote(&s.description));
         }
+        self.notes_and_links(&s.comment, &s.links, out);
+        if s.kind == SystemKind::Task {
+            let mut lines = Vec::new();
+            for (key, text) in [
+                ("export.trigger_when", &s.schedule),
+                ("export.trigger_repeats", &s.recurrence),
+            ] {
+                if !text.trim().is_empty() {
+                    let value = esc_multiline(text, "  ", false);
+                    lines.push(format!("- {}", self.labeled(self.t(key), &value)));
+                }
+            }
+            if !lines.is_empty() {
+                let title = self.t("export.trigger_title");
+                out.push(format!("**{title}**\n{}", lines.join("\n")));
+            }
+        }
+        if s.kind == SystemKind::HttpEndpoint
+            && let Some(request) = self.request(s)
+        {
+            let title = format!("**{}**", self.t("export.request_label"));
+            out.push(self.labeled(&title, &request));
+        }
+        if s.kind.has_io() {
+            self.io(s, IoDirection::Input, out);
+            self.io(s, IoDirection::Output, out);
+        }
+    }
+
+    /// Entrée ou sortie : le texte de l'auteur, puis les valeurs typées.
+    fn io(&self, s: &System, direction: IoDirection, out: &mut Vec<String>) {
+        let (title, text) = match direction {
+            IoDirection::Input => ("export.input_title", &s.input),
+            IoDirection::Output => ("export.output_title", &s.output),
+        };
+        let values = self.project.io_values(s.id, direction);
+        if text.trim().is_empty() && values.is_empty() {
+            return;
+        }
+        let title = format!("**{}**", self.t(title));
+        let mut block = if text.trim().is_empty() {
+            title
+        } else {
+            self.labeled(&title, &esc_multiline(text, "", false))
+        };
+        // Une feuille n'a pas de classe : ses types sans chemin sont ceux de son système.
+        let owner = s.parent.unwrap_or(s.id);
+        for v in values {
+            let sig = format!(
+                "{}: {}",
+                self.names.name(&v.name),
+                self.type_spec(owner, &v.spec)
+            );
+            block.push('\n');
+            block.push_str(&self.item(&sig, &v.description));
+            block.push_str(&self.note(&v.comment, "  "));
+        }
+        out.push(block);
+    }
+
+    /// Notes de l'auteur en citation, puis liens de contexte.
+    fn notes_and_links(&self, comment: &str, links: &[ContextLink], out: &mut Vec<String>) {
+        if !comment.trim().is_empty() {
+            self.uses("export.guide_notes");
+            out.push(format!(
+                "**{}**\n{}",
+                self.t("export.notes_title"),
+                quote(comment)
+            ));
+        }
+        let links: Vec<_> = links
+            .iter()
+            .filter(|l| !l.target.trim().is_empty() || !l.label.trim().is_empty())
+            .map(|l| {
+                let mut head = code(&l.target);
+                if l.kind == LinkKind::LocalPath {
+                    head.push_str(&format!(" ({})", self.t("export.link_local")));
+                }
+                format!("- {}", self.described(head, &l.label, "  "))
+            })
+            .collect();
+        if !links.is_empty() {
+            self.uses("export.guide_links");
+            out.push(format!(
+                "**{}**\n{}",
+                self.t("export.links_title"),
+                links.join("\n")
+            ));
+        }
+    }
+
+    /// Sous-élément « note : … » d'un membre ; vide sans commentaire.
+    fn note(&self, comment: &str, indent: &str) -> String {
+        if comment.trim().is_empty() {
+            return String::new();
+        }
+        self.uses("export.guide_notes");
+        let text = esc_multiline(comment, &format!("{indent}  "), false);
+        format!(
+            "\n{indent}- {}",
+            self.labeled(self.t("export.note_label"), &text)
+        )
+    }
+
+    fn system_body(&self, s: &System, heading: String, out: &mut Vec<String>) {
+        out.push(heading);
+        self.node_head(s, out);
         let meta = self.metadata_lines(s.id, "", true);
         if !meta.is_empty() {
             out.push(format!(
@@ -400,6 +719,12 @@ impl Renderer<'_> {
         self.used_by(s.id, out);
         for class in ordered_classes(self.project, s.id) {
             self.class(&self.names.class(class), class, out);
+        }
+        for action in self.actions_of(s.id) {
+            self.kind_guide(SystemKind::Action);
+            let name = code(&self.names.system(action.id));
+            let heading = format!("### {} {name}", self.t("export.kind_action"));
+            self.system_body(action, heading, out);
         }
     }
 
@@ -506,36 +831,51 @@ impl Renderer<'_> {
     // --- Une classe ---
 
     fn class(&self, title: &str, class: &Class, out: &mut Vec<String>) {
+        match class.kind {
+            ClassKind::Class => {}
+            ClassKind::Struct => self.uses("export.guide_structure"),
+            ClassKind::Enumeration => self.uses("export.guide_enumeration"),
+        }
         out.push(format!(
             "### {} {}",
-            self.t("export.class_label"),
+            self.t(class_kind_key(class.kind)),
             code(title)
         ));
         if !class.description.trim().is_empty() {
             out.push(quote(&class.description));
         }
+        self.notes_and_links(&class.comment, &class.links, out);
+        let enumeration = class.kind == ClassKind::Enumeration;
         let attributes: Vec<String> = self
             .project
             .attributes_of(class.id)
             .into_iter()
             .map(|a| {
                 let name = self.names.name(&a.name);
-                let sig = format!("{name}: {}", self.type_spec(class.system, &a.spec));
-                self.item(&sig, &a.description)
+                let sig = match (&a.spec.ty, enumeration) {
+                    (TypeRef::Unspecified, true) => name,
+                    (_, true) => format!("{name}({})", self.type_spec(class.system, &a.spec)),
+                    (_, false) => format!("{name}: {}", self.type_spec(class.system, &a.spec)),
+                };
+                self.item(&sig, &a.description) + &self.note(&a.comment, "  ")
             })
             .collect();
-        out.extend(self.list(
-            "export.attributes_label",
-            "export.list_none",
-            class.attributes_exhaustive,
-            &attributes,
-        ));
+        let (label, none) = if enumeration {
+            ("export.variants_label", "export.list_none_feminine")
+        } else {
+            ("export.attributes_label", "export.list_none")
+        };
+        out.extend(self.list(label, none, class.attributes_exhaustive, &attributes));
         let methods: Vec<String> = self
             .project
             .methods_of(class.id)
             .into_iter()
             .map(|m| self.method(class.system, m))
             .collect();
+        // Une structure n'a pas de comportement : on ne dit pas qu'elle n'a aucune méthode.
+        if class.kind == ClassKind::Struct && methods.is_empty() {
+            return;
+        }
         out.extend(self.list(
             "export.methods_label",
             "export.list_none_feminine",
@@ -591,29 +931,37 @@ impl Renderer<'_> {
             sig.push_str(&format!(" -> {}", self.type_spec(system, &r.spec)));
         }
         let mut text = self.item(&sig, &m.description);
-        for p in params.iter().filter(|p| !p.description.trim().is_empty()) {
-            text.push_str(&format!(
-                "\n  - {}",
-                self.labeled(
-                    &code(&self.names.name(&p.name)),
-                    &esc_multiline(&p.description, "    ", false)
-                )
-            ));
-        }
-        if let Some(r) = ret.filter(|r| !r.description.trim().is_empty()) {
-            text.push_str(&format!(
-                "\n  - {}",
-                self.labeled(
-                    self.t("export.return_label"),
-                    &esc_multiline(&r.description, "    ", false)
-                )
-            ));
+        text.push_str(&self.note(&m.comment, "  "));
+        let named = params
+            .iter()
+            .map(|p| (code(&self.names.name(&p.name)), &p.description, &p.comment));
+        let ret = ret.map(|r| {
+            (
+                self.t("export.return_label").to_owned(),
+                &r.description,
+                &r.comment,
+            )
+        });
+        for (label, description, comment) in named.chain(ret) {
+            if description.trim().is_empty() && comment.trim().is_empty() {
+                continue;
+            }
+            let line = if description.trim().is_empty() {
+                label
+            } else {
+                self.labeled(&label, &esc_multiline(description, "    ", false))
+            };
+            text.push_str(&format!("\n  - {line}"));
+            text.push_str(&self.note(comment, "    "));
         }
         text
     }
 
     /// `Type (copie)`
     fn type_spec(&self, owner: SystemId, spec: &TypeSpec) -> String {
+        if spec.ty.depth() > 1 {
+            self.uses("export.guide_collections");
+        }
         let ty = self.names.type_name(owner, &spec.ty);
         match spec.passing {
             Passing::Unspecified => ty,
