@@ -626,7 +626,12 @@ fn snapshots_of_every_kind() {
         for (dark, theme) in [(false, "light"), (true, "dark")] {
             let mut h = bench(shop.project.clone(), subject.clone(), Lang::Fr, dark);
             h.run();
-            shots.add(h.try_snapshot(format!("inspector_{name}_fr_{theme}")));
+            // Même tolérance que les écrans complets (`tests/common`) : le lissage d'un glyphe varie
+            // de quelques pixels d'un système à l'autre.
+            let options = egui_kittest::SnapshotOptions::new()
+                .threshold(1.5)
+                .max_failed_pixels(16);
+            shots.add(h.try_snapshot_options(format!("inspector_{name}_fr_{theme}"), &options));
         }
     }
 }
