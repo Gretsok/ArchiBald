@@ -78,6 +78,9 @@ les **regarder** :
 UPDATE_SNAPSHOTS=1 cargo test -p archibald-app --test readme -- --ignored
 ```
 
+L'accueil et les fenêtres de versions affichent le numéro : régénérer aussi leurs captures
+(`UPDATE_SNAPSHOTS=1 cargo test -p archibald-app`). Seul le numéro doit y changer.
+
 Puis les contrôles de `CLAUDE.md`, un commit « Version X.Y.Z », `git push -u origin
 release/vX.Y.Z`, et `gh pr create --base develop --title "Version X.Y.Z" --body-file <notes>`.
 Fusion par squash une fois la CI verte.
