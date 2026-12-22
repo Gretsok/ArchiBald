@@ -162,7 +162,7 @@ fn collection_types_name_every_class_they_hold() {
     assert_eq!(ty.depth(), 4);
     assert_eq!(TypeRef::Unspecified.depth(), 1);
     assert!(TypeSpec::default().classes().is_empty());
-    let freed = ty.without_class(a, "A");
+    let freed = ty.with_class_as_external(a, "A");
     let external = || TypeRef::External("A".into());
     assert_eq!(
         freed,

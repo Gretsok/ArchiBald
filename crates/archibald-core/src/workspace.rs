@@ -29,7 +29,7 @@ impl Workspace {
     /// (et dans ce cas aucune étape d'annulation n'est créée). En cas d'erreur, ni le projet ni
     /// l'historique ne changent.
     pub fn execute(&mut self, command: Command) -> Result<ChangeSet, CommandError> {
-        let changes = transaction::run(&mut self.project, command)?;
+        let changes = transaction::execute_command(&mut self.project, command)?;
         if !changes.is_empty() {
             self.redo.clear();
             if self.undo.len() == HISTORY_LIMIT {

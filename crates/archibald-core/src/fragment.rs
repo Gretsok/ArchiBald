@@ -13,10 +13,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Marque du texte placé dans le presse-papiers : aucun autre texte n'est pris pour des nœuds.
-const MARK: &str = "archibald-fragment";
-const VERSION: u32 = 1;
+const CLIPBOARD_MARK: &str = "archibald-fragment";
+const CLIPBOARD_VERSION: u32 = 1;
 /// Au-delà, le texte n'est pas lu : un presse-papiers peut contenir n'importe quoi.
-const MAX_TEXT: usize = 64 << 20;
+const MAX_CLIPBOARD_BYTES: usize = 64 << 20;
 
 /// Des nœuds d'un graphe avec tout ce qu'ils contiennent : sous-systèmes, classes et leurs
 /// membres, entrées et sorties, champs de métadonnées et valeurs, dépendances qui en partent.
@@ -34,9 +34,9 @@ pub struct Fragment {
     pub outside: Vec<(ClassId, String)>,
 }
 
-/// Ce que donne un collage.
+/// Ce que donne un collage, avant exécution : la commande et ce qu'elle fera apparaître.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Pasted {
+pub struct PasteOutcome {
     /// Une seule étape d'annulation.
     pub command: Command,
     /// Les nœuds arrivés dans le graphe, à sélectionner.
@@ -46,14 +46,14 @@ pub struct Pasted {
 }
 
 #[derive(Serialize)]
-struct Envelope<'a> {
+struct ClipboardText<'a> {
     archibald: &'a str,
     version: u32,
     fragment: &'a Fragment,
 }
 
 #[derive(Deserialize)]
-struct Received {
+struct ReceivedClipboardText {
     archibald: String,
     version: u32,
     fragment: Fragment,
@@ -63,7 +63,7 @@ impl Fragment {
     /// Copie ces nœuds. Ceux que contient déjà un autre système copié ne sont pas repris une
     /// seconde fois ; la racine, qui ne se copie pas, est ignorée.
     pub fn copy(project: &Project, nodes: &[NodeId]) -> Self {
-        let nodes = tops(project, nodes);
+        let nodes = outermost_nodes(project, nodes);
         let mut systems = Vec::new();
         let mut classes = Vec::new();
         for node in &nodes {
@@ -72,46 +72,45 @@ impl Fragment {
                 NodeId::Class(id) => classes.push(*id),
             }
         }
-        let held = systems.iter().flat_map(|s| project.classes_of(*s));
-        classes.extend(held.map(|c| c.id).collect::<Vec<_>>());
+        for id in &systems {
+            classes.extend(project.classes_of(*id).map(|c| c.id));
+        }
 
         let mut entities: Vec<Entity> = Vec::new();
-        let mut add = |entity: Option<Entity>| entities.extend(entity);
         for id in &systems {
-            add(project.system(*id).cloned().map(Entity::from));
+            entities.extend(project.get(EntityId::System(*id)));
             for scope in [MetadataScope::Descendants, MetadataScope::Own] {
                 let fields = project.fields_of(*id, scope).into_iter();
-                fields.for_each(|f| add(Some(f.clone().into())));
+                entities.extend(fields.cloned().map(Entity::from));
             }
         }
         for id in &classes {
-            add(project.class(*id).cloned().map(Entity::from));
+            entities.extend(project.get(EntityId::Class(*id)));
             let attributes = project.attributes_of(*id).into_iter();
-            attributes.for_each(|a| add(Some(a.clone().into())));
+            entities.extend(attributes.cloned().map(Entity::from));
             for method in project.methods_of(*id) {
-                add(Some(method.clone().into()));
+                entities.push(method.clone().into());
                 let parameters = project.parameters_of(method.id).into_iter();
-                parameters.for_each(|p| add(Some(p.clone().into())));
-                add(project.return_value(method.id).cloned().map(Entity::from));
+                entities.extend(parameters.cloned().map(Entity::from));
+                entities.extend(project.get(EntityId::ReturnValue(method.id)));
             }
         }
         for id in &systems {
             for direction in [IoDirection::Input, IoDirection::Output] {
                 let values = project.io_values(*id, direction).into_iter();
-                values.for_each(|v| add(Some(v.clone().into())));
+                entities.extend(values.cloned().map(Entity::from));
             }
         }
         for id in &systems {
             let leaving = project.dependencies_touching(*id).filter(|d| d.from == *id);
-            leaving.for_each(|d| add(Some(d.clone().into())));
-            let values = project.values_of_system(*id);
-            values.for_each(|v| add(Some(v.clone().into())));
+            entities.extend(leaving.cloned().map(Entity::from));
+            entities.extend(project.values_of_system(*id).cloned().map(Entity::from));
         }
 
         let copied: HashSet<_> = classes.into_iter().collect();
         let outside: BTreeMap<_, _> = entities
             .iter()
-            .flat_map(|e| e.type_spec().map(TypeSpec::classes).unwrap_or_default())
+            .flat_map(Entity::typed_classes)
             .filter(|id| !copied.contains(id))
             .filter_map(|id| Some((id, project.class(id)?.name.clone())))
             .collect();
@@ -141,7 +140,7 @@ impl Fragment {
     /// Des nœuds coupés dans ce projet y sont déplacés, s'il en reste ; sinon tout est recréé
     /// avec de nouveaux identifiants, et un nœud qui prendrait un nom déjà porté dans `graph` est
     /// numéroté. `None` si `graph` n'existe pas ou s'il n'y a rien à coller.
-    pub fn paste(&self, project: &Project, graph: SystemId, at: Position) -> Option<Pasted> {
+    pub fn paste(&self, project: &Project, graph: SystemId, at: Position) -> Option<PasteOutcome> {
         project.system(graph)?;
         if self.cut && self.origin == project.root() {
             let present: Vec<_> = (self.nodes.iter().copied())
@@ -149,31 +148,31 @@ impl Fragment {
                 .filter(|n| project.get((*n).into()).is_some())
                 .collect();
             if !present.is_empty() {
-                return Some(Pasted {
+                return Some(PasteOutcome {
                     command: relocate(project, &present, graph, at),
                     nodes: present,
                     moved: true,
                 });
             }
         }
-        Copier::new(self, project, graph).paste(at)
+        FragmentDuplicator::new(self, project, graph).duplicate_at(at)
     }
 
     /// Texte à placer dans le presse-papiers.
     pub fn to_text(&self) -> String {
-        let envelope = Envelope {
-            archibald: MARK,
-            version: VERSION,
+        let clipboard = ClipboardText {
+            archibald: CLIPBOARD_MARK,
+            version: CLIPBOARD_VERSION,
             fragment: self,
         };
         // Ne peut échouer : aucune table n'a de clé qui ne soit pas du texte. Un texte vide ne
         // serait de toute façon jamais relu comme un fragment.
-        serde_json::to_string(&envelope).unwrap_or_default()
+        serde_json::to_string(&clipboard).unwrap_or_default()
     }
 
     /// Fragment écrit par [`Fragment::to_text`] ; `None` pour tout autre texte.
     pub fn from_text(text: &str) -> Option<Self> {
-        if text.len() > MAX_TEXT {
+        if text.len() > MAX_CLIPBOARD_BYTES {
             return None;
         }
         // Un autre texte est écarté sans être lu en entier.
@@ -181,71 +180,44 @@ impl Fragment {
         if !start.starts_with("\"archibald\"") {
             return None;
         }
-        let received: Received = serde_json::from_str(text).ok()?;
-        (received.archibald == MARK && received.version == VERSION).then_some(received.fragment)
+        let received: ReceivedClipboardText = serde_json::from_str(text).ok()?;
+        (received.archibald == CLIPBOARD_MARK && received.version == CLIPBOARD_VERSION)
+            .then_some(received.fragment)
     }
 }
 
 /// Déplace ces nœuds dans `graph` en une étape d'annulation, le coin haut-gauche de l'ensemble
 /// en `at` : leurs écarts sont conservés.
 pub fn relocate(project: &Project, nodes: &[NodeId], graph: SystemId, at: Position) -> Command {
-    let placed: Vec<_> = nodes
-        .iter()
-        .filter_map(|n| Some((*n, position_of(project, *n)?)))
+    let mut entities: Vec<_> = (nodes.iter())
+        .filter_map(|n| project.get((*n).into()))
         .collect();
-    let shift = Shift::new(placed.iter().map(|(_, p)| *p), at);
-    let updates = placed.into_iter().filter_map(|(node, position)| {
-        let position = shift.apply(position);
-        let entity: Entity = match node {
-            NodeId::System(id) => System {
-                parent: Some(graph),
-                position,
-                ..project.system(id)?.clone()
-            }
-            .into(),
-            NodeId::Class(id) => Class {
-                system: graph,
-                position,
-                ..project.class(id)?.clone()
-            }
-            .into(),
-        };
-        Some(Command::Update(entity))
-    });
-    Command::Batch(updates.collect())
-}
-
-fn position_of(project: &Project, node: NodeId) -> Option<Position> {
-    match node {
-        NodeId::System(id) => project.system(id).map(|s| s.position),
-        NodeId::Class(id) => project.class(id).map(|c| c.position),
+    let shift = Shift::new(entities.iter().filter_map(Entity::position), at);
+    for entity in &mut entities {
+        match entity {
+            Entity::System(system) => system.parent = Some(graph),
+            Entity::Class(class) => class.system = graph,
+            _ => {}
+        }
+        if let Some(position) = entity.position_mut() {
+            *position = shift.apply(*position);
+        }
     }
+    Command::Batch(entities.into_iter().map(Command::Update).collect())
 }
 
 /// Les nœuds choisis qui existent, sans doublon, sans la racine ni ce que contient un autre
 /// système choisi.
-fn tops(project: &Project, nodes: &[NodeId]) -> Vec<NodeId> {
-    let chosen: HashSet<_> = nodes
-        .iter()
-        .filter_map(|n| match n {
-            NodeId::System(id) => Some(*id),
-            NodeId::Class(_) => None,
-        })
-        .collect();
-    let mut seen = HashSet::new();
-    let place = |node: &NodeId| match node {
-        NodeId::System(id) => project.system(*id).and_then(|s| s.parent),
-        NodeId::Class(id) => project.class(*id).map(|c| c.system),
+fn outermost_nodes(project: &Project, nodes: &[NodeId]) -> Vec<NodeId> {
+    let chosen: HashSet<_> = nodes.iter().copied().collect();
+    let inside_chosen = |graph| {
+        let mut containers = project.ancestors_or_self(graph);
+        containers.any(|s| chosen.contains(&NodeId::System(s.id)))
     };
+    let mut seen = HashSet::new();
     (nodes.iter().copied())
         .filter(|n| seen.insert(*n))
-        .filter(|n| {
-            place(n).is_some_and(|place| {
-                !project
-                    .ancestors_or_self(place)
-                    .any(|s| chosen.contains(&s.id))
-            })
-        })
+        .filter(|n| (project.graph_of_node(*n)).is_some_and(|graph| !inside_chosen(graph)))
         .collect()
 }
 
@@ -296,147 +268,173 @@ fn free_name(name: &str, taken: &HashSet<String>) -> String {
 /// Recrée un fragment avec de nouveaux identifiants. Seul ce que l'on atteint depuis les nœuds
 /// copiés est repris : un fragment abîmé (boucle, contenant manquant) ne peut rien ajouter
 /// d'incohérent.
-struct Copier<'a> {
+///
+/// Les tables associent un identifiant d'origine à celui de sa copie. Chaque étape y lit ce que les
+/// précédentes ont repris : ce dont le contenant n'y figure pas est laissé de côté.
+struct FragmentDuplicator<'a> {
     fragment: &'a Fragment,
     project: &'a Project,
     graph: SystemId,
+    /// Entités du fragment ; la première l'emporte si un identifiant y figure deux fois.
+    originals: HashMap<EntityId, &'a Entity>,
     systems: HashMap<SystemId, SystemId>,
     classes: HashMap<ClassId, ClassId>,
     methods: HashMap<MethodId, MethodId>,
     fields: HashMap<MetadataFieldId, MetadataFieldId>,
     options: HashMap<MetadataOptionId, MetadataOptionId>,
+    commands: Vec<Command>,
 }
 
-impl<'a> Copier<'a> {
+impl<'a> FragmentDuplicator<'a> {
     fn new(fragment: &'a Fragment, project: &'a Project, graph: SystemId) -> Self {
         Self {
             fragment,
             project,
             graph,
+            originals: HashMap::new(),
             systems: HashMap::new(),
             classes: HashMap::new(),
             methods: HashMap::new(),
             fields: HashMap::new(),
             options: HashMap::new(),
+            commands: Vec::new(),
         }
     }
 
-    fn paste(mut self, at: Position) -> Option<Pasted> {
-        let entities = &self.fragment.entities;
-        let systems: HashMap<_, _> = entities
-            .iter()
-            .rev()
-            .filter_map(|e| match e {
-                Entity::System(s) => Some((s.id, s)),
-                _ => None,
-            })
-            .collect();
-        let classes: HashMap<_, _> = entities
-            .iter()
-            .rev()
-            .filter_map(|e| match e {
-                Entity::Class(c) => Some((c.id, c)),
-                _ => None,
-            })
-            .collect();
+    fn duplicate_at(mut self, at: Position) -> Option<PasteOutcome> {
+        let mut entities: Vec<&Entity> = Vec::new();
+        for entity in &self.fragment.entities {
+            if self.originals.insert(entity.id(), entity).is_none() {
+                entities.push(entity);
+            }
+        }
         let mut seen = HashSet::new();
-        let tops: Vec<NodeId> = (self.fragment.nodes.iter().copied())
-            .filter(|n| match n {
-                NodeId::System(id) => systems.contains_key(id),
-                NodeId::Class(id) => classes.contains_key(id),
-            })
-            .filter(|n| seen.insert(*n))
+        let nodes: Vec<NodeId> = (self.fragment.nodes.iter().copied())
+            .filter(|n| self.originals.contains_key(&(*n).into()) && seen.insert(*n))
             .collect();
-        if tops.is_empty() {
+        if nodes.is_empty() {
             return None;
         }
 
-        // Les systèmes atteints, parents avant enfants.
-        let mut children: HashMap<SystemId, Vec<SystemId>> = HashMap::new();
-        for e in entities {
-            if let Entity::System(s) = e
+        let systems = self.reach_systems(&entities, &nodes);
+        self.reach_classes(&entities, &nodes);
+        let positions = nodes.iter().filter_map(|n| self.original(*n)?.position());
+        let shift = Shift::new(positions, at);
+        let names = self.free_names(&nodes);
+        self.create_systems(&systems, &names, &shift);
+        self.create_fields(&entities);
+        self.create_classes(&entities, &names, &shift);
+        // Avant les types : la dépendance copiée, et sa description, précède celle qu'un type
+        // créerait de lui-même.
+        self.create_dependencies(&entities);
+        self.create_methods(&entities);
+        self.create_typed_members(&entities);
+        self.create_metadata_values(&entities);
+
+        let copies = nodes.iter().filter_map(|n| match n {
+            NodeId::System(id) => self.systems.get(id).copied().map(NodeId::System),
+            NodeId::Class(id) => self.classes.get(id).copied().map(NodeId::Class),
+        });
+        Some(PasteOutcome {
+            nodes: copies.collect(),
+            command: Command::Batch(self.commands),
+            moved: false,
+        })
+    }
+
+    fn original(&self, node: NodeId) -> Option<&'a Entity> {
+        self.originals.get(&node.into()).copied()
+    }
+
+    fn create(&mut self, entity: impl Into<Entity>) {
+        self.commands.push(Command::Create(entity.into()));
+    }
+
+    /// Donne un identifiant aux systèmes atteints, et les rend parents avant enfants.
+    fn reach_systems(&mut self, entities: &[&Entity], nodes: &[NodeId]) -> Vec<&'a System> {
+        let mut children: HashMap<SystemId, Vec<NodeId>> = HashMap::new();
+        for entity in entities {
+            if let Entity::System(s) = entity
                 && let Some(parent) = s.parent
             {
-                children.entry(parent).or_default().push(s.id);
+                children
+                    .entry(parent)
+                    .or_default()
+                    .push(NodeId::System(s.id));
             }
         }
-        let mut order = Vec::new();
-        let mut queue: VecDeque<_> = (tops.iter())
-            .filter_map(|n| match n {
-                NodeId::System(id) => Some(*id),
-                NodeId::Class(_) => None,
-            })
-            .collect();
-        while let Some(id) = queue.pop_front() {
-            if self.systems.contains_key(&id) {
+        let mut reached = Vec::new();
+        let mut queue: VecDeque<_> = nodes.iter().copied().collect();
+        while let Some(node) = queue.pop_front() {
+            let Some(Entity::System(system)) = self.original(node) else {
                 continue;
-            }
+            };
             // Une référence garde sa cible : là où celle-ci manque, elle n'a plus de sens.
-            let target = systems.get(&id).and_then(|s| s.target);
-            if target.is_some_and(|t| self.project.system(t).is_none()) {
+            let target_missing = (system.target).is_some_and(|t| self.project.system(t).is_none());
+            if self.systems.contains_key(&system.id) || target_missing {
                 continue;
             }
-            self.systems.insert(id, SystemId::new());
-            order.push(id);
-            queue.extend(children.get(&id).into_iter().flatten().copied());
+            self.systems.insert(system.id, SystemId::new());
+            reached.push(system);
+            queue.extend(children.get(&system.id).into_iter().flatten());
         }
-        for e in entities {
-            if let Entity::Class(c) = e {
-                let top = tops.contains(&NodeId::Class(c.id));
-                if (top || self.systems.contains_key(&c.system))
-                    && !self.classes.contains_key(&c.id)
-                {
-                    self.classes.insert(c.id, ClassId::new());
-                }
-            }
-        }
+        reached
+    }
 
-        // Les nœuds copiés arrivent ensemble à `at`, sous des noms libres dans le graphe.
-        let mut taken: HashSet<String> = (self.project.child_systems(self.graph))
-            .map(|s| s.name.clone())
-            .chain(self.project.classes_of(self.graph).map(|c| c.name.clone()))
-            .collect();
-        let positions = tops.iter().filter_map(|n| match n {
-            NodeId::System(id) => systems.get(id).map(|s| s.position),
-            NodeId::Class(id) => classes.get(id).map(|c| c.position),
-        });
-        let shift = Shift::new(positions, at);
-        let mut arrivals = HashMap::new();
-        for node in &tops {
-            let name = match node {
-                NodeId::System(id) => systems.get(id).map(|s| &s.name),
-                NodeId::Class(id) => classes.get(id).map(|c| &c.name),
-            };
-            let name = free_name(name.map_or("", |n| n.as_str()), &taken);
-            taken.insert(name.clone());
-            arrivals.insert(*node, name);
-        }
-
-        let mut commands = Vec::new();
-        let mut create = |entity: Entity| commands.push(Command::Create(entity));
-        for id in &order {
-            let Some(original) = systems.get(id) else {
-                continue;
-            };
-            let mut system = (*original).clone();
-            system.id = self.systems[id];
-            renew_links(&mut system.links);
-            match arrivals.get(&NodeId::System(*id)) {
-                Some(name) => {
-                    system.parent = Some(self.graph);
-                    system.name = name.clone();
-                    system.position = shift.apply(system.position);
-                }
-                None => system.parent = system.parent.and_then(|p| self.systems.get(&p).copied()),
-            }
-            create(system.into());
-        }
-        for e in entities {
-            if let Entity::MetadataField(f) = e
-                && let Some(owner) = self.systems.get(&f.owner).copied()
-                && !self.fields.contains_key(&f.id)
+    fn reach_classes(&mut self, entities: &[&Entity], nodes: &[NodeId]) {
+        for entity in entities {
+            if let Entity::Class(c) = entity
+                && (nodes.contains(&NodeId::Class(c.id)) || self.systems.contains_key(&c.system))
             {
-                let mut field = f.clone();
+                self.classes.insert(c.id, ClassId::new());
+            }
+        }
+    }
+
+    /// Noms des nœuds copiés, libres dans le graphe d'arrivée. Leur contenu garde les siens.
+    fn free_names(&self, nodes: &[NodeId]) -> HashMap<NodeId, String> {
+        let systems = self.project.child_systems(self.graph);
+        let classes = self.project.classes_of(self.graph);
+        let mut taken: HashSet<String> = (systems.map(|s| s.name.clone()))
+            .chain(classes.map(|c| c.name.clone()))
+            .collect();
+        let mut names = HashMap::new();
+        for node in nodes {
+            let name = self.original(*node).and_then(Entity::name);
+            let name = free_name(name.unwrap_or_default(), &taken);
+            taken.insert(name.clone());
+            names.insert(*node, name);
+        }
+        names
+    }
+
+    fn create_systems(
+        &mut self,
+        systems: &[&System],
+        names: &HashMap<NodeId, String>,
+        shift: &Shift,
+    ) {
+        for original in systems {
+            let mut system = (*original).clone();
+            system.id = self.systems[&original.id];
+            renew_links(&mut system.links);
+            if let Some(name) = names.get(&NodeId::System(original.id)) {
+                system.parent = Some(self.graph);
+                system.name = name.clone();
+                system.position = shift.apply(system.position);
+            } else {
+                system.parent = system.parent.and_then(|p| self.systems.get(&p).copied());
+            }
+            self.create(system);
+        }
+    }
+
+    fn create_fields(&mut self, entities: &[&Entity]) {
+        for entity in entities {
+            if let Entity::MetadataField(original) = entity
+                && let Some(owner) = self.systems.get(&original.owner).copied()
+            {
+                let mut field = original.clone();
                 field.id = MetadataFieldId::new();
                 field.owner = owner;
                 if let MetadataKind::Enumeration(options) = &mut field.kind {
@@ -446,171 +444,135 @@ impl<'a> Copier<'a> {
                         option.id = fresh;
                     }
                 }
-                self.fields.insert(f.id, field.id);
-                create(field.into());
+                self.fields.insert(original.id, field.id);
+                self.create(field);
             }
         }
-        let mut created = HashSet::new();
-        for e in entities {
-            if let Entity::Class(c) = e
-                && let Some(id) = self.classes.get(&c.id).copied()
-                && created.insert(id)
+    }
+
+    fn create_classes(
+        &mut self,
+        entities: &[&Entity],
+        names: &HashMap<NodeId, String>,
+        shift: &Shift,
+    ) {
+        for entity in entities {
+            if let Entity::Class(original) = entity
+                && let Some(id) = self.classes.get(&original.id).copied()
             {
-                let mut class = c.clone();
+                let mut class = original.clone();
                 class.id = id;
                 renew_links(&mut class.links);
-                match arrivals.get(&NodeId::Class(c.id)) {
-                    Some(name) => {
-                        class.system = self.graph;
-                        class.name = name.clone();
-                        class.position = shift.apply(class.position);
-                    }
-                    None => match self.systems.get(&c.system) {
-                        Some(system) => class.system = *system,
-                        None => continue,
-                    },
+                if let Some(name) = names.get(&NodeId::Class(original.id)) {
+                    class.system = self.graph;
+                    class.name = name.clone();
+                    class.position = shift.apply(class.position);
+                } else if let Some(system) = self.systems.get(&original.system) {
+                    class.system = *system;
                 }
-                create(class.into());
+                self.create(class);
             }
         }
-        // Avant les types : la dépendance copiée, et sa description, précède celle qu'un type
-        // créerait de lui-même.
+    }
+
+    fn create_dependencies(&mut self, entities: &[&Entity]) {
         let mut pairs = HashSet::new();
-        for e in entities {
-            if let Entity::Dependency(d) = e
+        for entity in entities {
+            if let Entity::Dependency(d) = entity
                 && let Some(from) = self.systems.get(&d.from).copied()
-                && let Some(to) = self.target(d.to)
+                && let Some(to) = self.dependency_target(d.to)
                 && from != to
                 && pairs.insert((from, to))
             {
-                create(
-                    Dependency {
-                        id: DependencyId::new(),
-                        from,
-                        to,
-                        description: d.description.clone(),
-                    }
-                    .into(),
-                );
+                self.create(Dependency {
+                    id: DependencyId::new(),
+                    from,
+                    to,
+                    description: d.description.clone(),
+                });
             }
         }
-        for e in entities {
-            if let Entity::Method(m) = e
+    }
+
+    fn create_methods(&mut self, entities: &[&Entity]) {
+        for entity in entities {
+            if let Entity::Method(m) = entity
                 && let Some(class) = self.classes.get(&m.class).copied()
-                && !self.methods.contains_key(&m.id)
             {
                 let id = MethodId::new();
                 self.methods.insert(m.id, id);
-                create(
-                    Method {
-                        id,
-                        class,
-                        ..m.clone()
-                    }
-                    .into(),
-                );
+                self.create(Method {
+                    id,
+                    class,
+                    ..m.clone()
+                });
             }
         }
-        let mut members = HashSet::new();
-        let mut values = HashSet::new();
-        for e in entities {
-            match e {
-                Entity::IoValue(v) => {
-                    if let Some(owner) = self.systems.get(&v.owner).copied()
-                        && members.insert(EntityId::IoValue(v.id))
-                    {
-                        create(
-                            IoValue {
-                                id: IoValueId::new(),
-                                owner,
-                                spec: self.retype(&v.spec),
-                                ..v.clone()
-                            }
-                            .into(),
-                        );
-                    }
-                }
-                Entity::Attribute(a) => {
-                    if let Some(class) = self.classes.get(&a.class).copied()
-                        && members.insert(EntityId::Attribute(a.id))
-                    {
-                        create(
-                            Attribute {
-                                id: AttributeId::new(),
-                                class,
-                                spec: self.retype(&a.spec),
-                                ..a.clone()
-                            }
-                            .into(),
-                        );
-                    }
-                }
-                Entity::Parameter(p) => {
-                    if let Some(method) = self.methods.get(&p.method).copied()
-                        && members.insert(EntityId::Parameter(p.id))
-                    {
-                        create(
-                            Parameter {
-                                id: ParameterId::new(),
-                                method,
-                                spec: self.retype(&p.spec),
-                                ..p.clone()
-                            }
-                            .into(),
-                        );
-                    }
-                }
-                Entity::ReturnValue(r) => {
-                    if let Some(method) = self.methods.get(&r.method).copied()
-                        && members.insert(EntityId::ReturnValue(method))
-                    {
-                        create(
-                            ReturnValue {
-                                method,
-                                spec: self.retype(&r.spec),
-                                ..r.clone()
-                            }
-                            .into(),
-                        );
-                    }
-                }
-                _ => {}
-            }
-        }
-        for e in entities {
-            if let Entity::MetadataValue(v) = e
-                && let Some(system) = self.systems.get(&v.system).copied()
-                && let Some((field, content)) = self.value(v)
-                && values.insert((system, field))
-            {
-                create(
-                    MetadataValue {
-                        system,
-                        field,
-                        content,
-                    }
-                    .into(),
-                );
-            }
-        }
+    }
 
-        let nodes = tops
-            .iter()
-            .filter_map(|n| match n {
-                NodeId::System(id) => self.systems.get(id).copied().map(NodeId::System),
-                NodeId::Class(id) => self.classes.get(id).copied().map(NodeId::Class),
-            })
-            .collect();
-        Some(Pasted {
-            command: Command::Batch(commands),
-            nodes,
-            moved: false,
-        })
+    fn create_typed_members(&mut self, entities: &[&Entity]) {
+        for entity in entities {
+            let copy: Option<Entity> = match entity {
+                Entity::IoValue(v) => self.systems.get(&v.owner).map(|owner| {
+                    IoValue {
+                        id: IoValueId::new(),
+                        owner: *owner,
+                        ..v.clone()
+                    }
+                    .into()
+                }),
+                Entity::Attribute(a) => self.classes.get(&a.class).map(|class| {
+                    Attribute {
+                        id: AttributeId::new(),
+                        class: *class,
+                        ..a.clone()
+                    }
+                    .into()
+                }),
+                Entity::Parameter(p) => self.methods.get(&p.method).map(|method| {
+                    Parameter {
+                        id: ParameterId::new(),
+                        method: *method,
+                        ..p.clone()
+                    }
+                    .into()
+                }),
+                Entity::ReturnValue(r) => self.methods.get(&r.method).map(|method| {
+                    ReturnValue {
+                        method: *method,
+                        ..r.clone()
+                    }
+                    .into()
+                }),
+                _ => None,
+            };
+            if let Some(mut copy) = copy {
+                if let Some(spec) = copy.type_spec_mut() {
+                    spec.ty = self.retargeted_type(&spec.ty);
+                }
+                self.create(copy);
+            }
+        }
+    }
+
+    fn create_metadata_values(&mut self, entities: &[&Entity]) {
+        for entity in entities {
+            if let Entity::MetadataValue(v) = entity
+                && let Some(system) = self.systems.get(&v.system).copied()
+                && let Some((field, content)) = self.field_and_content(v)
+            {
+                self.create(MetadataValue {
+                    system,
+                    field,
+                    content,
+                });
+            }
+        }
     }
 
     /// Cible d'une dépendance copiée : la copie si elle en fait partie, sinon l'original s'il
     /// existe et ne contient pas le graphe d'arrivée.
-    fn target(&self, to: SystemId) -> Option<SystemId> {
+    fn dependency_target(&self, to: SystemId) -> Option<SystemId> {
         if let Some(copy) = self.systems.get(&to) {
             return Some(*copy);
         }
@@ -619,45 +581,41 @@ impl<'a> Copier<'a> {
     }
 
     /// Chaque classe du type visera sa copie, l'original s'il est dans le projet, ou son nom.
-    fn retype(&self, spec: &TypeSpec) -> TypeSpec {
-        TypeSpec {
-            ty: self.retype_ref(&spec.ty),
-            passing: spec.passing,
-        }
-    }
-
+    ///
     /// Récursif : la profondeur d'un type relu est bornée par celle que lit `serde_json`.
-    fn retype_ref(&self, ty: &TypeRef) -> TypeRef {
+    fn retargeted_type(&self, ty: &TypeRef) -> TypeRef {
         match ty {
             TypeRef::Class(id) => match self.classes.get(id) {
                 Some(copy) => TypeRef::Class(*copy),
                 None if self.project.class(*id).is_some() => TypeRef::Class(*id),
                 None => self
-                    .name_of(*id)
+                    .class_name(*id)
                     .map_or(TypeRef::Unspecified, TypeRef::External),
             },
-            TypeRef::List(item) => TypeRef::List(Box::new(self.retype_ref(item))),
+            TypeRef::List(item) => TypeRef::List(Box::new(self.retargeted_type(item))),
             TypeRef::Map(key, value) => TypeRef::Map(
-                Box::new(self.retype_ref(key)),
-                Box::new(self.retype_ref(value)),
+                Box::new(self.retargeted_type(key)),
+                Box::new(self.retargeted_type(value)),
             ),
             other => other.clone(),
         }
     }
 
-    fn name_of(&self, class: ClassId) -> Option<String> {
+    fn class_name(&self, class: ClassId) -> Option<String> {
         let outside = self.fragment.outside.iter().find(|(id, _)| *id == class);
         let inside = || {
-            self.fragment.entities.iter().find_map(|e| match e {
-                Entity::Class(c) if c.id == class => Some(c.name.clone()),
-                _ => None,
-            })
+            self.original(NodeId::Class(class))?
+                .name()
+                .map(str::to_owned)
         };
         outside.map(|(_, name)| name.clone()).or_else(inside)
     }
 
     /// Champ et contenu d'une valeur copiée, si elle a encore un sens à l'arrivée.
-    fn value(&self, value: &MetadataValue) -> Option<(MetadataFieldId, MetadataContent)> {
+    fn field_and_content(
+        &self,
+        value: &MetadataValue,
+    ) -> Option<(MetadataFieldId, MetadataContent)> {
         if let Some(field) = self.fields.get(&value.field) {
             let content = match &value.content {
                 MetadataContent::Option(id) => MetadataContent::Option(*self.options.get(id)?),

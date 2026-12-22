@@ -70,7 +70,7 @@ impl World {
     }
 
     /// Colle et exécute ; rend les nœuds collés.
-    fn paste(&mut self, fragment: &Fragment, graph: SystemId, at: Position) -> Pasted {
+    fn paste(&mut self, fragment: &Fragment, graph: SystemId, at: Position) -> PasteOutcome {
         let pasted = fragment
             .paste(self.project(), graph, at)
             .expect("quelque chose à coller");

@@ -508,7 +508,7 @@ fn exit_points_read_in_their_own_words() {
         destination: "recus/{id}.pdf".into(),
         ..after.clone()
     };
-    file.clear_foreign_fields();
+    file.clear_fields_of_other_kinds();
     let changes = ChangeSet(vec![Change::updated(after.clone(), file.clone())]);
     let lines = describe_changes(&p, &p, &changes, Lang::En);
     assert_eq!(lines[0].title, "File Boutique / Catalogue / Débiter");

@@ -1,7 +1,6 @@
 //! Description d'un conflit de fusion pour l'utilisateur.
 
-use crate::changes::{Ctx, fields_of};
-use crate::view::fill;
+use crate::changes::{EntityDescriber, displayed_fields};
 use archibald_core::{CommandError, Conflict, ConflictKind, Entity, Field, Project};
 use archibald_i18n::Lang;
 
@@ -17,31 +16,35 @@ pub struct ConflictText {
 }
 
 pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> ConflictText {
-    let ctx = Ctx {
+    let describer = EntityDescriber {
         projects: vec![project],
         lang,
     };
-    let any = conflict
+    let entity = conflict
         .target
         .as_ref()
         .or(conflict.incoming.as_ref())
         .or(conflict.base.as_ref());
-    let title = any.map_or_else(|| "?".to_owned(), |e| ctx.title_of(e));
+    let title = entity.map_or_else(|| "?".to_owned(), |e| describer.entity_title(e));
     let label = |fields: &[Field]| {
         fields
             .iter()
-            .map(|f| any.map_or_else(|| ctx.label_of(*f), |e| ctx.label_in(e, *f)))
+            .map(|f| {
+                entity.map_or_else(
+                    || describer.usual_field_label(*f),
+                    |e| describer.field_label(e, *f),
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
     let reason = match &conflict.kind {
         ConflictKind::BothChanged(fields) => {
-            fill(lang, "export.conflict_both", &[("fields", &label(fields))])
+            lang.tr_with("export.conflict_both", &[("fields", &label(fields))])
         }
         ConflictKind::DeletedInTarget => lang.tr("export.conflict_deleted_main").to_owned(),
         ConflictKind::DeletedInChanges => lang.tr("export.conflict_deleted_incoming").to_owned(),
-        ConflictKind::Invalid(e) => fill(
-            lang,
+        ConflictKind::Invalid(e) => lang.tr_with(
             "export.conflict_invalid",
             &[("reason", error_text(e, lang))],
         ),
@@ -54,12 +57,14 @@ pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> 
         let fields: Vec<Field> = match &conflict.kind {
             ConflictKind::BothChanged(f) => f.clone(),
             _ => match &conflict.base {
-                Some(base) => fields_of(entity)
+                Some(base) => displayed_fields(entity)
                     .iter()
                     .copied()
-                    .filter(|f| ctx.value_of(base, *f) != ctx.value_of(entity, *f))
+                    .filter(|f| {
+                        describer.field_value(base, *f) != describer.field_value(entity, *f)
+                    })
                     .collect(),
-                None => fields_of(entity).to_vec(),
+                None => displayed_fields(entity).to_vec(),
             },
         };
         if fields.is_empty() {
@@ -68,13 +73,15 @@ pub fn describe_conflict(project: &Project, conflict: &Conflict, lang: Lang) -> 
         fields
             .iter()
             .map(|f| {
-                let value = ctx
-                    .value_of(entity, *f)
+                let value = describer
+                    .field_value(entity, *f)
                     .unwrap_or_else(|| lang.tr("export.empty_value").to_owned());
-                fill(
-                    lang,
+                lang.tr_with(
                     "export.labeled",
-                    &[("label", ctx.label_in(entity, *f)), ("value", &value)],
+                    &[
+                        ("label", describer.field_label(entity, *f)),
+                        ("value", &value),
+                    ],
                 )
             })
             .collect::<Vec<_>>()

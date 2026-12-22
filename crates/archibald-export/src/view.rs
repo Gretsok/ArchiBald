@@ -1,15 +1,18 @@
 //! Requêtes partagées par les deux formats : ordre, chemins, métadonnées, systèmes externes.
 
+use crate::labels::system_kind_tag;
 use archibald_core::{
-    Class, ClassKind, Dependency, Diagnostic, DiagnosticKind, HttpMethod, IoDirection,
-    MetadataContent, MetadataField, MetadataKind, MetadataValue, Position, Project, System,
-    SystemId, SystemKind, diagnose,
+    Class, Dependency, Diagnostic, DiagnosticKind, MetadataContent, MetadataField, MetadataKind,
+    MetadataOptionId, MetadataValue, Position, Project, System, SystemId, SystemKind, diagnose,
 };
 use archibald_i18n::Lang;
 use std::collections::{BTreeMap, HashMap};
 
 /// Tri déterministe : position verticale, horizontale, nom, puis identifiant.
-pub(crate) fn sort_placed<T, I: Ord>(items: &mut [T], key: impl Fn(&T) -> (Position, &str, I)) {
+pub(crate) fn sort_in_reading_order<T, I: Ord>(
+    items: &mut [T],
+    key: impl Fn(&T) -> (Position, &str, I),
+) {
     items.sort_by(|a, b| {
         let (pa, na, ia) = key(a);
         let (pb, nb, ib) = key(b);
@@ -20,18 +23,28 @@ pub(crate) fn sort_placed<T, I: Ord>(items: &mut [T], key: impl Fn(&T) -> (Posit
     });
 }
 
-pub(crate) fn sort_systems(items: &mut [&System]) {
-    sort_placed(items, |s| (s.position, s.name.as_str(), s.id));
+pub(crate) fn sort_classes(items: &mut [&Class]) {
+    sort_in_reading_order(items, |c| (c.position, c.name.as_str(), c.id));
 }
 
-pub(crate) fn sort_classes(items: &mut [&Class]) {
-    sort_placed(items, |c| (c.position, c.name.as_str(), c.id));
+/// Actions offertes par `system`, dans l'ordre d'affichage.
+pub(crate) fn actions_of(project: &Project, system: SystemId) -> Vec<&System> {
+    let mut children = ordered_children(project, system);
+    children.retain(|c| c.kind == SystemKind::Action);
+    children
+}
+
+/// Ancêtres de `id`, racine en premier, lui-même exclu.
+pub(crate) fn ancestors_from_root(project: &Project, id: SystemId) -> Vec<&System> {
+    let mut ancestors: Vec<_> = project.ancestors_or_self(id).skip(1).collect();
+    ancestors.reverse();
+    ancestors
 }
 
 /// Systèmes enfants de `parent`, dans l'ordre d'affichage.
 pub fn ordered_children(project: &Project, parent: SystemId) -> Vec<&System> {
     let mut v: Vec<_> = project.child_systems(parent).collect();
-    sort_systems(&mut v);
+    sort_in_reading_order(&mut v, |s| (s.position, s.name.as_str(), s.id));
     v
 }
 
@@ -92,22 +105,6 @@ pub fn system_label(project: &Project, id: SystemId, lang: Lang) -> String {
     }
 }
 
-/// Genre en minuscules, à la suite d'un nom ; `None` pour le système classique et la référence.
-pub(crate) fn system_kind_tag(kind: SystemKind) -> Option<&'static str> {
-    Some(match kind {
-        SystemKind::Standard | SystemKind::Reference => return None,
-        SystemKind::Application => "export.tag_application",
-        SystemKind::External => "export.tag_external",
-        SystemKind::Action => "export.tag_action",
-        SystemKind::Task => "export.tag_task",
-        SystemKind::HttpEndpoint => "export.tag_http_endpoint",
-        SystemKind::HttpCall => "export.tag_http_call",
-        SystemKind::File => "export.tag_file",
-        SystemKind::Message => "export.tag_message",
-        SystemKind::Notification => "export.tag_notification",
-    })
-}
-
 /// Cible d'une référence ; `None` pour tout autre système.
 pub(crate) fn reference_target(s: &System) -> Option<SystemId> {
     (s.kind == SystemKind::Reference)
@@ -115,61 +112,8 @@ pub(crate) fn reference_target(s: &System) -> Option<SystemId> {
         .flatten()
 }
 
-/// Libellé d'un genre de système, en tête de section ou de ligne de changement ; `None` pour le
-/// système classique, qui n'en porte pas.
-pub(crate) fn system_kind_key(kind: SystemKind) -> Option<&'static str> {
-    Some(match kind {
-        SystemKind::Standard => return None,
-        SystemKind::Application => "export.kind_application",
-        SystemKind::External => "export.kind_external",
-        SystemKind::Action => "export.kind_action",
-        SystemKind::Task => "export.kind_task",
-        SystemKind::HttpEndpoint => "export.kind_http_endpoint",
-        SystemKind::HttpCall => "export.kind_http_call",
-        SystemKind::File => "export.kind_file",
-        SystemKind::Message => "export.kind_message",
-        SystemKind::Notification => "export.kind_notification",
-        SystemKind::Reference => "export.kind_reference",
-    })
-}
-
-pub(crate) fn class_kind_key(kind: ClassKind) -> &'static str {
-    match kind {
-        ClassKind::Class => "export.class_label",
-        ClassKind::Struct => "export.kind_struct",
-        ClassKind::Enumeration => "export.kind_enumeration",
-    }
-}
-
-/// Ce qu'un point de sortie envoie ou reçoit, dans ses mots ; `None` pour les autres genres, qui ont
-/// une entrée et une sortie.
-pub(crate) fn exit_io_key(kind: SystemKind, direction: IoDirection) -> Option<&'static str> {
-    if !kind.is_exit_point() {
-        return None;
-    }
-    Some(match direction {
-        IoDirection::Input if kind.has_destination() => "export.content_title",
-        IoDirection::Input => "export.sent_title",
-        IoDirection::Output => "export.response_title",
-    })
-}
-
-/// Méthode HTTP telle qu'elle s'écrit dans une requête ; `None` si elle n'est pas précisée.
-pub(crate) fn http_method_text(method: HttpMethod) -> Option<&'static str> {
-    Some(match method {
-        HttpMethod::Unspecified => return None,
-        HttpMethod::Get => "GET",
-        HttpMethod::Post => "POST",
-        HttpMethod::Put => "PUT",
-        HttpMethod::Patch => "PATCH",
-        HttpMethod::Delete => "DELETE",
-        HttpMethod::Head => "HEAD",
-        HttpMethod::Options => "OPTIONS",
-    })
-}
-
 /// Application la plus proche qui contient `id`, lui-même exclu.
-pub(crate) fn application_of(project: &Project, id: SystemId) -> Option<&System> {
+pub(crate) fn enclosing_application(project: &Project, id: SystemId) -> Option<&System> {
     project
         .ancestors_or_self(id)
         .skip(1)
@@ -186,12 +130,12 @@ pub(crate) fn effective_scope(project: &Project, scope: SystemId) -> SystemId {
     }
 }
 
-pub(crate) fn in_subtree(project: &Project, scope: SystemId, id: SystemId) -> bool {
+pub(crate) fn is_in_scope(project: &Project, scope: SystemId, id: SystemId) -> bool {
     project.is_ancestor_or_self(scope, id)
 }
 
 /// Le scope et ses descendants, parents avant enfants, frères dans l'ordre d'affichage.
-pub(crate) fn subtree(project: &Project, scope: SystemId) -> Vec<&System> {
+pub(crate) fn systems_in_scope(project: &Project, scope: SystemId) -> Vec<&System> {
     let mut out = Vec::new();
     let mut stack: Vec<&System> = project.system(scope).into_iter().collect();
     while let Some(s) = stack.pop() {
@@ -203,12 +147,12 @@ pub(crate) fn subtree(project: &Project, scope: SystemId) -> Vec<&System> {
 
 /// Dépendances rangées par système, en un seul passage, dans l'ordre d'affichage de l'autre bout.
 #[derive(Default)]
-pub(crate) struct Dependencies<'a> {
+pub(crate) struct DependenciesBySystem<'a> {
     outgoing: HashMap<SystemId, Vec<&'a Dependency>>,
     incoming: HashMap<SystemId, Vec<&'a Dependency>>,
 }
 
-impl<'a> Dependencies<'a> {
+impl<'a> DependenciesBySystem<'a> {
     pub fn of(project: &'a Project) -> Self {
         let mut out = Self::default();
         for d in project.dependencies() {
@@ -219,7 +163,7 @@ impl<'a> Dependencies<'a> {
         let from: fn(&Dependency) -> SystemId = |d| d.from;
         for (lists, other) in [(&mut out.outgoing, to), (&mut out.incoming, from)] {
             for list in lists.values_mut() {
-                sort_placed(list, |d| {
+                sort_in_reading_order(list, |d| {
                     let s = project.system(other(d));
                     (
                         s.map_or(Position::default(), |s| s.position),
@@ -243,77 +187,61 @@ impl<'a> Dependencies<'a> {
 
 /// Incohérences qu'aucune autre partie du document ne montre et qui touchent le périmètre : sans
 /// elles, le lecteur trancherait au hasard.
-pub(crate) fn issues(project: &Project, scope: SystemId) -> Vec<Diagnostic> {
+pub(crate) fn unresolved_inconsistencies(project: &Project, scope: SystemId) -> Vec<Diagnostic> {
     let mut found = diagnose(project);
     found.retain(|d| match &d.kind {
-        DiagnosticKind::MissingDependency { from, .. } => in_subtree(project, scope, *from),
+        DiagnosticKind::MissingDependency { from, .. } => is_in_scope(project, scope, *from),
         DiagnosticKind::DependencyCycle { systems } => {
-            systems.iter().any(|s| in_subtree(project, scope, *s))
+            systems.iter().any(|s| is_in_scope(project, scope, *s))
         }
         _ => false,
     });
     found
 }
 
-/// Comme `Lang::tr_with`, en un seul passage : un nom saisi qui contient `{value}` n'est pas pris
-/// pour un emplacement à remplir.
-pub(crate) fn fill(lang: Lang, key: &'static str, args: &[(&str, &str)]) -> String {
-    let mut rest = lang.tr(key);
-    let mut out = String::with_capacity(rest.len());
-    while let Some(start) = rest.find('{') {
-        let (before, tail) = rest.split_at(start);
-        out.push_str(before);
-        let known = tail.find('}').and_then(|end| {
-            let value = args.iter().find(|(name, _)| *name == &tail[1..end])?.1;
-            Some((value, &tail[end + 1..]))
-        });
-        let (text, next) = known.unwrap_or_else(|| tail.split_at(1));
-        out.push_str(text);
-        rest = next;
-    }
-    out.push_str(rest);
-    out
-}
-
 /// Un champ applicable à un système et sa valeur éventuelle (vide = non renseignée).
-pub(crate) struct MetaEntry<'a> {
+pub(crate) struct ApplicableField<'a> {
     pub field: &'a MetadataField,
     pub value: Option<&'a MetadataValue>,
 }
 
 /// Valeur renseignée : une valeur existante, ni texte vide ni option inconnue de l'énumération.
-pub(crate) enum Resolved<'a> {
+pub(crate) enum FilledValue<'a> {
     Text(&'a str),
     Option { id: String, label: Option<&'a str> },
 }
 
-impl MetaEntry<'_> {
-    pub fn resolved(&self) -> Option<Resolved<'_>> {
+impl ApplicableField<'_> {
+    pub fn filled_value(&self) -> Option<FilledValue<'_>> {
         match &self.value?.content {
             MetadataContent::Text(t) if t.trim().is_empty() => None,
-            MetadataContent::Text(t) => Some(Resolved::Text(t)),
+            MetadataContent::Text(t) => Some(FilledValue::Text(t)),
             MetadataContent::Option(id) => {
-                let label = match &self.field.kind {
-                    MetadataKind::Enumeration(options) => options
-                        .iter()
-                        .find(|o| o.id == *id)
-                        .map(|o| o.label.as_str()),
-                    MetadataKind::FreeText => None,
-                };
-                Some(Resolved::Option {
-                    id: id.to_string(),
-                    label,
-                })
+                let label = option_label(self.field, *id);
+                let id = id.to_string();
+                Some(FilledValue::Option { id, label })
             }
         }
     }
 }
 
-pub(crate) fn metadata_of(project: &Project, system: SystemId) -> Vec<MetaEntry<'_>> {
+/// `None` si l'énumération n'a plus cette option.
+pub(crate) fn option_label(field: &MetadataField, id: MetadataOptionId) -> Option<&str> {
+    let MetadataKind::Enumeration(options) = &field.kind else {
+        return None;
+    };
+    let option = options.iter().find(|o| o.id == id)?;
+    Some(&option.label)
+}
+
+pub(crate) fn applicable_fields_of(
+    project: &Project,
+    system: SystemId,
+) -> Vec<ApplicableField<'_>> {
     project
         .fields_applicable_to(system)
         .into_iter()
-        .map(|field| MetaEntry {
+        .map(|field| ApplicableField {
             field,
             value: project.metadata_value(system, field.id),
         })
@@ -322,22 +250,25 @@ pub(crate) fn metadata_of(project: &Project, system: SystemId) -> Vec<MetaEntry<
 
 /// Ce qu'un périmètre utilise hors de lui, par lui-même ou par les dépendances de ses ancêtres (elles
 /// valent pour tout leur contenu).
-pub(crate) struct External<'a> {
+pub(crate) struct OutsideSystem<'a> {
     pub system: &'a System,
     /// Classes de ce système visées par un type du périmètre.
     pub classes: Vec<&'a Class>,
 }
 
-pub(crate) fn externals(project: &Project, scope: SystemId) -> Vec<External<'_>> {
-    let inside = |id| in_subtree(project, scope, id);
+pub(crate) fn systems_used_outside_scope(
+    project: &Project,
+    scope: SystemId,
+) -> Vec<OutsideSystem<'_>> {
+    let inside = |id| is_in_scope(project, scope, id);
     let mut found: BTreeMap<SystemId, Vec<&Class>> = BTreeMap::new();
     for d in project.dependencies() {
-        let available = inside(d.from) || in_subtree(project, d.from, scope);
+        let available = inside(d.from) || is_in_scope(project, d.from, scope);
         if available && !inside(d.to) && project.system(d.to).is_some() {
             found.entry(d.to).or_default();
         }
     }
-    for s in subtree(project, scope) {
+    for s in systems_in_scope(project, scope) {
         // Une référence montre sa cible ici : hors du périmètre, elle doit au moins y être nommée.
         if let Some(target) = reference_target(s).filter(|t| !inside(*t))
             && project.system(target).is_some()
@@ -360,13 +291,13 @@ pub(crate) fn externals(project: &Project, scope: SystemId) -> Vec<External<'_>>
         .into_iter()
         .filter_map(|(id, mut classes)| {
             sort_classes(&mut classes);
-            Some(External {
+            Some(OutsideSystem {
                 system: project.system(id)?,
                 classes,
             })
         })
         .collect();
-    sort_placed(&mut out, |e| {
+    sort_in_reading_order(&mut out, |e| {
         (e.system.position, e.system.name.as_str(), e.system.id)
     });
     out

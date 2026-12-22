@@ -27,16 +27,18 @@ pub fn one_line(text: &str) -> String {
 
 /// Conventions employées dans le document : le mode d'emploi n'explique que celles-là.
 #[derive(Default)]
-pub(crate) struct Used {
+pub(crate) struct NamingConventions {
     pub unnamed: Cell<bool>,
     pub quoted: Cell<bool>,
     pub numbered: Cell<bool>,
 }
 
-pub(crate) struct Names<'a> {
+/// Noms prêts à écrire dans le document. Les homonymes sont repérés une fois pour toutes : sans
+/// numéro, deux voisins de même nom seraient indiscernables pour le lecteur.
+pub(crate) struct DocumentNames<'a> {
     project: &'a Project,
     lang: Lang,
-    pub used: Used,
+    pub conventions: NamingConventions,
     /// Numéro parmi les voisins de même nom ; absent si le nom est seul.
     systems: HashMap<SystemId, usize>,
     classes: HashMap<ClassId, usize>,
@@ -52,7 +54,10 @@ fn needs_quotes(name: &str) -> bool {
 }
 
 /// Numérote, dans l'ordre donné, les éléments qui partagent un nom.
-fn number<I: Copy + Eq + std::hash::Hash>(items: &[(I, String)], out: &mut HashMap<I, usize>) {
+fn number_homonyms<I: Copy + Eq + std::hash::Hash>(
+    items: &[(I, String)],
+    out: &mut HashMap<I, usize>,
+) {
     let mut seen: HashMap<&str, Vec<I>> = HashMap::new();
     for (id, name) in items {
         seen.entry(name).or_default().push(*id);
@@ -62,21 +67,21 @@ fn number<I: Copy + Eq + std::hash::Hash>(items: &[(I, String)], out: &mut HashM
     }
 }
 
-impl<'a> Names<'a> {
+impl<'a> DocumentNames<'a> {
     pub fn new(project: &'a Project, lang: Lang) -> Self {
         let (mut systems, mut classes) = (HashMap::new(), HashMap::new());
         for s in project.systems() {
             let children = ordered_children(project, s.id);
             let children: Vec<_> = children.iter().map(|c| (c.id, one_line(&c.name))).collect();
-            number(&children, &mut systems);
+            number_homonyms(&children, &mut systems);
             let own = ordered_classes(project, s.id);
             let own: Vec<_> = own.iter().map(|c| (c.id, one_line(&c.name))).collect();
-            number(&own, &mut classes);
+            number_homonyms(&own, &mut classes);
         }
         Self {
             project,
             lang,
-            used: Used::default(),
+            conventions: NamingConventions::default(),
             systems,
             classes,
             class_names: project.classes().map(|c| one_line(&c.name)).collect(),
@@ -87,21 +92,21 @@ impl<'a> Names<'a> {
     pub fn name(&self, name: &str) -> String {
         let name = one_line(name);
         if name.is_empty() {
-            self.used.unnamed.set(true);
+            self.conventions.unnamed.set(true);
             self.lang.tr("export.unnamed_marker").to_owned()
         } else if needs_quotes(&name) {
-            self.used.quoted.set(true);
+            self.conventions.quoted.set(true);
             format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
         } else {
             name
         }
     }
 
-    fn numbered(&self, name: &str, number: Option<&usize>) -> String {
+    fn numbered(&self, name: &str, number_homonyms: Option<&usize>) -> String {
         let name = self.name(name);
-        match number {
+        match number_homonyms {
             Some(n) => {
-                self.used.numbered.set(true);
+                self.conventions.numbered.set(true);
                 format!("{name} #{n}")
             }
             None => name,
