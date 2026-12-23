@@ -13,9 +13,16 @@ Every change that matters to ArchiBald users, newest first. The format follows
   them at the end. Tell it not to if you prefer: it doesn't reopen a window you closed.
 - **ArchiBald opens straight on a PostgreSQL project** when you start it with the address of the
   database, as it already did with a file.
+- **On a Mac, double-clicking a project opens it in ArchiBald**, even when the application is already
+  running: your current project is saved, then replaced. This needs the next version of the launcher,
+  downloaded again.
 
 ### Fixed
 
+- **On a Mac, the window opened by the AI is recognised as ArchiBald**, with its name in the menu bar
+  and in the Dock. It used to appear as a nameless program.
+- **The Mac installation steps work on recent versions.** Since macOS 15, right-clicking the
+  application no longer gets past the first refusal: the README now goes through System Settings.
 - **The AI knows it can introduce your project.** ArchiBald told it that it could only rename it, and
   the beginning of the specs stayed empty. It now asks the AI to write what the project is for, with
   a comment and links if needed.

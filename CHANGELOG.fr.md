@@ -14,9 +14,16 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
   rouvre pas une fenêtre que vous avez fermée.
 - **ArchiBald s'ouvre directement sur un projet PostgreSQL** quand on lui donne l'adresse de la base
   au démarrage, comme il le faisait pour un fichier.
+- **Sur Mac, un double-clic sur un projet l'ouvre dans ArchiBald**, même si l'application tourne
+  déjà : votre projet en cours est enregistré, puis remplacé. Il faut pour cela la prochaine version
+  du lanceur, téléchargée à nouveau.
 
 ### Corrections
 
+- **Sur Mac, la fenêtre ouverte par l'IA est reconnue comme ArchiBald**, avec son nom dans la barre
+  des menus et dans le Dock. Elle apparaissait comme un programme sans nom.
+- **Les étapes d'installation sur Mac marchent avec les versions récentes.** Depuis macOS 15, un clic
+  droit sur l'application ne passe plus le premier refus : le README passe par les Réglages Système.
 - **L'IA sait qu'elle peut présenter votre projet.** ArchiBald lui disait qu'elle pouvait seulement
   le renommer, et le début des specs restait vide. Il lui demande maintenant d'écrire à quoi sert le
   projet, avec au besoin un commentaire et des liens.

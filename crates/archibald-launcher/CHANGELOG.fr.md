@@ -8,6 +8,11 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et les n
 
 ## [Non publié]
 
+### Ajouts
+
+- **Sur Mac, `ArchiBald.app` a son icône et ouvre vos projets d'un double-clic.** Le lanceur ne
+  remplace pas ces fichiers quand il se met à jour : téléchargez-le à nouveau pour les avoir.
+
 ## [0.2.0] - 2026-12-22
 
 ### Sécurité

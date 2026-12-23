@@ -1,0 +1,8 @@
+<!-- Le dessin de `icons::paint_mark`, avec la marge des icônes de macOS. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <g transform="translate(100 100) scale(29.428571)">
+    <rect width="28" height="28" rx="6.3" fill="#15171C"/>
+    <path d="M8 19 14 8 20 19" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="14" cy="19" r="2.5" fill="#FF6B3D"/>
+  </g>
+</svg>

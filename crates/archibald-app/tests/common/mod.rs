@@ -19,6 +19,7 @@ use archibald_app::{
 };
 use archibald_core::{ChangeSet, Project};
 use archibald_i18n::Lang;
+use archibald_opened_files::OpenedFiles;
 use archibald_sound::{Cue, Sound, SoundOutput, SoundSettings};
 use archibald_store::{
     ChangeCounters, Location, LoggedCommit, ProjectAtRevision, Revision, RevisionChange, Signature,
@@ -261,6 +262,8 @@ pub struct App {
     pub files: FakeFiles,
     pub broken: Arc<AtomicBool>,
     pub sounds: Recorder,
+    /// Pour jouer le système qui demande d'ouvrir un fichier.
+    pub opened_files: OpenedFiles,
 }
 
 impl App {
@@ -318,6 +321,7 @@ impl App {
         let files = FakeFiles::default();
         let broken = Arc::new(AtomicBool::new(false));
         let sounds = Recorder::default();
+        let opened_files = OpenedFiles::default();
         let services = Services {
             connector: Arc::new(Breakable {
                 broken: broken.clone(),
@@ -335,6 +339,7 @@ impl App {
             launcher: None,
             versions: options.versions.clone(),
             sound: Box::new(sounds.clone()),
+            opened_files: opened_files.clone(),
         };
         let theme = match options.theme {
             ThemeChoice::Dark => egui::Theme::Dark,
@@ -357,6 +362,7 @@ impl App {
             files,
             broken,
             sounds,
+            opened_files,
         };
         if opens {
             app.wait_until("project opened", |app| {

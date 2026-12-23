@@ -14,6 +14,11 @@ use std::{
 const OPENING_PATIENCE: Duration = Duration::from_secs(20);
 const CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Le dossier du lanceur qui a démarré ce serveur ; fait partie de son contrat avec les versions
+/// (`docs/lanceur-et-versions.md`).
+#[cfg(target_os = "macos")]
+const LAUNCHER_FOLDER_VARIABLE: &str = "ARCHIBALD_LAUNCHER";
+
 /// L'application de cet ordinateur, pour un projet.
 pub struct App {
     program: PathBuf,
@@ -75,8 +80,11 @@ impl App {
                 "the application is not installed next to this server",
             ));
         }
-        let mut launched = launch(&self.program, &self.project.to_argument())
-            .map_err(|e| failed(&e.to_string()))?;
+        let mut launched = match self.launch_by_system() {
+            Some(launched) => launched,
+            None => launch(&self.program, &self.project.to_argument())
+                .map_err(|e| failed(&e.to_string()))?,
+        };
         let start = Instant::now();
         while start.elapsed() < self.patience {
             if self.is_open() {
@@ -89,6 +97,54 @@ impl App {
         }
         Ok(Opening::Unconfirmed)
     }
+
+    /// Demande à macOS d'ouvrir `ArchiBald.app`. Démarrée autrement, l'application n'est pour le
+    /// système qu'un programme sans nom ni icône. `None` : passer par [`launch`].
+    #[cfg(target_os = "macos")]
+    fn launch_by_system(&self) -> Option<Launched> {
+        // `open` ne transmet pas l'environnement, donc pas le mot de passe d'une base.
+        let Location::Sqlite(project) = &self.project else {
+            return None;
+        };
+        let launcher = std::env::var_os(LAUNCHER_FOLDER_VARIABLE)?;
+        let bundle = bundle_of(Path::new(&launcher))?;
+        let status = open_command(bundle, project).status().ok()?;
+        // `open` rend la main dès la fenêtre demandée : il n'y a pas de processus à suivre.
+        status.success().then_some(Launched(None))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn launch_by_system(&self) -> Option<Launched> {
+        None
+    }
+}
+
+/// Le paquet `….app` dont `folder` contient les programmes.
+#[cfg(target_os = "macos")]
+fn bundle_of(folder: &Path) -> Option<&Path> {
+    if !folder.ends_with("Contents/MacOS") || !folder.join("archibald").is_file() {
+        return None;
+    }
+    let bundle = folder.parent()?.parent()?;
+    (bundle.extension()? == "app").then_some(bundle)
+}
+
+/// Une fenêtre de plus (`-n`), dans la version de ce serveur : une autre version pourrait ne pas
+/// savoir lire le projet qu'il a ouvert.
+#[cfg(target_os = "macos")]
+fn open_command(bundle: &Path, project: &Path) -> std::process::Command {
+    use std::process::Stdio;
+    let mut command = std::process::Command::new("/usr/bin/open");
+    command
+        .args(["-n", "-a"])
+        .arg(bundle)
+        .args(["--args", concat!("+", env!("CARGO_PKG_VERSION"))])
+        .arg(project)
+        // La sortie du serveur est réservée au protocole.
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
 }
 
 /// Démarre le programme détaché du serveur. Il lui survit et n'hérite pas de ses flux : le client
@@ -169,5 +225,34 @@ mod tests {
         // Un dossier n'est pas un programme.
         std::fs::create_dir(dir.path().join("dossier")).unwrap();
         assert!(app("dossier").open().is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_bundle_is_opened_only_when_the_launcher_is_in_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        let inside = folder("Mes apps/ArchiBald.app/Contents/MacOS");
+        assert_eq!(bundle_of(&inside), None, "no program inside");
+        std::fs::write(inside.join("archibald"), "").unwrap();
+        let bundle = dir.path().join("Mes apps/ArchiBald.app");
+        assert_eq!(bundle_of(&inside), Some(bundle.as_path()));
+        let elsewhere = folder("décompressé");
+        std::fs::write(elsewhere.join("archibald"), "").unwrap();
+        assert_eq!(bundle_of(&elsewhere), None);
+
+        let project = Path::new("/Mes projets/L'été.archibald");
+        let command = open_command(&bundle, project);
+        let arguments: Vec<_> = command.get_args().collect();
+        assert_eq!(arguments[2], bundle);
+        let version = concat!("+", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            arguments[3..],
+            ["--args".as_ref(), version.as_ref(), project.as_os_str()]
+        );
     }
 }

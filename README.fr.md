@@ -217,9 +217,10 @@ ArchiBald n'est pas encore signé par Apple ni par Microsoft : le premier lancem
 - **Windows** : décompressez, puis lancez `archibald.exe`. Si SmartScreen affiche « Windows a
   protégé votre ordinateur », cliquez sur **Informations complémentaires**, puis **Exécuter quand
   même**.
-- **macOS** : décompressez et placez `ArchiBald.app` dans Applications. La première fois,
-  faites un clic droit dessus et choisissez **Ouvrir**. Si macOS refuse encore, allez dans
-  **Réglages Système › Confidentialité et sécurité** et cliquez sur **Ouvrir quand même**.
+- **macOS** : décompressez et placez `ArchiBald.app` dans Applications. Ouvrez-la
+  une fois : macOS refuse. Allez alors dans **Réglages Système › Confidentialité et sécurité**, tout
+  en bas, et cliquez sur **Ouvrir quand même**. Jusqu'à macOS 14, un clic droit sur l'application
+  puis **Ouvrir** suffit aussi.
 - **Linux** : décompressez, puis lancez `./archibald`. Il faut un pilote graphique avec Vulkan ou
   OpenGL.
 

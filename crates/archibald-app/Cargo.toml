@@ -15,6 +15,7 @@ archibald-canvas.workspace = true
 archibald-core.workspace = true
 archibald-export.workspace = true
 archibald-i18n.workspace = true
+archibald-opened-files.workspace = true
 archibald-sound.workspace = true
 archibald-store.workspace = true
 archibald-versions.workspace = true
