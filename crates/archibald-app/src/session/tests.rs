@@ -592,6 +592,9 @@ impl Connector for MarkingConnector {
     ) -> Result<Opened, Failure> {
         StoreConnector.upgrade(location, backup)
     }
+    fn is_present(&self, location: &Location) -> bool {
+        StoreConnector.is_present(location)
+    }
     fn mark_open(&self, location: &Location) -> Option<OpenMark> {
         self.0.mark_open(location).ok()
     }
