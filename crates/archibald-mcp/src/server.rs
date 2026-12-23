@@ -74,6 +74,8 @@ system is already referenced.
 the exact domain word rather than a vague one (\"invoice\", not \"document\"; \"retries 3 times, \
 then alerts\", not \"handles errors\"). A name says what the thing is; a description gives its \
 responsibility in a few words.
+- Describe the root \"/\": its description says what the project is for, and opens the specs. Do \
+not change the one the user wrote unless they ask.
 - Leave room for natural language: put details, constraints and rationale in comments, and \
 describe inputs and outputs in their free-text fields when typed values would be artificial.
 - Respect \"exhaustive\": a list marked exhaustive is complete; add nothing to it unless the user \

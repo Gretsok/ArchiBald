@@ -6,6 +6,15 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The AI knows it can introduce your project.** ArchiBald told it that it could only rename it, and
+  the beginning of the specs stayed empty. It now asks the AI to write what the project is for, with
+  a comment and links if needed.
+- **The command-line tool shows dates in your own time**, in the history and in the list of
+  transactions. They were in universal time (UTC), without saying so. If your time zone cannot be
+  found, they stay in UTC and are marked "UTC".
+
 ## [0.3.0] - 2026-12-22
 
 ### Added
