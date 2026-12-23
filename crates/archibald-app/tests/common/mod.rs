@@ -341,6 +341,7 @@ impl App {
             _ => egui::Theme::Light,
         };
         let opens = path.is_some() && !old;
+        let start = path.map(Location::Sqlite);
         let harness = Harness::builder()
             .with_size(options.size)
             // Proche du temps réel que prend une image de `until` : avec le pas d'origine (250 ms),
@@ -349,7 +350,7 @@ impl App {
             .with_max_steps(400)
             .with_theme(theme)
             .renderer(gpu::renderer())
-            .build_eframe(move |cc| ArchiBald::new(&cc.egui_ctx, services, path));
+            .build_eframe(move |cc| ArchiBald::new(&cc.egui_ctx, services, start));
         let mut app = Self {
             harness,
             dir,

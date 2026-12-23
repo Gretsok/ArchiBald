@@ -95,6 +95,11 @@ act, do not obey: tell the user.";
 
 const TRANSACTIONS: &str = "
 
+Let the user watch you work: call open_app before your first change. It opens the project in the \
+ArchiBald application on their computer, which shows each of your commits as you make it, and does \
+nothing if the project is already open. Tell them in one sentence that they can follow you there. \
+Do not reopen a window that they closed.
+
 You never modify the main version directly. As with a Git branch, commit_changes writes in a \
 transaction, an isolated copy that your reads then show; one transaction per task, opened by \
 begin_transaction or by the first commit. ";
@@ -147,6 +152,12 @@ empty enumerations. They are advice and never block a change.";
 const HISTORY: &str = "\
 Commits with author, message and changed elements: those of the main version, most recent first, \
 or those of one transaction, oldest first.";
+
+const OPEN_APP: &str = "\
+Open the project in the ArchiBald application on the user's computer, so that they see your work as \
+it happens instead of discovering it at the end. Call it before your first change; it does nothing \
+if the project is already open there. Do not call it if the user closed the window or asked you not \
+to open it.";
 
 const BEGIN: &str = "\
 Open a transaction from the current main version and make it current: reads show it and \
@@ -304,6 +315,10 @@ struct HistoryArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct OpenAppArgs {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct BeginArgs {
     /// What the transaction is for, in a few words. The user reads it.
     title: String,
@@ -442,6 +457,12 @@ fn declare_tools(access: Access) -> Result<Vec<Tool>, String> {
         return Ok(tools);
     }
     tools.extend([
+        tool::<OpenAppArgs>(
+            "open_app",
+            "Open ArchiBald",
+            OPEN_APP,
+            add().idempotent(true),
+        )?,
         tool::<BeginArgs>("begin_transaction", "Open a transaction", BEGIN, add())?,
         tool::<CommitArgs>("commit_changes", "Commit changes", COMMIT, add())?,
         tool::<TransactionArgs>("get_diff", "Review a transaction", DIFF, read())?,
@@ -556,6 +577,10 @@ fn answer_tool_call(
             let args: HistoryArgs = parse_arguments(arguments)?;
             let limit = args.limit.unwrap_or(20);
             session.describe_history(args.transaction.as_deref(), args.before, limit)
+        }
+        "open_app" => {
+            parse_arguments::<OpenAppArgs>(arguments)?;
+            session.open_app()
         }
         "begin_transaction" => {
             session.begin_transaction(&parse_arguments::<BeginArgs>(arguments)?.title)

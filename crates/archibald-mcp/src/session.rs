@@ -2,7 +2,9 @@
 //! n'écrit que dans une transaction ; la base tranche si quelqu'un d'autre écrit au même moment.
 
 use crate::{
-    ResultForAi, diff,
+    ResultForAi,
+    app::{App, Opening},
+    diff,
     ops::{CommitArgs, Operation, operation_name, parse_operations},
     plan::{CommitPlan, plan_operations},
     refs::{describe_entity, path_of},
@@ -49,6 +51,12 @@ pub struct Session {
     lang: Lang,
     read_only: bool,
     author: String,
+    /// L'application où l'utilisateur regarde, si l'IA peut l'ouvrir.
+    app: Option<App>,
+    /// L'IA a demandé l'ouverture, en vain : inutile d'insister.
+    app_unreachable: bool,
+    /// Dernière transaction pour laquelle on a vérifié que l'utilisateur voit l'IA travailler.
+    watch_checked_for: Option<TransactionId>,
     /// Simule un autre poste qui écrit entre la lecture et l'écriture.
     #[cfg(test)]
     concurrent_writer: Option<Box<dyn FnMut() + Send>>,
@@ -59,6 +67,11 @@ const MAX_ATTEMPTS: usize = 3;
 const TOO_MANY_CONCURRENT_WRITES: &str = "\
 Someone else keeps modifying the project at the same time and this call could not go through. \
 Nothing was written; send it again.";
+
+const NOBODY_WATCHES: &str = "\
+The user cannot see this work: the project is not open in ArchiBald on this computer. Call open_app \
+now, before you write more, so that they can follow it live. Do not if they closed the window or \
+asked you not to open it.";
 
 fn explain_store_error(error: StoreError) -> String {
     match error {
@@ -114,9 +127,16 @@ impl Session {
             lang,
             read_only,
             author: "AI".into(),
+            app: None,
+            app_unreachable: false,
+            watch_checked_for: None,
             #[cfg(test)]
             concurrent_writer: None,
         }
+    }
+
+    pub fn set_app(&mut self, app: App) {
+        self.app = Some(app);
     }
 
     /// Nom annoncé par le client, qui signera les écritures.
@@ -158,6 +178,7 @@ impl Session {
             };
         }
         let result = work(self);
+        self.note_if_nobody_watches();
         Reply {
             result,
             viewed_version: self.viewed_version(),
@@ -194,6 +215,48 @@ impl Session {
         self.pulse = Some(pulse);
         self.note_news();
         Ok(())
+    }
+
+    /// Dit à l'IA qui se met à écrire que l'utilisateur ne la voit pas. Une fois par transaction :
+    /// à chaque appel, elle n'y ferait plus attention, et une fenêtre fermée entre-temps l'a été
+    /// par l'utilisateur.
+    fn note_if_nobody_watches(&mut self) {
+        let current = self.current.as_ref().map(|t| t.transaction.id);
+        if current.is_none() || self.watch_checked_for == current {
+            return;
+        }
+        self.watch_checked_for = current;
+        let hidden = self.app.as_ref().is_some_and(|app| !app.is_open());
+        if hidden && !self.app_unreachable {
+            self.news.push(NOBODY_WATCHES.into());
+        }
+    }
+
+    pub fn open_app(&mut self) -> ResultForAi<ToolOutput> {
+        let Some(app) = &self.app else {
+            return Err("This server cannot open ArchiBald.".into());
+        };
+        let opening = app.open();
+        self.app_unreachable = !matches!(opening, Ok(Opening::Opened | Opening::AlreadyOpen));
+        let (state, note) = match opening? {
+            Opening::AlreadyOpen => (
+                "already_open",
+                "The project is open in ArchiBald on this computer: the user can see your work \
+                 as you commit it.",
+            ),
+            Opening::Opened => (
+                "opened",
+                "ArchiBald is open on the project. It shows each of your commits as you make it. \
+                 Tell the user in one sentence that they can follow you there.",
+            ),
+            Opening::Unconfirmed => (
+                "starting",
+                "ArchiBald was started, but the project is not open in it yet: it may be waiting \
+                 for the user, for example for a password. Tell them, then go on with your work; \
+                 do not start it again.",
+            ),
+        };
+        Ok(ToolOutput::Json(json!({ "app": state, "note": note })))
     }
 
     fn return_to_main_version(&mut self) {
@@ -862,7 +925,7 @@ fn commit_report(
 mod tests {
     use super::*;
     use crate::refs::tests::shop;
-    use archibald_store::Location;
+    use archibald_store::{Location, OpenProjects};
     use tempfile::TempDir;
 
     /// Une session et un second poste sur le même projet.
@@ -939,6 +1002,34 @@ mod tests {
         fn current(&self) -> TransactionId {
             self.session.current.as_ref().unwrap().transaction.id
         }
+    }
+
+    #[test]
+    fn the_ai_learns_once_per_transaction_that_nobody_watches() {
+        let mut d = desk();
+        let marks = OpenProjects::in_folder(d._dir.path().join("marks"));
+        let program = d._dir.path().join("absent");
+        let app = App::for_tests(program, d.location.clone(), marks.clone());
+        d.session.set_app(app);
+        let begin = |d: &mut Desk, title: &str| d.call(|s| s.begin_transaction(title)).1;
+        // Lire ne demande pas de témoin.
+        let read = d.call(|s| s.describe_history(None, None, 5));
+        assert_eq!(read.1, "");
+        // Le premier commit, qui ouvre la transaction, le dit aussi.
+        assert_eq!(d.commit(rename()).1, NOBODY_WATCHES);
+        assert_eq!(d.commit(redescribe("Later")).1, "");
+        assert_eq!(begin(&mut d, "Second"), NOBODY_WATCHES);
+
+        let window = marks.mark_open(&d.location).unwrap();
+        assert_eq!(begin(&mut d, "Watched"), "");
+        // Fermée en cours de route : l'utilisateur l'a voulu.
+        drop(window);
+        assert_eq!(d.commit(redescribe("Alone")).1, "");
+        assert_eq!(begin(&mut d, "Third"), NOBODY_WATCHES);
+
+        // L'IA a essayé, en vain.
+        assert!(d.call(Session::open_app).0.is_err());
+        assert_eq!(begin(&mut d, "Fourth"), "");
     }
 
     #[test]

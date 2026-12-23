@@ -108,8 +108,8 @@ your project through the included server.
 
 1. **They work apart.** Each piece of work goes into a **transaction**, an isolated copy, like a Git
    branch.
-2. **You watch.** The graph builds itself block by block as they write. Pause, speed up or skip to
-   the result.
+2. **You watch.** They open ArchiBald on your project if it isn't open, and the graph builds itself
+   block by block as they write. Pause, speed up or skip to the result.
 3. **You review.** See what changed, item by item, then apply it or discard it.
 4. **You can go back.** Once applied, the work is one entry in the history, and you can undo it.
 

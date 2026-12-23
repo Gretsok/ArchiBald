@@ -69,6 +69,7 @@ redémarrer Claude Desktop :
 | `get_references` | Où un système est référencé depuis d'autres graphes |
 | `get_diagnostics` | Incohérences des specs |
 | `get_history` | Commits de la version principale ou d'une transaction |
+| `open_app` | Ouvrir le projet dans ArchiBald, sur cet ordinateur, pour que vous suiviez l'IA |
 | `begin_transaction` | Ouvrir une transaction (le premier commit en ouvre une au besoin) |
 | `commit_changes` | Créer, modifier, supprimer dans la transaction ; tout passe ou rien |
 | `get_diff` | Ce que la transaction changerait aujourd'hui, et les conflits |
@@ -88,6 +89,22 @@ appliquer une transaction que vous avez ouverte.
 
 Un commit appliqué, y compris celui d'une IA, s'annule depuis l'historique de l'application.
 
+## Suivre l'IA dans ArchiBald
+
+Le serveur demande à l'IA d'appeler `open_app` avant sa première modification, et le lui rappelle
+quand elle ouvre une transaction sans que personne ne regarde. ArchiBald s'ouvre alors sur le projet
+et rejoue les commits de l'IA au fur et à mesure. Rien ne se passe si le projet y est déjà ouvert, et
+l'IA ne doit pas rouvrir une fenêtre que vous avez fermée.
+
+- L'application doit se trouver à côté du serveur, comme dans les versions publiées. Sinon, l'IA
+  continue sans elle et vous le dit.
+- Le serveur sait seulement ce qui est ouvert **sur cet ordinateur**.
+- PostgreSQL : le mot de passe n'est jamais passé à l'application par sa ligne de commande. Donnez-le
+  au serveur par `ARCHIBALD_PGPASSWORD`, et l'application le reçoit aussi.
+- Windows isole les réglages des programmes démarrés par certaines applications, dont Claude
+  Desktop. La fenêtre ouverte par l'IA peut donc avoir d'autres réglages (thème, sons, projets
+  récents) que celle que vous ouvrez vous-même.
+
 ## Ce que le serveur demande à l'IA
 
 `commit_changes` crée et modifie tous les genres de nœuds (système, application, externe, action,
@@ -104,6 +121,7 @@ mauvais genre est refusé, et l'erreur dit lequel employer.
 
 Les consignes du serveur demandent à l'IA :
 
+- d'ouvrir ArchiBald avant d'écrire, pour que vous la voyiez travailler ;
 - d'employer toujours le nœud le plus précis : une tâche planifiée est une tâche, une route HTTP un
   endpoint, un appel vers une API un appel HTTP, un document produit un fichier, un envoi à un autre
   programme un message, une personne prévenue une notification, un service tiers un système externe,

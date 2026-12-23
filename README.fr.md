@@ -110,8 +110,8 @@ connectent à votre projet par le serveur fourni.
 
 1. **Ils travaillent à part.** Chaque travail va dans une **transaction**, une copie isolée, comme
    une branche Git.
-2. **Vous regardez.** Le graphe se compose bloc par bloc pendant qu'ils écrivent. Mettez en pause,
-   accélérez ou passez au résultat.
+2. **Vous regardez.** Ils ouvrent ArchiBald sur votre projet s'il ne l'est pas, et le graphe se
+   compose bloc par bloc pendant qu'ils écrivent. Mettez en pause, accélérez ou passez au résultat.
 3. **Vous relisez.** Voyez ce qui a changé, élément par élément, puis appliquez ou abandonnez.
 4. **Vous pouvez revenir en arrière.** Une fois appliqué, ce travail est une entrée de l'historique,
    que vous pouvez annuler.

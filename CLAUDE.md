@@ -81,6 +81,9 @@ y compris celles d'une IA (`archibald-mcp`).
   (`archibald_core::steps_between`). Seul l'affichage est en retard : `Session::project()` est toujours à
   jour, et toute action qui modifie passe d'abord au résultat (`show_actual_project`). On ne mène
   l'utilisateur dans la transaction d'une IA que s'il est libre (`is_user_idle`).
+- **Fenêtre ouverte par une IA** (`open_app`) : l'application tient un verrou par projet ouvert
+  (`archibald_store::OpenProjects`), que le serveur MCP consulte. Une fenêtre fermée par
+  l'utilisateur n'est jamais rouverte sans qu'il le demande.
 - Rien de lent dans le fil d'interface : la base est lue et écrite par un fil dédié.
 - `unsafe` interdit. Pas d'`unwrap`/`expect` hors tests, sauf invariant expliqué.
 

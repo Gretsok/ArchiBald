@@ -6,6 +6,14 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The AI opens ArchiBald so you can watch it work.** Before its first change, it opens your project
+  in the application if it isn't open already, and you follow its changes live instead of finding
+  them at the end. Tell it not to if you prefer: it doesn't reopen a window you closed.
+- **ArchiBald opens straight on a PostgreSQL project** when you start it with the address of the
+  database, as it already did with a file.
+
 ### Fixed
 
 - **The AI knows it can introduce your project.** ArchiBald told it that it could only rename it, and
