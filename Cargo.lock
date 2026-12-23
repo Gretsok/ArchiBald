@@ -373,6 +373,7 @@ dependencies = [
  "archibald-i18n",
  "archibald-store",
  "clap",
+ "open",
  "rmcp",
  "serde",
  "serde_json",
@@ -394,6 +395,7 @@ name = "archibald-store"
 version = "0.3.0"
 dependencies = [
  "archibald-core",
+ "directories",
  "native-tls",
  "postgres",
  "postgres-native-tls",
@@ -1349,6 +1351,12 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dyn-clone"
@@ -3356,6 +3364,7 @@ version = "5.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d8c8b8e725ad26404d6896eb2f064294a0a7b4f1d9120210d85544684c4ca95"
 dependencies = [
+ "dunce",
  "is-wsl",
  "libc",
 ]

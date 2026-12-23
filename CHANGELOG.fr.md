@@ -6,6 +6,15 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+### Ajouts
+
+- **L'IA ouvre ArchiBald pour que vous la voyiez travailler.** Avant sa première modification, elle
+  ouvre votre projet dans l'application s'il ne l'est pas déjà, et vous suivez ses changements en
+  direct au lieu de les découvrir à la fin. Dites-lui de ne pas le faire si vous préférez : elle ne
+  rouvre pas une fenêtre que vous avez fermée.
+- **ArchiBald s'ouvre directement sur un projet PostgreSQL** quand on lui donne l'adresse de la base
+  au démarrage, comme il le faisait pour un fichier.
+
 ### Corrections
 
 - **L'IA sait qu'elle peut présenter votre projet.** ArchiBald lui disait qu'elle pouvait seulement

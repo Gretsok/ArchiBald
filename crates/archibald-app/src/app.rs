@@ -110,7 +110,7 @@ pub struct ArchiBald {
 }
 
 impl ArchiBald {
-    pub fn new(ctx: &Context, services: Services, project: Option<PathBuf>) -> Self {
+    pub fn new(ctx: &Context, services: Services, project: Option<Location>) -> Self {
         let settings = services
             .settings_path
             .as_deref()
@@ -141,8 +141,8 @@ impl ArchiBald {
             second_sample_sound_at: None,
         };
         app.apply_settings(ctx);
-        if let Some(path) = project {
-            app.start_opening(ctx, OpenRequest::Open(Location::Sqlite(path)));
+        if let Some(location) = project {
+            app.start_opening(ctx, OpenRequest::Open(location));
         }
         app
     }

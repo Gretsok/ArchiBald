@@ -42,6 +42,8 @@ insta = "1.49"
 # L'heure locale dans la CLI. Windows n'a pas de base des fuseaux : elle y est embarquée.
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 native-tls = "0.2"
+# Sous Windows seulement : lancer un programme sans lui transmettre les flux du serveur MCP.
+open = { version = "5.4", default-features = false, features = ["shellexecute-on-windows"] }
 postgres = "0.19"
 postgres-native-tls = "0.5"
 proptest = "1.12"

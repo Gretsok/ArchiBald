@@ -216,6 +216,8 @@ pub fn spawn(
         };
         match opened {
             Ok((mut backend, snapshot)) => {
+                // Tenue jusqu'à la fin de ce fil, donc du projet.
+                let _open_mark = connector.mark_open(&location);
                 let revision = snapshot.revision;
                 // Un échec de lecture ici ne doit rien empêcher : la question attendra.
                 let should_offer_pin = !matches!(request, OpenRequest::ReadOnly(_))

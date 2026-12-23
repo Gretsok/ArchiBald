@@ -97,6 +97,7 @@ async fn an_ai_proposes_and_the_main_version_waits_for_the_user() {
     assert!(instructions.contains("submit_transaction"));
     assert!(!instructions.contains("apply_transaction"));
     assert!(!names(&client).await.contains("apply_transaction"));
+    assert!(names(&client).await.contains("open_app"));
     let apply = CallToolRequestParams::new("apply_transaction");
     assert!(client.call_tool(apply).await.is_err());
 

@@ -9,6 +9,7 @@
 
 mod history;
 mod meta;
+mod open_projects;
 mod rebase;
 mod repo;
 mod schema;
@@ -16,6 +17,8 @@ mod sql;
 mod stored_names;
 
 pub use meta::{InvalidPinnedVersion, PinnedVersion, ProjectInfo, member_grants};
+
+pub use open_projects::{OpenMark, OpenProjects};
 
 /// Format des données que cette version lit et écrit. Un projet d'un format plus ancien s'ouvre
 /// en lecture seule, ou en écriture après [`Store::upgrade_format`] ; d'un format plus récent, il ne
@@ -56,6 +59,19 @@ impl Location {
             config.password = password.unwrap_or_default().to_owned();
         }
         Ok(Self::Postgres(config))
+    }
+
+    /// L'argument qui désigne ce projet pour un autre programme d'ArchiBald, l'inverse de
+    /// [`Location::from_argument`] : un chemin complet, car il peut partir d'un autre dossier, ou
+    /// l'adresse de la base. Jamais le mot de passe : la liste des processus le montrerait.
+    pub fn to_argument(&self) -> String {
+        match self {
+            Self::Sqlite(path) => std::path::absolute(path)
+                .unwrap_or_else(|_| path.clone())
+                .display()
+                .to_string(),
+            Self::Postgres(config) => config.to_url_without_password(),
+        }
     }
 
     /// Nom lisible de l'emplacement, sans le mot de passe : chemin du fichier, ou
@@ -100,6 +116,18 @@ impl fmt::Debug for PostgresConfig {
             .field("tls", &self.tls)
             .finish()
     }
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn percent_decode(s: &str) -> Result<String, StoreError> {
@@ -186,6 +214,21 @@ impl PostgresConfig {
             password: percent_decode(password)?,
             tls,
         })
+    }
+
+    fn to_url_without_password(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            percent_encode(&self.host)
+        };
+        format!(
+            "postgres://{}@{host}:{}/{}?sslmode={}",
+            percent_encode(&self.user),
+            self.port,
+            percent_encode(&self.database),
+            if self.tls { "require" } else { "disable" },
+        )
     }
 }
 
@@ -751,6 +794,27 @@ fn constraint_violation_to_conflict(e: StoreError) -> StoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_argument_reads_back_as_the_same_project_without_its_password() {
+        for url in [
+            "postgres://alice%40%C3%A9quipe:s%2Fecret@db.exemple.fr:5433/ma%20boutique",
+            "postgres://bob:secret@localhost/b?sslmode=require",
+            "postgres://bob:secret@[fe80::1]:6000/b?sslmode=disable",
+        ] {
+            let remote = PostgresConfig::from_url(url).unwrap();
+            let argument = Location::Postgres(remote.clone()).to_argument();
+            assert!(!argument.contains("ecret"), "{argument}");
+            let expected = PostgresConfig {
+                password: "autre".into(),
+                ..remote
+            };
+            let read = Location::from_argument(&argument, Some("autre")).unwrap();
+            assert!(read == Location::Postgres(expected), "{argument}");
+        }
+        let file = Location::Sqlite("été 1.archibald".into()).to_argument();
+        assert!(Path::new(&file).is_absolute() && file.ends_with("été 1.archibald"));
+    }
 
     #[test]
     fn from_url_full() {
