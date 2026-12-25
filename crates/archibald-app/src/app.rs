@@ -25,6 +25,7 @@ use crate::{
 use archibald_canvas::theme;
 use archibald_core::Project;
 use archibald_i18n::Lang;
+use archibald_opened_files::OpenedFiles;
 use archibald_sound::{Cue, Sound, SoundOutput, Speaker};
 use archibald_store::Location;
 use egui::{Context, Id, Popup, Ui, ViewportCommand};
@@ -56,6 +57,8 @@ pub struct Services {
     pub versions: Option<Arc<dyn VersionSource>>,
     /// Ce qui fait entendre les gestes.
     pub sound: Box<dyn SoundOutput>,
+    /// Les fichiers que le système demande d'ouvrir pendant que l'application tourne.
+    pub opened_files: OpenedFiles,
 }
 
 impl Default for Services {
@@ -74,6 +77,7 @@ impl Default for Services {
             launcher: versions::launcher_dir(),
             versions: LauncherVersions::from_env().map(|v| Arc::new(v) as Arc<dyn VersionSource>),
             sound: Box::new(Speaker::new(Settings::default().sound_tuning())),
+            opened_files: OpenedFiles::from_system(),
         }
     }
 }
@@ -121,6 +125,7 @@ impl ArchiBald {
         ctx.all_styles_mut(|style| style.spacing.icon_spacing = 7.0);
         // Ctrl+molette et Ctrl+plus règlent l'échelle du plan ; celle de l'interface a son menu.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        services.opened_files.wake_with(repaint_waker(ctx));
         let mut updates = VersionManager::new(services.versions.clone(), repaint_waker(ctx));
         updates.load_and_check_for_update((services.now_ms)());
         let mut app = Self {
@@ -240,6 +245,22 @@ impl ArchiBald {
             repaint_waker(ctx),
             self.services.author.clone(),
         ));
+    }
+
+    /// Double-clic dans le Finder. Un seul projet tient dans la fenêtre : les autres fichiers
+    /// attendent leur tour, et le dernier reste affiché.
+    fn open_file_from_system(&mut self, ctx: &Context) {
+        if self.is_opening() || self.blocked_departure.is_some() {
+            return;
+        }
+        let Some(file) = self.services.opened_files.take() else {
+            return;
+        };
+        let location = Location::Sqlite(file);
+        let current = self.editor.as_ref().map(|e| &e.session.location);
+        if current != Some(&location) {
+            self.leave_project(ctx, Destination::Open(location));
+        }
     }
 
     fn poll_opening(&mut self) {
@@ -599,6 +620,7 @@ impl eframe::App for ArchiBald {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let lang = self.settings.lang();
         self.poll_opening();
+        self.open_file_from_system(ctx);
         self.updates.apply_replies();
         if let Some(editor) = &mut self.editor {
             editor.receive_updates(ctx, lang);

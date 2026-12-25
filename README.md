@@ -209,9 +209,9 @@ ArchiBald isn't signed by Apple or Microsoft yet, so the first launch needs one 
 
 - **Windows**: unzip, then run `archibald.exe`. If SmartScreen says "Windows protected your PC",
   click **More info**, then **Run anyway**.
-- **macOS**: unzip and move `ArchiBald.app` to Applications. The first time, right-click it and
-  choose **Open**. If macOS still refuses, go to **System Settings › Privacy & Security** and
-  click **Open Anyway**.
+- **macOS**: unzip and move `ArchiBald.app` to Applications. Open it once: macOS
+  refuses. Then go to **System Settings › Privacy & Security**, scroll down and click **Open
+  Anyway**. On macOS 14 and earlier, right-clicking the app and choosing **Open** also works.
 - **Linux**: extract, then run `./archibald`. Needs a graphics driver with Vulkan or OpenGL.
 
 Next to it, `archibald-cli` and `archibald-mcp` start the command-line tool and the AI server of

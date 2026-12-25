@@ -20,6 +20,7 @@ min_launcher = "0.1.0"
 archibald-core = { path = "crates/archibald-core" }
 archibald-i18n = { path = "crates/archibald-i18n" }
 archibald-store = { path = "crates/archibald-store" }
+archibald-opened-files = { path = "crates/archibald-opened-files" }
 archibald-export = { path = "crates/archibald-export" }
 archibald-canvas = { path = "crates/archibald-canvas" }
 archibald-sound = { path = "crates/archibald-sound" }

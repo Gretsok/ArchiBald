@@ -7,6 +7,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+### Added
+
+- **On a Mac, `ArchiBald.app` has its icon, and opens your projects with a double-click.** The
+  launcher does not replace these files when it updates itself: download it again to get them.
+
 ## [0.2.0] - 2026-12-22
 
 ### Security

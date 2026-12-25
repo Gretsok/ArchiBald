@@ -186,7 +186,11 @@ code du store, partage la CI et `xtask`. Mais il est **publié à part**, avec s
   (l'application, le lanceur, ou les deux). `cargo xtask bump app|launcher` monte l'une ou l'autre ;
   `cargo xtask notes app|launcher` en tire les notes.
 - **macOS** : `ArchiBald.app` contient le lanceur ; les versions de l'application vont dans
-  `~/Library/Application Support/ArchiBald/versions/`.
+  `~/Library/Application Support/ArchiBald/versions/`. Son contenu (icône, type de fichier
+  `.archibald`) est dans `crates/archibald-launcher/macos/`. Le système n'associe une fenêtre à
+  `ArchiBald.app` que s'il l'a lui-même démarrée : le serveur MCP passe donc par `open`. Un
+  double-clic n'arrive pas en argument mais par un événement, après que le lanceur a cédé la place :
+  il démarre la version par défaut, et c'est elle qui ouvre le fichier (`archibald-opened-files`).
 
 ## Découpage
 
