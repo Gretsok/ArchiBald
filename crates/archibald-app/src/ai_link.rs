@@ -1,7 +1,7 @@
 //! De quoi connecter une IA au projet ouvert, par le serveur `archibald-mcp`. L'application ne
 //! touche à aucune configuration : elle prépare ce qu'il faut copier.
 
-use archibald_store::{Location, PostgresConfig};
+use archibald_store::Location;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -34,15 +34,7 @@ pub struct AiLink {
 
 impl AiLink {
     pub fn new(server: &Path, location: &Location, access: Access) -> Self {
-        let project = match location {
-            // Le serveur est lancé depuis un autre dossier : le chemin doit être complet.
-            Location::Sqlite(path) => std::path::absolute(path)
-                .unwrap_or_else(|_| path.clone())
-                .display()
-                .to_string(),
-            Location::Postgres(config) => url_without_password(config),
-        };
-        let mut args = vec![project];
+        let mut args = vec![location.to_argument()];
         args.extend(match access {
             Access::ReadOnly => Some("--read-only".to_owned()),
             Access::Propose => None,
@@ -102,36 +94,10 @@ fn quote_for_terminal(word: &str) -> String {
     out
 }
 
-fn url_without_password(config: &PostgresConfig) -> String {
-    let host = if config.host.contains(':') {
-        format!("[{}]", config.host)
-    } else {
-        percent_encode(&config.host)
-    };
-    format!(
-        "postgres://{}@{host}:{}/{}?sslmode={}",
-        percent_encode(&config.user),
-        config.port,
-        percent_encode(&config.database),
-        if config.tls { "require" } else { "disable" },
-    )
-}
-
-fn percent_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use archibald_store::PostgresConfig;
 
     fn remote() -> PostgresConfig {
         PostgresConfig {

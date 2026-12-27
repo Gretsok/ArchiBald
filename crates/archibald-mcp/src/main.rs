@@ -1,6 +1,7 @@
 //! Serveur MCP d'ArchiBald : une IA lit et modifie un projet, seule ou pendant qu'il est ouvert
 //! dans l'application. stdout est réservé au protocole ; tout message va sur stderr.
 
+mod app;
 mod diff;
 mod layout;
 mod ops;
@@ -57,7 +58,16 @@ fn serve_project(args: &Args) -> Result<(), Box<dyn Error>> {
     };
     let (store, snapshot) = open(&location)?;
     let lang = Lang::from_locale(&args.lang).unwrap_or_default();
-    let session = session::Session::new(store, snapshot, lang, args.read_only);
+    let mut session = session::Session::new(store, snapshot, lang, args.read_only);
+    // En lecture seule, l'IA ne fait rien que l'utilisateur puisse regarder.
+    if !args.read_only {
+        // Complet : le serveur peut changer de dossier en ouvrant l'application.
+        let project = match &location {
+            Location::Sqlite(path) => Location::Sqlite(std::path::absolute(path)?),
+            remote => remote.clone(),
+        };
+        session.set_app(app::App::beside_this_server(project)?);
+    }
     // Gardée ici jusqu'à la fin : le client PostgreSQL ne doit pas être libéré dans le contexte
     // asynchrone, il y paniquerait.
     let session = Arc::new(Mutex::new(session));

@@ -4,8 +4,8 @@ use super::{
 };
 use archibald_core::{Change, Position, Resolutions, System, merge};
 use archibald_store::{
-    ChangeCounters, LoggedCommit, ProjectAtRevision, RevisionChange, Signature, Store,
-    TransactionSnapshot,
+    ChangeCounters, LoggedCommit, OpenMark, OpenProjects, ProjectAtRevision, RevisionChange,
+    Signature, Store, TransactionSnapshot,
 };
 use std::sync::Mutex;
 
@@ -547,7 +547,12 @@ impl Disk {
         Store::open(&self.location()).unwrap().0
     }
 
+    fn marks(&self) -> OpenProjects {
+        OpenProjects::in_folder(self.dir.path().join("marks"))
+    }
+
     fn session(&self) -> Session {
+        let connector = Arc::new(MarkingConnector(self.marks()));
         let timing = StoreTiming {
             poll: Duration::from_millis(15),
             busy_retry: Duration::from_millis(5),
@@ -555,8 +560,7 @@ impl Disk {
         };
         let start = OpenRequest::Open(self.location());
         let wake: InterfaceWaker = Arc::new(|| {});
-        let mut opening =
-            Opening::start(start, Arc::new(StoreConnector), timing, wake, "Léa".into());
+        let mut opening = Opening::start(start, connector, timing, wake, "Léa".into());
         loop {
             match opening.poll() {
                 OpeningState::Ready(session) => return *session,
@@ -566,6 +570,50 @@ impl Disk {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+/// La vraie base, mais qui marque ses projets ouverts dans le dossier de l'essai.
+struct MarkingConnector(OpenProjects);
+
+impl Connector for MarkingConnector {
+    fn open(&self, location: &Location) -> Result<Opened, Failure> {
+        StoreConnector.open(location)
+    }
+    fn create(&self, location: &Location, project: &Project) -> Result<Opened, Failure> {
+        StoreConnector.create(location, project)
+    }
+    fn open_read_only(&self, location: &Location) -> Result<Opened, Failure> {
+        StoreConnector.open_read_only(location)
+    }
+    fn upgrade(
+        &self,
+        location: &Location,
+        backup: Option<&std::path::Path>,
+    ) -> Result<Opened, Failure> {
+        StoreConnector.upgrade(location, backup)
+    }
+    fn is_present(&self, location: &Location) -> bool {
+        StoreConnector.is_present(location)
+    }
+    fn mark_open(&self, location: &Location) -> Option<OpenMark> {
+        self.0.mark_open(location).ok()
+    }
+}
+
+#[test]
+fn other_programs_know_that_the_project_is_open_until_it_is_closed() {
+    let disk = Disk::new();
+    let marks = disk.marks();
+    let session = disk.session();
+    assert!(marks.is_open(&disk.location()));
+    drop(session);
+    for _ in 0..1000 {
+        if !marks.is_open(&disk.location()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("still marked as open");
 }
 
 fn begin(session: &mut Session, title: &str) -> TransactionId {

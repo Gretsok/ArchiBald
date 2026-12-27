@@ -108,8 +108,8 @@ your project through the included server.
 
 1. **They work apart.** Each piece of work goes into a **transaction**, an isolated copy, like a Git
    branch.
-2. **You watch.** The graph builds itself block by block as they write. Pause, speed up or skip to
-   the result.
+2. **You watch.** They open ArchiBald on your project if it isn't open, and the graph builds itself
+   block by block as they write. Pause, speed up or skip to the result.
 3. **You review.** See what changed, item by item, then apply it or discard it.
 4. **You can go back.** Once applied, the work is one entry in the history, and you can undo it.
 
@@ -209,9 +209,9 @@ ArchiBald isn't signed by Apple or Microsoft yet, so the first launch needs one 
 
 - **Windows**: unzip, then run `archibald.exe`. If SmartScreen says "Windows protected your PC",
   click **More info**, then **Run anyway**.
-- **macOS**: unzip and move `ArchiBald.app` to Applications. The first time, right-click it and
-  choose **Open**. If macOS still refuses, go to **System Settings › Privacy & Security** and
-  click **Open Anyway**.
+- **macOS**: unzip and move `ArchiBald.app` to Applications. Open it once: macOS
+  refuses. Then go to **System Settings › Privacy & Security**, scroll down and click **Open
+  Anyway**. On macOS 14 and earlier, right-clicking the app and choosing **Open** also works.
 - **Linux**: extract, then run `./archibald`. Needs a graphics driver with Vulkan or OpenGL.
 
 Next to it, `archibald-cli` and `archibald-mcp` start the command-line tool and the AI server of

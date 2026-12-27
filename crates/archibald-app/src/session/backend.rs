@@ -2,9 +2,9 @@
 
 use archibald_core::{ChangeSet, Project};
 use archibald_store::{
-    ChangeCounters, Location, LoggedCommit, PinnedVersion, ProjectAtRevision, ProjectInfo,
-    Revision, RevisionChange, Signature, Store, StoreError, Transaction, TransactionId,
-    TransactionSnapshot,
+    ChangeCounters, Location, LoggedCommit, OpenMark, OpenProjects, PinnedVersion,
+    ProjectAtRevision, ProjectInfo, Revision, RevisionChange, Signature, Store, StoreError,
+    Transaction, TransactionId, TransactionSnapshot,
 };
 use std::path::Path;
 
@@ -213,6 +213,12 @@ pub trait Connector: Send + Sync {
     fn is_present(&self, _: &Location) -> bool {
         true
     }
+
+    /// Fait savoir aux autres programmes de cet ordinateur que le projet est ouvert, tant que la
+    /// marque existe. Simple confort : un échec ne se signale pas.
+    fn mark_open(&self, _: &Location) -> Option<OpenMark> {
+        None
+    }
 }
 
 impl Backend for Store {
@@ -294,6 +300,10 @@ impl Connector for StoreConnector {
             Location::Sqlite(path) => path.exists(),
             Location::Postgres(_) => true,
         }
+    }
+
+    fn mark_open(&self, location: &Location) -> Option<OpenMark> {
+        OpenProjects::of_this_user()?.mark_open(location).ok()
     }
 
     fn open(&self, location: &Location) -> Result<Opened, Failure> {

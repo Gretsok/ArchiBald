@@ -6,6 +6,32 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+### Added
+
+- **The AI opens ArchiBald so you can watch it work.** Before its first change, it opens your project
+  in the application if it isn't open already, and you follow its changes live instead of finding
+  them at the end. Tell it not to if you prefer: it doesn't reopen a window you closed.
+- **ArchiBald opens straight on a PostgreSQL project** when you start it with the address of the
+  database, as it already did with a file.
+- **On a Mac, double-clicking a project opens it in ArchiBald**, even when the application is already
+  running: your current project is saved, then replaced. This needs launcher 0.3.0, downloaded
+  again: letting the launcher update itself is not enough.
+
+### Fixed
+
+- **On a Mac, the window opened by the AI is recognised as ArchiBald**, with its name in the menu bar
+  and in the Dock. It used to appear as a nameless program.
+- **The Mac installation steps work on recent versions.** Since macOS 15, right-clicking the
+  application no longer gets past the first refusal: the README now goes through System Settings.
+- **The AI knows it can introduce your project.** ArchiBald told it that it could only rename it, and
+  the beginning of the specs stayed empty. It now asks the AI to write what the project is for, with
+  a comment and links if needed.
+- **The command-line tool shows dates in your own time**, in the history and in the list of
+  transactions. They were in universal time (UTC), without saying so. If your time zone cannot be
+  found, they stay in UTC and are marked "UTC".
+
 ## [0.3.0] - 2026-12-22
 
 ### Added
@@ -156,7 +182,8 @@ First public version.
 - **Keyboard and screen readers.** Everything works from the keyboard (F1 lists the shortcuts) and
   every control has an accessible name.
 
-[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0

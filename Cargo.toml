@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -20,6 +20,7 @@ min_launcher = "0.1.0"
 archibald-core = { path = "crates/archibald-core" }
 archibald-i18n = { path = "crates/archibald-i18n" }
 archibald-store = { path = "crates/archibald-store" }
+archibald-opened-files = { path = "crates/archibald-opened-files" }
 archibald-export = { path = "crates/archibald-export" }
 archibald-canvas = { path = "crates/archibald-canvas" }
 archibald-sound = { path = "crates/archibald-sound" }
@@ -39,7 +40,11 @@ egui-wgpu = { version = "0.38.1", default-features = false }
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot", "eframe"] }
 getrandom = "0.4"
 insta = "1.49"
+# L'heure locale dans la CLI. Windows n'a pas de base des fuseaux : elle y est embarquée.
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 native-tls = "0.2"
+# Sous Windows seulement : lancer un programme sans lui transmettre les flux du serveur MCP.
+open = { version = "5.4", default-features = false, features = ["shellexecute-on-windows"] }
 postgres = "0.19"
 postgres-native-tls = "0.5"
 proptest = "1.12"

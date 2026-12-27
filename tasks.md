@@ -111,6 +111,7 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [x] Suivi automatique de l'IA (demande de l'utilisateur), quand il n'a rien en cours ; débrayable
 - [x] Essayé dans la vraie fenêtre, avec une IA simulée par le serveur MCP
 - [ ] Non essayé : vrai client Claude, projet PostgreSQL partagé
+- [x] `open_app` : l'IA ouvre l'application avant d'écrire ; rappel une fois par transaction quand personne ne regarde
 
 ## Décisions
 | Sujet | Choix | Raison |

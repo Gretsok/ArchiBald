@@ -16,6 +16,7 @@ archibald-export.workspace = true
 archibald-i18n.workspace = true
 archibald-store.workspace = true
 clap.workspace = true
+jiff.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

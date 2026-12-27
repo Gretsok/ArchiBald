@@ -19,6 +19,7 @@ use archibald_app::{
 };
 use archibald_core::{ChangeSet, Project};
 use archibald_i18n::Lang;
+use archibald_opened_files::OpenedFiles;
 use archibald_sound::{Cue, Sound, SoundOutput, SoundSettings};
 use archibald_store::{
     ChangeCounters, Location, LoggedCommit, ProjectAtRevision, Revision, RevisionChange, Signature,
@@ -261,6 +262,8 @@ pub struct App {
     pub files: FakeFiles,
     pub broken: Arc<AtomicBool>,
     pub sounds: Recorder,
+    /// Pour jouer le système qui demande d'ouvrir un fichier.
+    pub opened_files: OpenedFiles,
 }
 
 impl App {
@@ -318,6 +321,7 @@ impl App {
         let files = FakeFiles::default();
         let broken = Arc::new(AtomicBool::new(false));
         let sounds = Recorder::default();
+        let opened_files = OpenedFiles::default();
         let services = Services {
             connector: Arc::new(Breakable {
                 broken: broken.clone(),
@@ -335,12 +339,14 @@ impl App {
             launcher: None,
             versions: options.versions.clone(),
             sound: Box::new(sounds.clone()),
+            opened_files: opened_files.clone(),
         };
         let theme = match options.theme {
             ThemeChoice::Dark => egui::Theme::Dark,
             _ => egui::Theme::Light,
         };
         let opens = path.is_some() && !old;
+        let start = path.map(Location::Sqlite);
         let harness = Harness::builder()
             .with_size(options.size)
             // Proche du temps réel que prend une image de `until` : avec le pas d'origine (250 ms),
@@ -349,13 +355,14 @@ impl App {
             .with_max_steps(400)
             .with_theme(theme)
             .renderer(gpu::renderer())
-            .build_eframe(move |cc| ArchiBald::new(&cc.egui_ctx, services, path));
+            .build_eframe(move |cc| ArchiBald::new(&cc.egui_ctx, services, start));
         let mut app = Self {
             harness,
             dir,
             files,
             broken,
             sounds,
+            opened_files,
         };
         if opens {
             app.wait_until("project opened", |app| {

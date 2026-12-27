@@ -167,6 +167,8 @@ pub struct Env {
     pub locale: Option<String>,
     /// Nom d'utilisateur du système, pour signer les commits.
     pub user: Option<String>,
+    /// Fuseau où afficher les dates ; `None` : inconnu, elles restent en UTC et le disent.
+    pub time_zone: Option<jiff::tz::TimeZone>,
 }
 
 impl Env {
@@ -180,6 +182,7 @@ impl Env {
             user: var("USERNAME")
                 .or_else(|| var("USER"))
                 .or_else(|| var("LOGNAME")),
+            time_zone: jiff::tz::TimeZone::try_system().ok(),
         }
     }
 

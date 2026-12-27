@@ -14,6 +14,7 @@ use archibald_store::{
     TransactionId, TransactionStatus,
 };
 use clap::{Args, Subcommand};
+use jiff::{Timestamp, tz::TimeZone};
 use std::io::Write;
 use uuid::Uuid;
 
@@ -154,25 +155,20 @@ pub(crate) fn find_transaction(
 
 // --- Affichage ---
 
-/// `AAAA-MM-JJ HH:MM` en UTC, sans dépendance de calendrier.
-fn format_time(ms: i64) -> String {
-    let secs = ms.div_euclid(1000);
-    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Jours depuis 1970 -> date civile (algorithme de H. Hinnant).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
-        rem / 3600,
-        rem % 3600 / 60
-    )
+/// `AAAA-MM-JJ HH:MM` à l'heure de l'utilisateur. Sans fuseau connu, l'heure est en UTC et le dit :
+/// elle passerait sinon pour l'heure locale.
+fn format_time(ms: i64, time_zone: Option<&TimeZone>) -> String {
+    // Une date hors du calendrier ne peut venir que d'une base abîmée : elle reste lisible telle
+    // quelle et n'empêche pas de lire le reste de l'historique.
+    let Ok(time) = Timestamp::from_millisecond(ms) else {
+        return format!("{ms} ms");
+    };
+    let format = match time_zone {
+        Some(_) => "%Y-%m-%d %H:%M",
+        None => "%Y-%m-%d %H:%M UTC",
+    };
+    let zone = time_zone.cloned().unwrap_or(TimeZone::UTC);
+    time.to_zoned_datetime(zone).strftime(format).to_string()
 }
 
 /// Le signataire. `includes_ai` : une IA a participé, même si c'est un humain qui signe.
@@ -268,7 +264,7 @@ pub(crate) fn print_history(
         text.push_str(&format!(
             "{}  {rev:<5} {}  {}  {}\n",
             short_id(commit.id.0),
-            format_time(commit.created_at_ms),
+            format_time(commit.created_at_ms, env.time_zone.as_ref()),
             describe_author(lang, &commit.signature, commit.includes_ai),
             describe_commit(lang, commit, &before, &after),
         ));
@@ -314,7 +310,7 @@ fn list_transactions(a: &ListArgs, env: &Env, out: &mut dyn Write) -> Result<i32
             short_id(t.id.0),
             describe_status(lang, t.status),
             t.commits,
-            format_time(t.updated_at_ms),
+            format_time(t.updated_at_ms, env.time_zone.as_ref()),
             describe_author(lang, &t.signature, t.has_ai_commits),
             describe_title(lang, t)
         ));
@@ -605,4 +601,22 @@ pub(crate) fn revert_commit(
         |store, main, merged, ()| store.commit_signed(Some(main), merged, &signature),
     )?;
     Ok(report_merge(lang, out, revision, "export.cli_reverted", id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_follow_the_time_zone_and_its_daylight_saving() {
+        let paris = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("time zone");
+        let paris = Some(&paris);
+        // 2026-12-22 23:30 UTC : à Paris, c'est déjà le lendemain.
+        assert_eq!(format_time(1_797_982_200_000, paris), "2026-12-23 00:30");
+        assert_eq!(format_time(1_797_982_200_000, None), "2026-12-22 23:30 UTC");
+        // 2026-07-01 12:00 UTC, en heure d'été.
+        assert_eq!(format_time(1_782_907_200_000, paris), "2026-07-01 14:00");
+        assert_eq!(format_time(0, None), "1970-01-01 00:00 UTC");
+        assert_eq!(format_time(i64::MAX, paris), format!("{} ms", i64::MAX));
+    }
 }

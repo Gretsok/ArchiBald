@@ -110,8 +110,8 @@ connectent à votre projet par le serveur fourni.
 
 1. **Ils travaillent à part.** Chaque travail va dans une **transaction**, une copie isolée, comme
    une branche Git.
-2. **Vous regardez.** Le graphe se compose bloc par bloc pendant qu'ils écrivent. Mettez en pause,
-   accélérez ou passez au résultat.
+2. **Vous regardez.** Ils ouvrent ArchiBald sur votre projet s'il ne l'est pas, et le graphe se
+   compose bloc par bloc pendant qu'ils écrivent. Mettez en pause, accélérez ou passez au résultat.
 3. **Vous relisez.** Voyez ce qui a changé, élément par élément, puis appliquez ou abandonnez.
 4. **Vous pouvez revenir en arrière.** Une fois appliqué, ce travail est une entrée de l'historique,
    que vous pouvez annuler.
@@ -217,9 +217,10 @@ ArchiBald n'est pas encore signé par Apple ni par Microsoft : le premier lancem
 - **Windows** : décompressez, puis lancez `archibald.exe`. Si SmartScreen affiche « Windows a
   protégé votre ordinateur », cliquez sur **Informations complémentaires**, puis **Exécuter quand
   même**.
-- **macOS** : décompressez et placez `ArchiBald.app` dans Applications. La première fois,
-  faites un clic droit dessus et choisissez **Ouvrir**. Si macOS refuse encore, allez dans
-  **Réglages Système › Confidentialité et sécurité** et cliquez sur **Ouvrir quand même**.
+- **macOS** : décompressez et placez `ArchiBald.app` dans Applications. Ouvrez-la
+  une fois : macOS refuse. Allez alors dans **Réglages Système › Confidentialité et sécurité**, tout
+  en bas, et cliquez sur **Ouvrir quand même**. Jusqu'à macOS 14, un clic droit sur l'application
+  puis **Ouvrir** suffit aussi.
 - **Linux** : décompressez, puis lancez `./archibald`. Il faut un pilote graphique avec Vulkan ou
   OpenGL.
 

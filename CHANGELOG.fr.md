@@ -6,6 +6,33 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+## [0.4.0] - 2026-12-27
+
+### Ajouts
+
+- **L'IA ouvre ArchiBald pour que vous la voyiez travailler.** Avant sa première modification, elle
+  ouvre votre projet dans l'application s'il ne l'est pas déjà, et vous suivez ses changements en
+  direct au lieu de les découvrir à la fin. Dites-lui de ne pas le faire si vous préférez : elle ne
+  rouvre pas une fenêtre que vous avez fermée.
+- **ArchiBald s'ouvre directement sur un projet PostgreSQL** quand on lui donne l'adresse de la base
+  au démarrage, comme il le faisait pour un fichier.
+- **Sur Mac, un double-clic sur un projet l'ouvre dans ArchiBald**, même si l'application tourne
+  déjà : votre projet en cours est enregistré, puis remplacé. Il faut pour cela le lanceur 0.3.0,
+  à télécharger à nouveau : la mise à jour automatique du lanceur ne suffit pas.
+
+### Corrections
+
+- **Sur Mac, la fenêtre ouverte par l'IA est reconnue comme ArchiBald**, avec son nom dans la barre
+  des menus et dans le Dock. Elle apparaissait comme un programme sans nom.
+- **Les étapes d'installation sur Mac marchent avec les versions récentes.** Depuis macOS 15, un clic
+  droit sur l'application ne passe plus le premier refus : le README passe par les Réglages Système.
+- **L'IA sait qu'elle peut présenter votre projet.** ArchiBald lui disait qu'elle pouvait seulement
+  le renommer, et le début des specs restait vide. Il lui demande maintenant d'écrire à quoi sert le
+  projet, avec au besoin un commentaire et des liens.
+- **L'outil en ligne de commande affiche les dates à votre heure**, dans l'historique et la liste des
+  transactions. Elles étaient en temps universel (UTC), sans le dire. Si votre fuseau horaire est
+  introuvable, elles restent en UTC et la mention « UTC » les suit.
+
 ## [0.3.0] - 2026-12-22
 
 ### Ajouts
@@ -168,7 +195,8 @@ Première version publique.
 - **Clavier et lecteurs d'écran.** Tout se fait au clavier (F1 liste les raccourcis) et chaque
   commande a un nom accessible.
 
-[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...HEAD
+[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0

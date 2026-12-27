@@ -346,6 +346,26 @@ fn a_project_reopened_at_once_has_the_last_text_typed() {
     assert!(app.project().systems().any(|s| s.name == "Caisse"));
 }
 
+/// Sous macOS, un double-clic dans le Finder arrive à l'application déjà ouverte.
+#[test]
+fn a_file_opened_from_the_system_replaces_the_project_after_saving_it() {
+    let mut app = App::shop(Options::default());
+    let shop = app.dir.path().join("Boutique.archibald");
+    let other = app.dir.path().join("Été.archibald");
+    Store::create(&Location::Sqlite(other.clone()), &Project::new("Été")).unwrap();
+    app.go_to("Paiement");
+    app.fill("Nom", "Caisse");
+
+    for file in [other, shop] {
+        app.opened_files.push(file.clone());
+        app.wait_until("the file opened", |a| {
+            let editor = a.harness.state().editor();
+            editor.is_some_and(|e| e.session.location == Location::Sqlite(file.clone()))
+        });
+    }
+    assert!(app.project().systems().any(|s| s.name == "Caisse"));
+}
+
 /// Un lecteur d'écran lit le nom seul : dans une liste, il doit dire de quelle ligne il s'agit.
 #[test]
 fn repeated_fields_say_which_element_they_edit() {

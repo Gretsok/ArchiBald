@@ -271,12 +271,13 @@ dependencies = [
 
 [[package]]
 name = "archibald-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-canvas",
  "archibald-core",
  "archibald-export",
  "archibald-i18n",
+ "archibald-opened-files",
  "archibald-sound",
  "archibald-store",
  "archibald-versions",
@@ -295,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-canvas"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
  "archibald-i18n",
@@ -306,13 +307,14 @@ dependencies = [
 
 [[package]]
 name = "archibald-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
  "archibald-export",
  "archibald-i18n",
  "archibald-store",
  "clap",
+ "jiff",
  "rusqlite",
  "serde_json",
  "tempfile",
@@ -321,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "serde",
@@ -332,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-export"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
  "archibald-i18n",
@@ -344,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-i18n"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "toml",
@@ -352,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-launcher"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "archibald-core",
  "archibald-i18n",
@@ -365,13 +367,14 @@ dependencies = [
 
 [[package]]
 name = "archibald-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
  "archibald-export",
  "archibald-i18n",
  "archibald-store",
  "clap",
+ "open",
  "rmcp",
  "serde",
  "serde_json",
@@ -381,8 +384,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "archibald-opened-files"
+version = "0.4.0"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-services",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "archibald-sound"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cpal",
  "serde",
@@ -390,9 +402,10 @@ dependencies = [
 
 [[package]]
 name = "archibald-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
+ "directories",
  "native-tls",
  "postgres",
  "postgres-native-tls",
@@ -407,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-versions"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-i18n",
  "base64",
@@ -1348,6 +1361,12 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dyn-clone"
@@ -2432,10 +2451,12 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2457,6 +2478,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -3119,6 +3155,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-services"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "583300ad934cba24ff5292aee751ecc070f7ca6b39a574cc21b7b5e588e06a0b"
+dependencies = [
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-security",
+]
+
+[[package]]
 name = "objc2-core-text"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3158,6 +3206,7 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-services",
 ]
 
 [[package]]
@@ -3232,6 +3281,17 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
+]
+
+[[package]]
+name = "objc2-security"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
 ]
 
 [[package]]
@@ -3338,6 +3398,7 @@ version = "5.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d8c8b8e725ad26404d6896eb2f064294a0a7b4f1d9120210d85544684c4ca95"
 dependencies = [
+ "dunce",
  "is-wsl",
  "libc",
 ]

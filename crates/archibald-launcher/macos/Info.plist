@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>ArchiBald</string>
+  <key>CFBundleDisplayName</key><string>ArchiBald</string>
+  <key>CFBundleIdentifier</key><string>io.github.gretsok.archibald</string>
+  <key>CFBundleExecutable</key><string>archibald</string>
+  <key>CFBundleIconFile</key><string>ArchiBald</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <!-- Remplacées par prepare-app.sh. -->
+  <key>CFBundleShortVersionString</key><string>0.0.0</string>
+  <key>CFBundleVersion</key><string>0.0.0</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>UTExportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.gretsok.archibald.project</string>
+      <key>UTTypeDescription</key><string>ArchiBald project</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeIconFile</key><string>ArchiBald</string>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>archibald</string></array>
+      </dict>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>ArchiBald project</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeIconFile</key><string>ArchiBald</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array><string>io.github.gretsok.archibald.project</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>
