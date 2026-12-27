@@ -6,6 +6,8 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
 ### Added
 
 - **The AI opens ArchiBald so you can watch it work.** Before its first change, it opens your project
@@ -14,8 +16,8 @@ Every change that matters to ArchiBald users, newest first. The format follows
 - **ArchiBald opens straight on a PostgreSQL project** when you start it with the address of the
   database, as it already did with a file.
 - **On a Mac, double-clicking a project opens it in ArchiBald**, even when the application is already
-  running: your current project is saved, then replaced. This needs the next version of the launcher,
-  downloaded again.
+  running: your current project is saved, then replaced. This needs launcher 0.3.0, downloaded
+  again: letting the launcher update itself is not enough.
 
 ### Fixed
 
@@ -180,7 +182,8 @@ First public version.
 - **Keyboard and screen readers.** Everything works from the keyboard (F1 lists the shortcuts) and
   every control has an accessible name.
 
-[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0

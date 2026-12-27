@@ -6,6 +6,8 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+## [0.4.0] - 2026-12-27
+
 ### Ajouts
 
 - **L'IA ouvre ArchiBald pour que vous la voyiez travailler.** Avant sa première modification, elle
@@ -15,8 +17,8 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 - **ArchiBald s'ouvre directement sur un projet PostgreSQL** quand on lui donne l'adresse de la base
   au démarrage, comme il le faisait pour un fichier.
 - **Sur Mac, un double-clic sur un projet l'ouvre dans ArchiBald**, même si l'application tourne
-  déjà : votre projet en cours est enregistré, puis remplacé. Il faut pour cela la prochaine version
-  du lanceur, téléchargée à nouveau.
+  déjà : votre projet en cours est enregistré, puis remplacé. Il faut pour cela le lanceur 0.3.0,
+  à télécharger à nouveau : la mise à jour automatique du lanceur ne suffit pas.
 
 ### Corrections
 
@@ -193,7 +195,8 @@ Première version publique.
 - **Clavier et lecteurs d'écran.** Tout se fait au clavier (F1 liste les raccourcis) et chaque
   commande a un nom accessible.
 
-[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...HEAD
+[Non publié]: https://github.com/Gretsok/ArchiBald/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Gretsok/ArchiBald/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Gretsok/ArchiBald/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Gretsok/ArchiBald/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/v0.1.0

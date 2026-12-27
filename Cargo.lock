@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-canvas",
  "archibald-core",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-canvas"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
  "archibald-i18n",
@@ -307,7 +307,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
  "archibald-export",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "serde",
@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-export"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
  "archibald-i18n",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-i18n"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "toml",
@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-launcher"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "archibald-core",
  "archibald-i18n",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
  "archibald-export",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-opened-files"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-core-services",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-sound"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "cpal",
  "serde",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-store"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-core",
  "directories",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "archibald-versions"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "archibald-i18n",
  "base64",
