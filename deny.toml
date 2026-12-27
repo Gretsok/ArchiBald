@@ -1,6 +1,11 @@
 # Contrôlé en CI par cargo-deny.
 [advisories]
 yanked = "deny"
+# Failles connues sans correctif utilisable. Chaque exception renvoie à une issue et disparaît avec
+# la mise à jour qui corrige : cargo-deny avertit quand elle ne sert plus.
+ignore = [
+  { id = "RUSTSEC-2026-0724", reason = "zbus 5, sous Linux par AccessKit : pas encore de version d'AccessKit pour zbus 6.9. Voir https://github.com/Gretsok/ArchiBald/issues/54" },
+]
 
 [licenses]
 allow = [
