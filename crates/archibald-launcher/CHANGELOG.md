@@ -7,6 +7,8 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Added
 
 - **On a Mac, `ArchiBald.app` has its icon, and opens your projects with a double-click.** The
@@ -31,6 +33,7 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 - **`archibald-launcher`** lists, installs and removes versions, chooses the default one and updates
   the launcher itself.
 
-[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.2.0...HEAD
+[Unreleased]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.3.0...HEAD
+[0.3.0]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.2.0...launcher-v0.3.0
 [0.2.0]: https://github.com/Gretsok/ArchiBald/compare/launcher-v0.1.0...launcher-v0.2.0
 [0.1.0]: https://github.com/Gretsok/ArchiBald/releases/tag/launcher-v0.1.0
