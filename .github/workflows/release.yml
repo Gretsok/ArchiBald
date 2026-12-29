@@ -165,6 +165,11 @@ jobs:
           set -euo pipefail
           exe=
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          # Un Windows neuf n'a pas ce fichier de Microsoft (voir .cargo/config.toml).
+          if [ "$RUNNER_OS" = Windows ] && grep -qai 'vcruntime140' target/release/archibald*.exe; then
+            echo "::error::Un exécutable réclame VCRUNTIME140.dll"
+            exit 1
+          fi
           # Le même dossier de tête pour les deux familles : le lanceur l'attend.
           pack() {
             local name=$1
