@@ -138,6 +138,7 @@ impl Build {
                 from,
                 to,
                 description: description.into(),
+                linked: Vec::new(),
             }
             .into(),
         );

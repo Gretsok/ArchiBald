@@ -15,6 +15,7 @@ use crate::{
     draft::{Drafts, FieldKey},
     export_dialog::ExportDialog,
     history::HistoryDialog,
+    models::ModelsDialog,
     notices::Notices,
     picker::Picker,
     reference_target::ReferenceTargetDialog,
@@ -28,7 +29,7 @@ use crate::{
     types::ClassLabels,
 };
 use archibald_canvas::{CanvasState, WheelMode};
-use archibald_core::{EntityId, Project, SystemId};
+use archibald_core::{DependencyId, EntityId, Project, SystemId, Use};
 use archibald_i18n::Lang;
 use archibald_sound::{Cue, Sound};
 use archibald_store::TransactionId;
@@ -68,6 +69,26 @@ impl CachedLabels {
     }
 }
 
+/// Usages derrière la dépendance que montre l'inspecteur : les chercher parcourt ses deux bouts,
+/// trop pour chaque image sur un grand projet.
+struct CachedUses {
+    key: UsesKey,
+    uses: Vec<Use>,
+}
+
+/// Version du projet, vrai s'il s'agit de la lecture en cours, et dépendance.
+type UsesKey = (u64, bool, DependencyId);
+
+impl CachedUses {
+    fn new(project: &Project, key: UsesKey) -> Self {
+        let dependency = project.dependency(key.2);
+        Self {
+            key,
+            uses: dependency.map_or_else(Vec::new, |d| project.uses_behind(d)),
+        }
+    }
+}
+
 pub struct Editor {
     pub session: Session,
     pub canvas: CanvasState,
@@ -88,6 +109,7 @@ pub struct Editor {
     history: Option<HistoryDialog>,
     review: Option<ReviewDialog>,
     boundary: Option<BoundaryDialog>,
+    models: Option<ModelsDialog>,
     references: Option<ReferencesDialog>,
     /// Choix de la cible d'un nouveau renvoi.
     reference_target: Option<ReferenceTargetDialog>,
@@ -124,6 +146,7 @@ pub struct Editor {
     change_list: ChangeListVisibility,
     /// Noms de classes de la scène rejouée, tant qu'il y en a une.
     scene_labels: Option<CachedLabels>,
+    uses: Option<CachedUses>,
     /// Place du graphe à la dernière image.
     canvas_rect: Rect,
     /// Heure de l'image en cours, en secondes.
@@ -167,6 +190,7 @@ impl Editor {
             history: None,
             review: None,
             boundary: None,
+            models: None,
             references: None,
             reference_target: None,
             local_paths_configured: false,
@@ -186,6 +210,7 @@ impl Editor {
             last_input_at: f64::NEG_INFINITY,
             change_list: ChangeListVisibility::default(),
             scene_labels: None,
+            uses: None,
             canvas_rect: Rect::ZERO,
             now: 0.0,
         }

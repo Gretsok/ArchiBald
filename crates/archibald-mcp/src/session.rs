@@ -3,6 +3,7 @@
 
 use crate::{
     ResultForAi,
+    advice::{advise, written_since},
     app::{App, Opening},
     diff,
     ops::{CommitArgs, Operation, operation_name, parse_operations},
@@ -55,8 +56,8 @@ pub struct Session {
     app: Option<App>,
     /// L'IA a demandé l'ouverture, en vain : inutile d'insister.
     app_unreachable: bool,
-    /// Dernière transaction pour laquelle on a vérifié que l'utilisateur voit l'IA travailler.
-    watch_checked_for: Option<TransactionId>,
+    /// On a vérifié une fois que l'utilisateur voit le projet, puis à cette transaction.
+    watch_checked: Option<Option<TransactionId>>,
     /// Simule un autre poste qui écrit entre la lecture et l'écriture.
     #[cfg(test)]
     concurrent_writer: Option<Box<dyn FnMut() + Send>>,
@@ -69,9 +70,9 @@ Someone else keeps modifying the project at the same time and this call could no
 Nothing was written; send it again.";
 
 const NOBODY_WATCHES: &str = "\
-The user cannot see this work: the project is not open in ArchiBald on this computer. Call open_app \
-now, before you write more, so that they can follow it live. Do not if they closed the window or \
-asked you not to open it.";
+The user cannot see this project: it is not open in ArchiBald on this computer. Call open_app now, \
+before anything else, so that they have it in front of them and follow your work live. Do not if \
+they closed the window or asked you not to open it.";
 
 fn explain_store_error(error: StoreError) -> String {
     match error {
@@ -129,7 +130,7 @@ impl Session {
             author: "AI".into(),
             app: None,
             app_unreachable: false,
-            watch_checked_for: None,
+            watch_checked: None,
             #[cfg(test)]
             concurrent_writer: None,
         }
@@ -217,15 +218,17 @@ impl Session {
         Ok(())
     }
 
-    /// Dit à l'IA qui se met à écrire que l'utilisateur ne la voit pas. Une fois par transaction :
-    /// à chaque appel, elle n'y ferait plus attention, et une fenêtre fermée entre-temps l'a été
-    /// par l'utilisateur.
+    /// Dit à l'IA que l'utilisateur ne voit pas le projet : à son premier appel, puis une fois par
+    /// transaction. À chaque appel, elle n'y ferait plus attention, et une fenêtre fermée
+    /// entre-temps l'a été par l'utilisateur.
     fn note_if_nobody_watches(&mut self) {
         let current = self.current.as_ref().map(|t| t.transaction.id);
-        if current.is_none() || self.watch_checked_for == current {
+        if let Some(checked) = self.watch_checked
+            && (current.is_none() || current == checked)
+        {
             return;
         }
-        self.watch_checked_for = current;
+        self.watch_checked = Some(current);
         let hidden = self.app.as_ref().is_some_and(|app| !app.is_open());
         if hidden && !self.app_unreachable {
             self.news.push(NOBODY_WATCHES.into());
@@ -476,17 +479,27 @@ impl Session {
         let submitted = self.store.submit_transaction(found.transaction.id);
         let submitted = submitted.map_err(explain_store_error)?;
         let clean = merge(&self.main.project, &found.changes, &Resolutions::new()).is_ok();
+        let written = written_since(&self.main.project, &found.project);
+        let advice = advise(&found.project, &written);
         if let Some(current) = &mut self.current
             && current.transaction.id == submitted.id
         {
             current.transaction = submitted.clone();
         }
-        Ok(ToolOutput::Json(json!({
+        let mut report = json!({
             "submitted": self.transaction_json(&submitted),
             "applies_cleanly": clean,
             "next": "Tell the user that this transaction is ready: they review and apply it in \
                      ArchiBald.",
-        })))
+        });
+        if !advice.is_empty() {
+            report["advice"] = advice.into();
+            report["next"] = "Follow the advice that applies with another commit, then submit \
+                              again. Otherwise tell the user that this transaction is ready: they \
+                              review and apply it in ArchiBald."
+                .into();
+        }
+        Ok(ToolOutput::Json(report))
     }
 
     /// Le travail de l'utilisateur n'appartient qu'à lui : l'IA ne le jette ni ne l'applique.
@@ -918,6 +931,8 @@ fn commit_report(
         "warnings",
         plan.warnings.iter().map(|w| w.as_str().into()).collect(),
     );
+    let advice = advise(after, &asked);
+    add("advice", advice.into_iter().map(Value::from).collect());
     report
 }
 
@@ -1005,16 +1020,17 @@ mod tests {
     }
 
     #[test]
-    fn the_ai_learns_once_per_transaction_that_nobody_watches() {
+    fn the_ai_learns_at_once_then_per_transaction_that_nobody_watches() {
         let mut d = desk();
         let marks = OpenProjects::in_folder(d._dir.path().join("marks"));
         let program = d._dir.path().join("absent");
         let app = App::for_tests(program, d.location.clone(), marks.clone());
         d.session.set_app(app);
         let begin = |d: &mut Desk, title: &str| d.call(|s| s.begin_transaction(title)).1;
-        // Lire ne demande pas de témoin.
-        let read = d.call(|s| s.describe_history(None, None, 5));
-        assert_eq!(read.1, "");
+        // Dès la première lecture : l'utilisateur suit aussi ce dont l'IA lui parle.
+        let read = |d: &mut Desk| d.call(|s| s.describe_history(None, None, 5)).1;
+        assert_eq!(read(&mut d), NOBODY_WATCHES);
+        assert_eq!(read(&mut d), "");
         // Le premier commit, qui ouvre la transaction, le dit aussi.
         assert_eq!(d.commit(rename()).1, NOBODY_WATCHES);
         assert_eq!(d.commit(redescribe("Later")).1, "");

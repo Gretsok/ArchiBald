@@ -51,6 +51,7 @@ fn class(n: u128, system: SystemId, name: &str, x: f32, y: f32) -> Class {
         kind: archibald_core::ClassKind::Class,
         comment: String::new(),
         links: Vec::new(),
+        implements: Vec::new(),
     }
 }
 
@@ -190,6 +191,7 @@ fn rich() -> Rich {
         from: catalog.id,
         to: payment.id,
         description: "Demande le prix final.".into(),
+        linked: Vec::new(),
     };
 
     let money = class(200, payment.id, "Monnaie", 0.0, 0.0);

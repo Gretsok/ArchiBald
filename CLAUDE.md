@@ -49,12 +49,17 @@ y compris celles d'une IA (`archibald-mcp`).
 - Donner à un attribut, un paramètre ou un retour le type d'une classe d'un autre système crée la
   dépendance manquante dans la même étape d'annulation. Entre un système et son contenu, la
   dépendance est implicite (`Project::can_use_types_of`).
+- `Class::implements` : interfaces et traits suivis (ou étendus, pour une interface). Jamais de
+  boucle ; la dépendance manquante est créée comme pour un type.
+- `Dependency::linked` : nœuds, attributs et méthodes qu'elle met en jeu, choisis par l'utilisateur
+  ou l'IA. Ceux que l'on trouve dans le projet (`Project::uses_behind`) sont calculés, jamais
+  enregistrés.
 - Pas de dépendance d'un système vers lui-même, un ancêtre ou un descendant ; une seule par couple
   orienté.
 - Les diagnostics informent, ils ne bloquent jamais.
 - **Genres** : tout nœud de graphe est un `System` avec un `SystemKind` (Standard, Application,
   External, Action, Task, HttpEndpoint, HttpCall, File, Message, Notification, Reference) ; toute structure de données est une `Class` avec
-  un `ClassKind` (Class, Struct, Enumeration, dont les attributs sont les variantes). Action, Task,
+  un `ClassKind` (Class, Struct, Interface, Trait, Enumeration, dont les attributs sont les variantes). Action, Task,
   HttpEndpoint, Reference et les points de sortie sont des feuilles ; External ne contient que des actions
   (`accepts_child`, `accepts_classes`). Changer de genre efface ce qui ne s'applique plus.
 - **Points d'entrée** (Task, HttpEndpoint) et **points de sortie** (HttpCall, File, Message,

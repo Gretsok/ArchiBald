@@ -1048,3 +1048,25 @@ fn net_creates_a_target_before_its_references() {
     let at = |id| back.iter().position(|e| *e == EntityId::System(id));
     assert!(at(r_id) < at(target_id));
 }
+
+// --- Copies ---
+
+/// L'application tient plusieurs copies d'un même projet : seul ce qui diffère doit compter double.
+#[test]
+fn a_copy_shares_what_did_not_change() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let b = f.system(f.root, "B");
+    let project = f.project().clone();
+    let mut copy = project.clone();
+    let mut renamed = project.system(a).unwrap().clone();
+    renamed.name = "A2".into();
+    copy.apply(&ChangeSet(vec![Change::updated(
+        project.system(a).unwrap().clone(),
+        renamed,
+    )]));
+    let is_shared = |id| std::ptr::eq(project.system(id).unwrap(), copy.system(id).unwrap());
+    assert!(is_shared(b) && !is_shared(a));
+    assert_eq!(project.system(a).unwrap().name, "A");
+    assert_eq!(copy.system(a).unwrap().name, "A2");
+}

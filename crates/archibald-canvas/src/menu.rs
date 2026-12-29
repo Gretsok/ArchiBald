@@ -13,7 +13,7 @@ use archibald_core::{
 };
 use egui::{
     Align, Button, Layout, Popup, PopupKind, Pos2, Rect, RichText, ScrollArea, SetOpenCommand,
-    UiBuilder, containers::menu::menu_style, os::OperatingSystem, vec2,
+    UiBuilder, containers::menu::menu_style, os::OperatingSystem, text::LayoutJob, vec2,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -336,7 +336,10 @@ impl CanvasState {
         ui.vertical_centered(|ui| {
             let title = lang.tr_with("canvas.empty_title", &[("name", name)]);
             let font = egui::FontId::new(18.0, theme::title_font());
-            ui.label(RichText::new(title).font(font).color(p.text));
+            let mut title = LayoutJob::simple(title, font, p.text, ui.available_width());
+            // Un nom démesuré ne repousse pas les boutons hors de la carte.
+            title.wrap.max_rows = 2;
+            ui.label(title);
             ui.label(RichText::new(lang.tr(hint)).color(p.secondary_text));
             ui.add_space(10.0);
             for (i, (key, new)) in choices.iter().enumerate() {
@@ -499,7 +502,7 @@ impl MenuEntries<'_, '_> {
         self.entry("canvas.menu_add_attribute", "", attribute);
         // Une structure ou une énumération n'a pas de méthodes.
         let kind = input.project.class(id).map(|c| c.kind);
-        if kind == Some(ClassKind::Class) {
+        if kind.is_some_and(|kind| kind == ClassKind::Class || kind.is_contract()) {
             let method = || MenuChoice::Events(add_method(input, id));
             self.entry("canvas.menu_add_method", "", method);
         }

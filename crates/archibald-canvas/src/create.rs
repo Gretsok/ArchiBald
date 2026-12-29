@@ -35,7 +35,7 @@ pub enum NewNodeGroup {
     Scope,
     EntryPoints,
     ExitPoints,
-    /// Structures et énumérations.
+    /// Structures, énumérations, interfaces et traits.
     Data,
     Reference,
 }
@@ -55,7 +55,7 @@ impl NewNodeGroup {
 impl NewNode {
     /// Dans l'ordre des menus : les plus courants d'abord, chaque famille d'un seul tenant, les
     /// sorties juste après les entrées.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::System(SystemKind::Standard),
         Self::Class(ClassKind::Class),
         Self::System(SystemKind::Action),
@@ -69,6 +69,8 @@ impl NewNode {
         Self::System(SystemKind::Notification),
         Self::Class(ClassKind::Struct),
         Self::Class(ClassKind::Enumeration),
+        Self::Class(ClassKind::Interface),
+        Self::Class(ClassKind::Trait),
         Self::System(SystemKind::Reference),
     ];
 
@@ -89,6 +91,8 @@ impl NewNode {
             Self::Class(ClassKind::Class) => "canvas.new_class",
             Self::Class(ClassKind::Struct) => "node.new_struct",
             Self::Class(ClassKind::Enumeration) => "node.new_enum",
+            Self::Class(ClassKind::Interface) => "node.new_interface",
+            Self::Class(ClassKind::Trait) => "node.new_trait",
         }
     }
 
@@ -105,7 +109,12 @@ impl NewNode {
                 | SystemKind::Notification,
             ) => NewNodeGroup::ExitPoints,
             Self::System(SystemKind::Reference) => NewNodeGroup::Reference,
-            Self::Class(ClassKind::Struct | ClassKind::Enumeration) => NewNodeGroup::Data,
+            Self::Class(
+                ClassKind::Struct
+                | ClassKind::Enumeration
+                | ClassKind::Interface
+                | ClassKind::Trait,
+            ) => NewNodeGroup::Data,
         }
     }
 
@@ -214,6 +223,7 @@ impl CanvasState {
             from,
             to,
             description: String::new(),
+            linked: Vec::new(),
         };
         self.select_when_ready(input.graph, Selection::dependency(dependency.id), false);
         vec![CanvasEvent::Execute(Command::Create(dependency.into()))]
@@ -383,6 +393,7 @@ mod tests {
             from: a.id,
             to: b.id,
             description: String::new(),
+            linked: Vec::new(),
         };
         let (ia, ia1, ib, id) = (a.id, a1.id, b.id, dependency.id);
         let entities = [

@@ -1,12 +1,12 @@
 //! Crée un projet de démonstration complet :
 //!
 //! ```text
-//! cargo run -p archibald-store --example demo -- <fichier.archibald> [--large]
+//! cargo run -p archibald-store --example demo -- <fichier.archibald> [--large[=N]]
 //! ```
 //!
 //! Sans option, c'est l'architecture d'ArchiBald lui-même, avec historique, transactions et un
-//! conflit. Avec `--large`, un projet généré (2 000 systèmes, 5 000 classes) pour mesurer la
-//! performance. Un fichier existant n'est jamais écrasé.
+//! conflit. Avec `--large`, un projet généré (2 000 systèmes, 5 000 classes, ou N fois plus) pour
+//! mesurer la vitesse et la mémoire. Un fichier existant n'est jamais écrasé.
 
 mod builder;
 mod large;
@@ -20,10 +20,17 @@ use std::time::Instant;
 
 fn main() -> ExitCode {
     let mut path = None;
-    let mut large = false;
+    let mut large = None;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
-            "--large" => large = true,
+            "--large" => large = Some(1),
+            other if other.starts_with("--large=") => match other[8..].parse() {
+                Ok(factor @ 1..) => large = Some(factor),
+                _ => {
+                    eprintln!("Multiple invalide : {other}");
+                    return ExitCode::from(2);
+                }
+            },
             other if other.starts_with("--") => {
                 eprintln!("Option inconnue : {other}");
                 return ExitCode::from(2);
@@ -32,7 +39,7 @@ fn main() -> ExitCode {
         }
     }
     let Some(path) = path else {
-        eprintln!("Usage : demo <fichier.archibald> [--large]");
+        eprintln!("Usage : demo <fichier.archibald> [--large[=N]]");
         return ExitCode::from(2);
     };
     if path.exists() {
@@ -40,10 +47,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let started = Instant::now();
-    let result = if large {
-        large::create(&path)
-    } else {
-        normal::create(&path)
+    let result = match large {
+        Some(factor) => large::create(&path, factor),
+        None => normal::create(&path),
     };
     if let Err(error) = result {
         eprintln!("Échec : {error}");

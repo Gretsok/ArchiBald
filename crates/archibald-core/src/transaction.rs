@@ -4,6 +4,7 @@
 //! pendante, même passagère. Le journal est donc applicable tel quel en base, à l'endroit comme à
 //! l'envers, et une commande d'un lot voit l'effet des précédentes.
 
+use crate::implementations::implementation_depths;
 use crate::*;
 use std::cmp::Reverse;
 use std::collections::btree_map::Entry;
@@ -53,8 +54,14 @@ impl CommandExecution<'_> {
         if let Some(position) = entity.position_mut() {
             *position = position.sanitized();
         }
-        if let Entity::System(system) = &mut entity {
-            system.clear_fields_of_other_kinds();
+        match &mut entity {
+            Entity::System(system) => system.clear_fields_of_other_kinds(),
+            Entity::Class(class) => {
+                class.implements.retain(|ty| *ty != TypeRef::Unspecified);
+                remove_duplicates(&mut class.implements);
+            }
+            Entity::Dependency(dependency) => remove_duplicates(&mut dependency.linked),
+            _ => {}
         }
         match self.project.entity(entity.id()) {
             None => self.apply_and_record(Change::created(entity)),
@@ -111,8 +118,20 @@ impl CommandExecution<'_> {
         if let EntityId::System(system) = id {
             self.check_reference_placements(&[system])?;
         }
+        self.check_implementations(id)?;
         self.add_dependencies_for_type_of(id);
         Ok(())
+    }
+
+    /// À contrôler une fois l'entité en place.
+    fn check_implementations(&self, id: EntityId) -> Outcome {
+        match id {
+            EntityId::Class(class) => {
+                let is_loop = self.project.implementation_loop(class).is_some();
+                ensure(!is_loop, CommandError::SelfImplementation)
+            }
+            _ => Ok(()),
+        }
     }
 
     fn update(&mut self, entity: Entity) -> Outcome {
@@ -137,7 +156,7 @@ impl CommandExecution<'_> {
             (Entity::System(old), Entity::System(new)) => self.update_system(old, new.clone()),
             (Entity::Class(old), Entity::Class(new)) if old.system != new.system => {
                 self.move_class(new.clone());
-                Ok(())
+                self.check_implementations(id)
             }
             (Entity::MetadataField(_), Entity::MetadataField(field)) => {
                 // Les valeurs partent avant les options qu'elles désignent.
@@ -158,6 +177,7 @@ impl CommandExecution<'_> {
                 let retyped = before.typed_classes() != entity.typed_classes();
                 self.create_or_replace(entity);
                 if retyped {
+                    self.check_implementations(id)?;
                     self.add_dependencies_for_type_of(id);
                 }
                 Ok(())
@@ -195,12 +215,12 @@ impl CommandExecution<'_> {
                 self.require_kind_accepting(e.owner, |k| k.accepts_io(e.direction))
             }
         }?;
-        let Some(spec) = entity.type_spec() else {
-            return Ok(());
-        };
-        ensure(spec.ty.depth() <= MAX_TYPE_DEPTH, CommandError::TypeTooDeep)?;
-        spec.classes()
-            .into_iter()
+        let shallow = |ty: &TypeRef| ty.depth() <= MAX_TYPE_DEPTH;
+        ensure(
+            entity.types().iter().all(shallow),
+            CommandError::TypeTooDeep,
+        )?;
+        (entity.typed_classes().into_iter())
             .try_for_each(|class| self.require_existing(EntityId::Class(class)))
     }
 
@@ -309,7 +329,11 @@ impl CommandExecution<'_> {
         } else if project.has_other_dependency(dependency) {
             Err(CommandError::DuplicateDependency)
         } else {
-            Ok(())
+            (dependency.linked.iter()).try_for_each(|element| {
+                let linkable = Dependency::accepts_link_to(*element);
+                ensure(linkable, CommandError::NotLinkable)?;
+                self.require_existing(*element)
+            })
         }
     }
 
@@ -454,12 +478,7 @@ impl CommandExecution<'_> {
         let mut seen = HashSet::new();
         for (from, to) in references {
             if seen.insert((from, to)) && !self.project.can_use_types_of(from, to) {
-                self.create_or_replace(Entity::Dependency(Dependency {
-                    id: DependencyId::new(),
-                    from,
-                    to,
-                    description: String::new(),
-                }));
+                self.create_or_replace(Dependency::new(from, to).into());
             }
         }
     }
@@ -524,7 +543,20 @@ impl CommandExecution<'_> {
             }
         }
         let mut order: Vec<_> = doomed.iter().copied().collect();
-        order.sort_by_cached_key(|id| (deletion_rank(project, *id), *id));
+        // Une classe part avant celles qu'elle implémente.
+        let classes = order.iter().filter_map(|id| match id {
+            EntityId::Class(id) => project.class(*id),
+            _ => None,
+        });
+        let depths = implementation_depths(classes);
+        order.sort_by_cached_key(|id| {
+            let (rank, depth) = deletion_rank(project, *id);
+            let depth = match id {
+                EntityId::Class(id) => Reverse(depths.get(id).copied().unwrap_or(0)),
+                _ => depth,
+            };
+            (rank, depth, *id)
+        });
 
         // Les types qui survivent lâchent leurs classes avant qu'elles ne disparaissent.
         let mut freed: BTreeMap<EntityId, Entity> = BTreeMap::new();
@@ -542,8 +574,17 @@ impl CommandExecution<'_> {
                         None => continue,
                     },
                 };
-                if let Some(spec) = entity.type_spec_mut() {
-                    spec.ty = spec.ty.with_class_as_external(class, name);
+                entity.detach_class(class, name);
+            }
+        }
+        // Une dépendance oublie de même ce qui lui était lié.
+        for id in &order {
+            let survivors = project.linked_by(*id).map(EntityId::Dependency);
+            for survivor in survivors.filter(|id| !doomed.contains(id)) {
+                let known = freed.remove(&survivor).or_else(|| project.entity(survivor));
+                if let Some(Entity::Dependency(mut dependency)) = known {
+                    dependency.linked.retain(|element| element != id);
+                    freed.insert(survivor, dependency.into());
                 }
             }
         }
@@ -553,6 +594,16 @@ impl CommandExecution<'_> {
         order.into_iter().for_each(|id| self.remove(id));
         Ok(())
     }
+}
+
+fn remove_duplicates<T: PartialEq>(list: &mut Vec<T>) {
+    let mut kept = Vec::with_capacity(list.len());
+    for item in list.drain(..) {
+        if !kept.contains(&item) {
+            kept.push(item);
+        }
+    }
+    *list = kept;
 }
 
 /// Seuls `System::parent` et `Class::system` peuvent changer, et pas pour la racine. Le

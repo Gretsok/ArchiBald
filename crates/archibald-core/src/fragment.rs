@@ -285,8 +285,11 @@ struct FragmentDuplicator<'a> {
     systems: HashMap<SystemId, SystemId>,
     classes: HashMap<ClassId, ClassId>,
     methods: HashMap<MethodId, MethodId>,
+    attributes: HashMap<AttributeId, AttributeId>,
     fields: HashMap<MetadataFieldId, MetadataFieldId>,
     options: HashMap<MetadataOptionId, MetadataOptionId>,
+    /// Dépendances recréées, avec les éléments liés à celles d'origine.
+    dependencies: Vec<(Dependency, &'a [EntityId])>,
     commands: Vec<Command>,
 }
 
@@ -300,14 +303,16 @@ impl<'a> FragmentDuplicator<'a> {
             systems: HashMap::new(),
             classes: HashMap::new(),
             methods: HashMap::new(),
+            attributes: HashMap::new(),
             fields: HashMap::new(),
             options: HashMap::new(),
+            dependencies: Vec::new(),
             commands: Vec::new(),
         }
     }
 
     fn duplicate_at(mut self, at: Position) -> Option<PasteOutcome> {
-        let mut entities: Vec<&Entity> = Vec::new();
+        let mut entities: Vec<&'a Entity> = Vec::new();
         for entity in &self.fragment.entities {
             if self.originals.insert(entity.id(), entity).is_none() {
                 entities.push(entity);
@@ -335,6 +340,9 @@ impl<'a> FragmentDuplicator<'a> {
         self.create_methods(&entities);
         self.create_typed_members(&entities);
         self.create_metadata_values(&entities);
+        // En dernier : une classe peut implémenter une classe copiée après elle.
+        self.commands.extend(self.implementations(&entities));
+        self.commands.extend(self.linked_elements());
 
         let copies = nodes.iter().filter_map(|n| match n {
             NodeId::System(id) => self.systems.get(id).copied().map(NodeId::System),
@@ -455,6 +463,7 @@ impl<'a> FragmentDuplicator<'a> {
         }
     }
 
+    /// Sans ce qu'elles implémentent : voir [`FragmentDuplicator::implementations`].
     fn create_classes(
         &mut self,
         entities: &[&Entity],
@@ -467,6 +476,7 @@ impl<'a> FragmentDuplicator<'a> {
             {
                 let mut class = original.clone();
                 class.id = id;
+                class.implements.clear();
                 renew_links(&mut class.links);
                 if let Some(name) = names.get(&NodeId::Class(original.id)) {
                     class.system = self.graph;
@@ -480,7 +490,7 @@ impl<'a> FragmentDuplicator<'a> {
         }
     }
 
-    fn create_dependencies(&mut self, entities: &[&Entity]) {
+    fn create_dependencies(&mut self, entities: &[&'a Entity]) {
         let mut pairs = HashSet::new();
         for entity in entities {
             if let Entity::Dependency(d) = entity
@@ -489,14 +499,58 @@ impl<'a> FragmentDuplicator<'a> {
                 && from != to
                 && pairs.insert((from, to))
             {
-                self.create(Dependency {
-                    id: DependencyId::new(),
-                    from,
-                    to,
-                    description: d.description.clone(),
-                });
+                let mut copy = Dependency::new(from, to);
+                copy.description.clone_from(&d.description);
+                self.create(copy.clone());
+                self.dependencies.push((copy, &d.linked));
             }
         }
+    }
+
+    /// Ce que chaque classe recréée implémente, une fois toutes les classes en place.
+    fn implementations(&self, entities: &[&Entity]) -> Vec<Command> {
+        let originals = entities.iter().filter_map(|entity| match entity {
+            Entity::Class(class) if !class.implements.is_empty() => Some(class),
+            _ => None,
+        });
+        let created = self.commands.iter().filter_map(|command| match command {
+            Command::Create(Entity::Class(class)) => Some((class.id, class)),
+            _ => None,
+        });
+        let created: HashMap<ClassId, &Class> = created.collect();
+        let implementation = |original: &Class| {
+            let copy = self.classes.get(&original.id)?;
+            let mut class = (*created.get(copy)?).clone();
+            let implemented = original.implements.iter();
+            class.implements = implemented.map(|ty| self.retargeted_type(ty)).collect();
+            Some(Command::Update(class.into()))
+        };
+        originals.filter_map(implementation).collect()
+    }
+
+    /// Les éléments liés à chaque dépendance recréée : leur copie, ou l'original s'il est ici.
+    fn linked_elements(&self) -> Vec<Command> {
+        let copy_of = |element: &EntityId| {
+            let copy = match element {
+                EntityId::System(id) => self.systems.get(id).copied().map(EntityId::System),
+                EntityId::Attribute(id) => {
+                    self.attributes.get(id).copied().map(EntityId::Attribute)
+                }
+                EntityId::Method(id) => self.methods.get(id).copied().map(EntityId::Method),
+                _ => None,
+            };
+            copy.or_else(|| self.project.contains(*element).then_some(*element))
+        };
+        let dependencies = self.dependencies.iter();
+        let links = dependencies.filter_map(|(dependency, linked)| {
+            let linked: Vec<_> = linked.iter().filter_map(copy_of).collect();
+            let copy = Dependency {
+                linked,
+                ..dependency.clone()
+            };
+            (!copy.linked.is_empty()).then(|| Command::Update(copy.into()))
+        });
+        links.collect()
     }
 
     fn create_methods(&mut self, entities: &[&Entity]) {
@@ -527,8 +581,10 @@ impl<'a> FragmentDuplicator<'a> {
                     .into()
                 }),
                 Entity::Attribute(a) => self.classes.get(&a.class).map(|class| {
+                    let id = AttributeId::new();
+                    self.attributes.insert(a.id, id);
                     Attribute {
-                        id: AttributeId::new(),
+                        id,
                         class: *class,
                         ..a.clone()
                     }

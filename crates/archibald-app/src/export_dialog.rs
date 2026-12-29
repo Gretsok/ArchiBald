@@ -128,7 +128,10 @@ impl ExportDialog {
         let ready = session.exported(spec);
         let text = ready.unwrap_or_default();
 
-        let height = (ui.ctx().content_rect().height() - 260.0).clamp(120.0, 460.0);
+        let is_partial = preview_text(text).len() < text.len();
+        // Ce qui entoure l'aperçu : les boutons restent visibles dans une petite fenêtre.
+        let around = if is_partial { 326.0 } else { 300.0 };
+        let height = (ui.ctx().content_rect().height() - around).clamp(120.0, 460.0);
         let palette = archibald_canvas::theme::Palette::of(ui.ctx());
         egui::Frame::new()
             .fill(palette.field)
@@ -160,7 +163,7 @@ impl ExportDialog {
                     });
             });
 
-        if preview_text(text).len() < text.len() {
+        if is_partial {
             ui.add_space(6.0);
             widgets::hint(ui, lang.tr("export_dialog.partial"));
         }

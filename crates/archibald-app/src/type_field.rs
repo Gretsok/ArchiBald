@@ -9,7 +9,7 @@
 use crate::{
     draft::FieldKey,
     text_field::{FieldEditing, focus_and_select, update_draft},
-    types::{ClassLabels, close_brackets, type_being_typed},
+    types::{ClassLabels, SuggestedClasses, close_brackets, type_being_typed},
     widgets,
 };
 use archibald_canvas::theme::Palette;
@@ -37,6 +37,7 @@ pub struct TypeField<'a> {
     pub from: SystemId,
     pub name: &'a str,
     pub hint: &'a str,
+    pub suggested: SuggestedClasses,
 }
 
 impl TypeField<'_> {
@@ -53,6 +54,7 @@ impl TypeField<'_> {
             from,
             name,
             hint,
+            suggested,
         } = self;
         let id = key.id();
         let mut text = match state.drafts.text(key) {
@@ -69,7 +71,7 @@ impl TypeField<'_> {
         let mut chosen = None;
         if list.open {
             let count = labels
-                .suggestions(type_being_typed(&list.text).1, MAX_SUGGESTIONS)
+                .suggestions(type_being_typed(&list.text).1, suggested, MAX_SUGGESTIONS)
                 .len();
             chosen = take_list_keys(ui, &mut list, count);
         }
@@ -105,7 +107,7 @@ impl TypeField<'_> {
         }
 
         let (start, part) = type_being_typed(&text);
-        let suggestions = labels.suggestions(part, MAX_SUGGESTIONS);
+        let suggestions = labels.suggestions(part, suggested, MAX_SUGGESTIONS);
         list.open = response.has_focus()
             && (state.drafts.text(key).is_some() || response.changed())
             && !list.dismissed

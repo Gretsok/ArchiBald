@@ -66,6 +66,7 @@ fn returns(project: &Project) -> Vec<Command> {
         from: returns,
         to: system(project, "Commandes").id,
         description: "Retrouver la commande d'origine".into(),
+        linked: Vec::new(),
     };
     let mut payment = system(project, "Paiement");
     payment.name = "Paiement et remboursement".into();

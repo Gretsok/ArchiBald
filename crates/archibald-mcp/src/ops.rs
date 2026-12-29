@@ -98,13 +98,15 @@ pub enum SystemKindInput {
 }
 
 /// "struct": data without behaviour; "enumeration": one value among a finite set, its
-/// attributes being its variants.
+/// attributes being its variants; "interface" and "trait": methods that others promise to have.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClassKindInput {
     Class,
     Struct,
     Enumeration,
+    Interface,
+    Trait,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -187,7 +189,7 @@ convert_choices! {
         Standard, Application, External, Action, Task, HttpEndpoint, HttpCall, File, Message,
         Notification, Reference
     }
-    ClassKindInput <=> ClassKind { Class, Struct, Enumeration }
+    ClassKindInput <=> ClassKind { Class, Struct, Enumeration, Interface, Trait }
     HttpMethodInput <=> HttpMethod { Unspecified, Get, Post, Put, Patch, Delete, Head, Options }
     DirectionInput <=> IoDirection { Input, Output }
     LinkKindInput <=> LinkKind { Url, LocalPath }
@@ -257,7 +259,7 @@ pub struct NewMethod {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
-    expecting = "struct variant Operation::CreateSystem with 18 elements"
+    expecting = "struct variant Operation::CreateSystem with 19 elements"
 )]
 pub struct NewSystem {
     #[serde(default, rename = "ref")]
@@ -283,18 +285,16 @@ pub struct NewSystem {
     /// Reference only: the system it stands for.
     #[serde(default)]
     pub target: Option<String>,
-    /// Action, task, HTTP endpoint: what it receives, in natural language. Exit point: what
-    /// it sends.
+    /// What `inputs` cannot say, in natural language.
     #[serde(default)]
     pub input: String,
-    /// Same, what it produces; HTTP call: the response. Not for a file, message or
-    /// notification.
+    /// What `outputs` cannot say, in natural language.
     #[serde(default)]
     pub output: String,
-    /// Typed input values, in order.
+    /// Typed values that it receives; for an exit point, what it sends.
     #[serde(default)]
     pub inputs: Vec<NewIoValue>,
-    /// Typed output values, in order.
+    /// Typed values that it gives back; for an HTTP call, the response.
     #[serde(default)]
     pub outputs: Vec<NewIoValue>,
     /// Task only: when it starts ("every night at 3 am", "at startup").
@@ -313,12 +313,15 @@ pub struct NewSystem {
     /// notification: means and recipient ("email to the buyer").
     #[serde(default)]
     pub destination: String,
+    /// The node that happens just before this one, in the same parent: places it on its right.
+    #[serde(default)]
+    pub after: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
-    expecting = "struct variant Operation::UpdateSystem with 16 elements"
+    expecting = "struct variant Operation::UpdateSystem with 17 elements"
 )]
 pub struct SystemChanges {
     pub target: String,
@@ -355,12 +358,15 @@ pub struct SystemChanges {
     pub route: Option<String>,
     #[serde(default)]
     pub destination: Option<String>,
+    /// Move it on the graph, just to the right of this node.
+    #[serde(default)]
+    pub after: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
-    expecting = "struct variant Operation::CreateClass with 11 elements"
+    expecting = "struct variant Operation::CreateClass with 12 elements"
 )]
 pub struct NewClass {
     #[serde(default, rename = "ref")]
@@ -388,12 +394,16 @@ pub struct NewClass {
     pub attributes: Vec<NewAttribute>,
     #[serde(default)]
     pub methods: Vec<NewMethod>,
+    /// Interfaces and traits that it implements, or that it extends if it is one itself:
+    /// {"class": "Payable"}, or free text for one that a library defines ("Iterator").
+    #[serde(default)]
+    pub implements: Vec<TypeInput>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(
     deny_unknown_fields,
-    expecting = "struct variant Operation::UpdateClass with 9 elements"
+    expecting = "struct variant Operation::UpdateClass with 10 elements"
 )]
 pub struct ClassChanges {
     pub target: String,
@@ -415,6 +425,9 @@ pub struct ClassChanges {
     pub attributes_exhaustive: Option<bool>,
     #[serde(default)]
     pub methods_exhaustive: Option<bool>,
+    /// The complete new list.
+    #[serde(default)]
+    pub implements: Option<Vec<TypeInput>>,
 }
 
 // Telle quelle, la modification d'un attribut. Celles des méthodes, des paramètres et des valeurs
@@ -583,23 +596,31 @@ pub enum Operation {
     DeleteReturn {
         method: String,
     },
-    /// Declare that system `from` uses system `to`. At most one per ordered pair; never between a
-    /// system and its own ancestor or descendant. A reference given as an end stands for its
-    /// target.
+    /// Declare that `from`, an action or an entry point, uses `to`, an action or an exit point. At
+    /// most one per ordered pair; never between a system and its own ancestor or descendant. A
+    /// reference given as an end stands for its target.
     CreateDependency {
         #[serde(default, rename = "ref")]
         alias: Option<String>,
         from: String,
         to: String,
-        /// What it is used for.
+        /// The reason, in a few words. What happens there is an action, not a description.
         #[serde(default)]
         description: String,
+        /// Actions, attributes and methods inside `from` or `to` that it is about, when `from` or
+        /// `to` contains more than that.
+        #[serde(default)]
+        linked: Vec<String>,
     },
     /// Describe a dependency. To redirect it, delete it and create another.
     UpdateDependency {
         /// A reference, or "From/Path -> To/Path".
         target: String,
-        description: String,
+        #[serde(default)]
+        description: Option<String>,
+        /// The complete new list.
+        #[serde(default)]
+        linked: Option<Vec<String>>,
     },
     /// Define a metadata field for all the descendants of `owner`, not for `owner` itself; with
     /// `own`, for `owner` alone instead.

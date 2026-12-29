@@ -113,6 +113,16 @@ Légende : `[ ]` à faire · `[~]` en cours · `[x]` fait et vérifié
 - [ ] Non essayé : vrai client Claude, projet PostgreSQL partagé
 - [x] `open_app` : l'IA ouvre l'application avant d'écrire ; rappel une fois par transaction quand personne ne regarde
 
+## 10 · Retours du 29 décembre
+- [x] MCP : consignes sous la limite de Claude Code, `get_guide` (définition de chaque nœud, exemple), remarques sur ce que l'IA vient d'écrire ; essais avant et après avec de petits modèles
+- [x] MCP : les étapes se placent de gauche à droite dans l'ordre où elles se déroulent (`after`)
+- [x] Journal de l'application, fenêtre après un plantage ; essayé avec un vrai plantage
+- [~] Écran blanc : **non reproduit** (deux moteurs, avec et sans focus, une IA qui écrit). Carte économe, image refusée redemandée, images perdues notées dans le journal : à confirmer par l'utilisateur
+- [x] Mémoire et cas limites sur de très gros projets
+- [x] Interfaces et traits : graphe, inspecteur, export, MCP (format des données 7)
+- [x] Fenêtre « Modèles de données » (Ctrl+Maj+D) : liste par système, filtre, contenu à côté
+- [x] Dépendances reliées aux actions, attributs et méthodes : à la main (`linked`, enregistré) et d'office (`uses_behind`, calculé)
+
 ## Décisions
 | Sujet | Choix | Raison |
 |---|---|---|

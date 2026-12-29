@@ -2,7 +2,10 @@
 
 mod common;
 
-use archibald_app::settings::{Motion, Settings, WheelAction};
+use archibald_app::{
+    action::Action,
+    settings::{Motion, Settings, WheelAction},
+};
 use archibald_core::{
     Command, Entity, EntityId, MetadataContent, NodeId, Passing, Project, System, TypeRef,
     Workspace,
@@ -516,4 +519,50 @@ fn nodes_are_copied_elsewhere_and_dragged_up_the_path() {
         orders,
         "on reste où l'on est"
     );
+}
+
+/// Une dépendance dit quels éléments elle met en jeu : ceux que l'application a trouvés, et ceux
+/// que l'on choisit.
+#[test]
+fn a_dependency_is_linked_to_what_it_involves() {
+    let mut app = App::shop(Options::default());
+    let project = app.project();
+    let orders = system(project, "Commandes").id;
+    let catalog = system(project, "Catalogue").id;
+    let dependency = (project.dependencies())
+        .find(|d| (d.from, d.to) == (orders, catalog))
+        .unwrap()
+        .id;
+    app.perform_and_wait(Action::Reveal(EntityId::Dependency(dependency)));
+    let linked = |app: &App| {
+        let project = app.stored("Boutique.archibald");
+        let linked = &project.dependency(dependency).unwrap().linked;
+        let names = linked.iter().map(|id| match id {
+            EntityId::Attribute(id) => project.attribute(*id).unwrap().name.clone(),
+            EntityId::Method(id) => project.method(*id).unwrap().name.clone(),
+            other => panic!("{other:?}"),
+        });
+        names.collect::<Vec<_>>()
+    };
+
+    // Trouvés d'après les types : relier en un clic.
+    app.click("Relier LigneCommande.produit");
+    assert_eq!(linked(&app), ["produit"]);
+    assert!(app.has("Ne plus relier LigneCommande.produit"));
+
+    // N'importe quel autre, par la recherche.
+    app.click("Relier un élément…");
+    let search = app.harness.get_by_role(Role::TextInput);
+    assert!(search.is_focused());
+    search.type_text("prix");
+    app.wait_until_idle();
+    app.key(Key::Enter);
+    let mut both = linked(&app);
+    both.sort();
+    assert_eq!(both, ["prix", "produit"]);
+
+    app.click("Ne plus relier LigneCommande.produit");
+    assert_eq!(linked(&app), ["prix"]);
+    app.shortcut(CTRL, Key::Z);
+    assert_eq!(linked(&app).len(), 2, "one step to undo");
 }

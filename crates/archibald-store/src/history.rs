@@ -4,6 +4,7 @@
 //! - Une **transaction** part d'une version du projet, accumule ses propres commits sans y toucher,
 //!   puis est *appliquée* (fusion sur la version principale du moment) ou *abandonnée*.
 
+use crate::packed::{pack, unpack};
 use crate::sql::{Connection, Result, Row, TransactionMode, Value, corrupt};
 use crate::{
     Revision, RevisionChange, Store, StoreError, now_ms, read_main_version, repo, schema,
@@ -268,7 +269,7 @@ fn read_transaction_snapshot(c: &mut Connection, id: TransactionId) -> Result<Tr
         .first()
         .ok_or_else(|| corrupt("transaction without snapshot"))?
         .text(0)?;
-    let entities: Vec<Entity> = from_json(&json, "snapshot")?;
+    let entities: Vec<Entity> = from_json(&unpack(&json)?, "snapshot")?;
     let base = Project::from_entities(entities)
         .ok_or_else(|| corrupt("the transaction snapshot is not sound"))?;
     let commits = read_transaction_commits(c, id)?;
@@ -408,7 +409,7 @@ impl Store {
             )?;
             c.execute(
                 "INSERT INTO transaction_snapshots (transaction_id, entities) VALUES (?, ?)",
-                &[transaction.id.into(), to_json(&project.entities())?.into()],
+                &[transaction.id.into(), pack(&project.entities())?.into()],
             )?;
             Ok(TransactionSnapshot {
                 transaction,

@@ -89,7 +89,8 @@ struct HttpJson {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Issue {
-    /// `element` a pour type une classe de `to`, dont `from` ne dépend pas.
+    /// `element` a pour type une classe de `to`, dont `from` ne dépend pas ; si c'est une classe,
+    /// elle l'implémente.
     MissingDependency {
         element: ElementRef,
         from: SystemRef,
@@ -241,7 +242,17 @@ struct OptionDef {
 struct DependencyOut {
     id: String,
     description: String,
+    /// Ce que l'auteur dit qu'elle fait intervenir : nœuds, attributs, méthodes.
+    linked: Vec<LinkedElement>,
     to: SystemRef,
+}
+
+#[derive(Serialize)]
+struct LinkedElement {
+    kind: &'static str,
+    id: String,
+    /// Noms, de la racine à l'élément.
+    path: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -263,6 +274,8 @@ struct ClassNode {
     attributes_exhaustive: bool,
     methods_exhaustive: bool,
     position: PositionJson,
+    /// Interfaces et traits implémentés ; étendus, si c'en est un.
+    implements: Vec<TypeJson>,
     attributes: Vec<TypedMemberNode>,
     methods: Vec<MethodNode>,
 }
@@ -442,6 +455,7 @@ impl JsonBuilder<'_> {
                     EntityId::Attribute(id) => ("attribute", id.to_string()),
                     EntityId::Parameter(id) => ("parameter", id.to_string()),
                     EntityId::ReturnValue(id) => ("return", id.to_string()),
+                    EntityId::Class(id) => ("class", id.to_string()),
                     _ => return None,
                 };
                 Some(Issue::MissingDependency {
@@ -616,8 +630,39 @@ impl JsonBuilder<'_> {
         DependencyOut {
             id: d.id.to_string(),
             description: d.description.clone(),
+            linked: (d.linked.iter())
+                .filter_map(|id| self.linked_element(*id))
+                .collect(),
             to: self.system_ref(d.to),
         }
+    }
+
+    fn linked_element(&self, element: EntityId) -> Option<LinkedElement> {
+        let p = self.project;
+        let member = |class, name: &str| {
+            let class = p.class(class)?;
+            let mut path = self.path(class.system);
+            path.extend([class.name.clone(), name.to_owned()]);
+            Some(path)
+        };
+        let (kind, id, path) = match element {
+            EntityId::System(id) => {
+                let kind = system_kind_name(p.system(id)?.kind);
+                (kind, id.to_string(), self.path(id))
+            }
+            EntityId::Attribute(id) => {
+                let attribute = p.attribute(id)?;
+                let path = member(attribute.class, &attribute.name)?;
+                ("attribute", id.to_string(), path)
+            }
+            EntityId::Method(id) => {
+                let method = p.method(id)?;
+                let path = member(method.class, &method.name)?;
+                ("method", id.to_string(), path)
+            }
+            _ => return None,
+        };
+        Some(LinkedElement { kind, id, path })
     }
 
     fn incoming_dependency(&self, d: &Dependency) -> DependencyIn {
@@ -637,6 +682,8 @@ impl JsonBuilder<'_> {
                 ClassKind::Class => "class",
                 ClassKind::Struct => "struct",
                 ClassKind::Enumeration => "enumeration",
+                ClassKind::Interface => "interface",
+                ClassKind::Trait => "trait",
             },
             description: c.description.clone(),
             comment: c.comment.clone(),
@@ -647,6 +694,7 @@ impl JsonBuilder<'_> {
                 x: c.position.x,
                 y: c.position.y,
             },
+            implements: c.implements.iter().map(|ty| self.type_json(ty)).collect(),
             attributes: p
                 .attributes_of(c.id)
                 .into_iter()

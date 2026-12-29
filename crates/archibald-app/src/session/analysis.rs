@@ -363,6 +363,7 @@ mod tests {
             from,
             to,
             description: String::new(),
+            linked: Vec::new(),
         };
         let (kept, gone) = (link(a.id, b.id), link(b.id, a.id));
         let all: [Entity; 5] = [

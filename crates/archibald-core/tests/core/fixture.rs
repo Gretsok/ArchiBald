@@ -247,6 +247,7 @@ pub fn dependency(from: SystemId, to: SystemId) -> Dependency {
         from,
         to,
         description: "Pour une raison".into(),
+        linked: Vec::new(),
     }
 }
 

@@ -5,12 +5,13 @@ use crate::{
     action::PickerPurpose,
     dialog::{self, JustOpened, ListKeys},
     icons::Icon,
+    kinds::{CLASS_KINDS, class_kind_key},
     motion,
     search::{self, SearchEntry},
     widgets,
 };
 use archibald_canvas::theme::{self, Palette, motion::QUICK_DURATION};
-use archibald_core::{EntityId, Project};
+use archibald_core::{ClassKind, EntityId, Project};
 use archibald_i18n::Lang;
 use egui::{Align2, Context, Rect, Role, Sense, TextStyle, Ui, WidgetInfo, pos2, vec2};
 
@@ -37,6 +38,7 @@ impl Picker {
                 search::dependency_targets(project, *from, lang)
             }
             PickerPurpose::Move { nodes } => search::move_targets(project, nodes, lang),
+            PickerPurpose::LinkToDependency(id) => search::linkable_elements(project, *id, lang),
         };
         entries.sort_by_cached_key(|e| {
             (
@@ -60,6 +62,7 @@ impl Picker {
                 ("picker.dependency_title", "picker.system_hint")
             }
             PickerPurpose::Move { .. } => ("picker.move_title", "picker.system_hint"),
+            PickerPurpose::LinkToDependency(_) => ("picker.link_title", "picker.link_hint"),
         };
         let close = lang.tr("app.close");
         let title = lang.tr(title);
@@ -96,6 +99,7 @@ impl Picker {
         if found.is_empty() {
             let empty = match (self.entries.is_empty(), &self.purpose) {
                 (true, PickerPurpose::AddDependency { .. }) => "picker.no_dependency_left",
+                (true, PickerPurpose::LinkToDependency(_)) => "picker.nothing_to_link",
                 (true, _) => "picker.nothing",
                 (false, _) => "picker.no_result",
             };
@@ -126,21 +130,27 @@ impl Picker {
 
 /// Icône du genre désigné par sa clé de traduction : un nœud a la sienne, un membre une flèche.
 fn kind_icon(kind: &str) -> Icon {
-    match kind {
-        "common.system" => return Icon::System,
-        "common.class" => return Icon::Class,
-        _ => {}
+    if kind == "common.system" {
+        return Icon::System;
+    }
+    if let Some(class) = class_kind(kind) {
+        return Icon::of_class(class);
     }
     let mut kinds = crate::kinds::ALL_SYSTEM_KINDS.into_iter();
     let found = kinds.find(|k| crate::kinds::label_key(*k) == kind);
     found.map_or(Icon::ArrowRight, Icon::of_kind)
 }
 
+fn class_kind(kind: &str) -> Option<ClassKind> {
+    let mut kinds = CLASS_KINDS.into_iter();
+    kinds.find(|k| class_kind_key(*k) == kind)
+}
+
 /// Ordre des entrées sans recherche : les systèmes, les classes, puis leurs membres.
 fn kind_rank(kind: &str) -> u8 {
-    match kind_icon(kind) {
-        Icon::Class => 1,
-        Icon::ArrowRight => 2,
+    match (class_kind(kind), kind_icon(kind)) {
+        (Some(_), _) => 1,
+        (None, Icon::ArrowRight) => 2,
         _ => 0,
     }
 }
@@ -216,5 +226,10 @@ mod tests {
             assert_eq!(kind_icon(key), Icon::of_kind(kind), "{kind:?}");
         }
         assert_eq!(kind_icon("common.system"), Icon::System);
+        for kind in CLASS_KINDS {
+            let key = class_kind_key(kind);
+            assert_eq!(kind_icon(key), Icon::of_class(kind), "{kind:?}");
+            assert_eq!(kind_rank(key), 1);
+        }
     }
 }

@@ -14,6 +14,7 @@ fn link(from: SystemId, to: SystemId) -> Dependency {
         from,
         to,
         description: String::new(),
+        linked: Vec::new(),
     }
 }
 
@@ -48,10 +49,10 @@ fn play(before: &Project, steps: &[StoryStep]) -> Project {
 }
 
 fn assert_present(project: &Project, entity: &Entity) {
-    let classes = entity
-        .type_spec()
-        .map(TypeSpec::classes)
-        .unwrap_or_default();
+    let classes = match entity {
+        Entity::Class(class) => class.implements.iter().flat_map(TypeRef::classes).collect(),
+        _ => (entity.type_spec().map(TypeSpec::classes)).unwrap_or_default(),
+    };
     let mut needs: Vec<EntityId> = classes.into_iter().map(EntityId::Class).collect();
     match entity {
         Entity::System(e) => {

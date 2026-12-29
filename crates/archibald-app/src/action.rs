@@ -6,7 +6,7 @@ use crate::{
     settings::{Effects, Motion, OutsideChangesDisplay, ReplaySpeed, ThemeChoice, WheelAction},
 };
 use archibald_canvas::{NewNode, Selection};
-use archibald_core::{Command, EntityId, NodeId, Position, SystemId};
+use archibald_core::{Command, DependencyId, EntityId, NodeId, Position, SystemId};
 use archibald_i18n::Lang;
 use archibald_sound::Timbre;
 use archibald_store::{Location, LoggedCommit, TransactionId};
@@ -23,6 +23,8 @@ pub enum PickerPurpose {
     Move {
         nodes: Vec<NodeId>,
     },
+    /// Relier une action, un attribut ou une méthode à cette dépendance.
+    LinkToDependency(DependencyId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +46,8 @@ pub enum Action {
     ShowReferences(SystemId),
     /// La fenêtre « Entrées et sorties ».
     ShowBoundary,
+    /// La fenêtre « Modèles de données ».
+    ShowModels,
     /// Relit tout de suite le projet depuis la base.
     Refresh,
     /// Montre l'élément dans son graphe et le sélectionne.
@@ -101,6 +105,12 @@ pub enum Action {
 
     // --- Application ---
     ShowShortcuts,
+    /// Ouvre le dossier des journaux de l'application.
+    ShowJournals,
+    /// Montre le journal du lancement qui a planté.
+    ShowCrashJournal,
+    /// Le plantage du lancement précédent a été vu.
+    CloseCrashNotice,
     SetTheme(ThemeChoice),
     SetLang(Option<Lang>),
     SetUiScale(u16),

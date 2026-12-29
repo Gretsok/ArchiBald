@@ -8,6 +8,13 @@ use egui::{Color32, IconData, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 pub enum Icon {
     System,
     Class,
+    /// Accolades d'une structure, comme sur le graphe ; de même pour les trois suivants.
+    Struct,
+    Enumeration,
+    /// « Prise » : d'autres se branchent à une interface.
+    Interface,
+    /// « Anneaux mêlés » d'un trait.
+    Trait,
     Undo,
     Redo,
     Search,
@@ -75,6 +82,33 @@ impl Icon {
                 &[(5.5, 8.5), (10.5, 8.5)],
                 &[(5.5, 11.0), (9.0, 11.0)],
             ],
+            Self::Struct => &[
+                &[
+                    (6.0, 2.5),
+                    (4.4, 3.4),
+                    (4.4, 7.0),
+                    (2.5, 8.0),
+                    (4.4, 9.0),
+                    (4.4, 12.6),
+                    (6.0, 13.5),
+                ],
+                &[
+                    (10.0, 2.5),
+                    (11.6, 3.4),
+                    (11.6, 7.0),
+                    (13.5, 8.0),
+                    (11.6, 9.0),
+                    (11.6, 12.6),
+                    (10.0, 13.5),
+                ],
+            ],
+            Self::Enumeration => &[
+                &[(6.5, 4.0), (13.5, 4.0)],
+                &[(6.5, 8.0), (13.5, 8.0)],
+                &[(6.5, 12.0), (13.5, 12.0)],
+            ],
+            Self::Interface => &[&[(1.5, 8.0), (6.5, 8.0)]],
+            Self::Trait => &[],
             Self::Undo => &[
                 &[(6.0, 3.0), (2.5, 6.5), (6.0, 10.0)],
                 &[
@@ -303,6 +337,18 @@ impl Icon {
         }
     }
 
+    /// Icône d'un genre de structure de données, la même que sur le graphe.
+    pub fn of_class(kind: archibald_core::ClassKind) -> Self {
+        use archibald_core::ClassKind;
+        match kind {
+            ClassKind::Class => Self::Class,
+            ClassKind::Struct => Self::Struct,
+            ClassKind::Enumeration => Self::Enumeration,
+            ClassKind::Interface => Self::Interface,
+            ClassKind::Trait => Self::Trait,
+        }
+    }
+
     /// Dessine l'icône, carrée et centrée dans `rect`.
     pub fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
         let side = rect.width().min(rect.height());
@@ -317,6 +363,19 @@ impl Icon {
         match self {
             Self::Search => {
                 painter.circle_stroke(at(6.8, 6.8), 4.4 * unit, stroke);
+            }
+            Self::Enumeration => {
+                for y in [4.0, 8.0, 12.0] {
+                    painter.circle_filled(at(3.0, y), 1.0 * unit, color);
+                }
+            }
+            Self::Interface => {
+                painter.circle_stroke(at(10.25, 8.0), 3.75 * unit, stroke);
+            }
+            Self::Trait => {
+                for x in [5.75, 10.25] {
+                    painter.circle_stroke(at(x, 8.0), 3.75 * unit, stroke);
+                }
             }
             Self::More => {
                 for x in [3.5, 8.0, 12.5] {

@@ -7,16 +7,26 @@
 //! [`MAX_TYPE_DEPTH`]) ; chaque type contenu se lit comme un type simple.
 
 use crate::rank::rank;
-use archibald_core::{ClassId, MAX_TYPE_DEPTH, Project, SystemId, TypeRef};
+use archibald_core::{ClassId, MAX_TYPE_DEPTH, Method, Project, SystemId, TypeRef, TypeSpec};
 use archibald_export::{display_name, path_label};
 use archibald_i18n::Lang;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
 pub struct ClassLabels {
     labels: BTreeMap<ClassId, String>,
     by_label: HashMap<String, ClassId>,
     by_name: HashMap<String, Vec<(SystemId, ClassId)>>,
+    /// Interfaces et traits, proposés d'abord quand on choisit ce qu'une classe implémente.
+    contracts: HashSet<ClassId>,
+}
+
+/// Classes proposées pendant la frappe d'un type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuggestedClasses {
+    All,
+    /// Ce que cette classe peut implémenter : interfaces et traits d'abord, jamais elle-même.
+    ToImplement(ClassId),
 }
 
 impl ClassLabels {
@@ -43,6 +53,9 @@ impl ClassLabels {
             while out.by_label.contains_key(&label) {
                 label = format!("{base} ({copy})");
                 copy += 1;
+            }
+            if class.kind.is_contract() {
+                out.contracts.insert(class.id);
             }
             out.by_label.insert(label.clone(), class.id);
             out.labels.insert(class.id, label);
@@ -75,6 +88,32 @@ impl ClassLabels {
                 self.display(project, value, from)
             ),
         }
+    }
+
+    /// `(ligne: LigneCommande) → Montant`.
+    pub fn signature(&self, project: &Project, lang: Lang, method: &Method) -> String {
+        let from = project.class(method.class).map(|c| c.system);
+        let from = from.unwrap_or_else(|| project.root());
+        let typed = |spec: &TypeSpec| {
+            let text = self.display(project, &spec.ty, from);
+            // Seul le nom compte ici : le chemin complet se lit sur la classe elle-même.
+            text.rsplit(" / ").next().unwrap_or_default().to_owned()
+        };
+        let parameters = project.parameters_of(method.id);
+        let parameters: Vec<_> = parameters
+            .iter()
+            .map(|p| match typed(&p.spec) {
+                ty if ty.is_empty() => display_name(lang, &p.name),
+                ty => format!("{}: {ty}", display_name(lang, &p.name)),
+            })
+            .collect();
+        let mut text = format!("({})", parameters.join(", "));
+        if let Some(value) = project.return_value(method.id) {
+            let ty = typed(&value.spec);
+            text.push_str(" → ");
+            text.push_str(if ty.is_empty() { "?" } else { &ty });
+        }
+        text
     }
 
     /// Le nom seul d'une classe est accepté s'il ne laisse aucun doute : classe du même système,
@@ -129,21 +168,28 @@ impl ClassLabels {
     }
 
     /// Classes qui correspondent au texte, les plus proches d'abord.
-    pub fn suggestions(&self, text: &str, limit: usize) -> Vec<(ClassId, &str)> {
+    pub fn suggestions(
+        &self,
+        text: &str,
+        among: SuggestedClasses,
+        limit: usize,
+    ) -> Vec<(ClassId, &str)> {
         let mut found: Vec<_> = self
             .labels
             .iter()
+            .filter(|(id, _)| among != SuggestedClasses::ToImplement(**id))
             .filter_map(|(id, label)| {
                 let name = label.rsplit(" / ").next().unwrap_or(label);
                 let by_name = rank(text, name);
                 let by_label = rank(text, label).map(|r| r + 50);
                 let best = by_name.into_iter().chain(by_label).min()?;
-                Some((best, label.as_str(), *id))
+                let comes_after = among != SuggestedClasses::All && !self.contracts.contains(id);
+                Some((comes_after, best, label.as_str(), *id))
             })
             .collect();
         found.sort();
         found.truncate(limit);
-        found.into_iter().map(|(_, l, id)| (id, l)).collect()
+        found.into_iter().map(|(_, _, l, id)| (id, l)).collect()
     }
 }
 
@@ -231,7 +277,7 @@ pub fn type_being_typed(text: &str) -> (usize, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use archibald_core::{Change, ChangeSet, Class, Position, System};
+    use archibald_core::{Change, ChangeSet, Class, ClassKind, Position, System};
 
     struct Fixture {
         project: Project,
@@ -315,13 +361,37 @@ mod tests {
         let f = fixture();
         let labels = ClassLabels::new(&f.project, Lang::Fr);
         let texts = |q| -> Vec<_> {
-            let found = labels.suggestions(q, 10);
+            let found = labels.suggestions(q, SuggestedClasses::All, 10);
             found.into_iter().map(|(_, l)| l.to_owned()).collect()
         };
         assert_eq!(texts("produit"), ["Catalogue / Produit"]);
         assert_eq!(texts("pri")[..2], ["Catalogue / Prix", "Paiement / Prix"]);
         assert_eq!(texts("").len(), 3);
         assert!(texts("String").is_empty());
+    }
+
+    #[test]
+    fn interfaces_come_first_among_what_a_class_can_implement() {
+        let mut f = fixture();
+        let mut payable = Class::new(f.paiement, "Produit payable", Position::default());
+        payable.kind = ClassKind::Interface;
+        add(&mut f.project, payable);
+        let labels = ClassLabels::new(&f.project, Lang::Fr);
+        let TypeRef::Class(produit) = class(&f, f.catalogue, "Produit") else {
+            unreachable!()
+        };
+        let texts = |q, among| -> Vec<_> {
+            let found = labels.suggestions(q, among, 10);
+            found.into_iter().map(|(_, l)| l.to_owned()).collect()
+        };
+        assert_eq!(
+            texts("produit", SuggestedClasses::All),
+            ["Catalogue / Produit", "Paiement / Produit payable"]
+        );
+        let among = SuggestedClasses::ToImplement(produit);
+        assert_eq!(texts("produit", among), ["Paiement / Produit payable"]);
+        assert_eq!(texts("", among)[0], "Paiement / Produit payable");
+        assert_eq!(texts("", among).len(), 3, "everything but itself");
     }
 
     #[test]

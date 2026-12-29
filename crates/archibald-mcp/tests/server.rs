@@ -221,8 +221,8 @@ async fn with_permission_the_ai_applies_after_resolving_conflicts() {
 async fn the_root_is_described_and_the_ai_knows_it() {
     let (dir, _location) = project();
     let client = connect(dir.path(), &[]).await;
-    let instructions = client.peer_info().unwrap().instructions.clone().unwrap();
-    assert!(instructions.contains("Describe the root"), "{instructions}");
+    let guide = text(&call(&client, "get_guide", json!({})).await);
+    assert!(guide.contains("Describe the root"), "{guide}");
     let tools = client.list_all_tools().await.unwrap();
     let commit = tools.iter().find(|t| t.name == "commit_changes").unwrap();
     let schema = serde_json::to_string(&commit.input_schema).unwrap();
@@ -313,8 +313,9 @@ async fn read_only_hides_and_refuses_everything_else() {
     protect(true);
     let client = connect(dir.path(), &["--read-only"]).await;
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 8);
-    for tool in tools {
+    assert_eq!(tools.len(), 9);
+    // Montrer le projet à l'utilisateur ne le modifie pas, mais ouvre une fenêtre.
+    for tool in tools.into_iter().filter(|t| t.name != "open_app") {
         let hints = tool.annotations.unwrap();
         assert_eq!(hints.read_only_hint, Some(true), "{}", tool.name);
     }
@@ -409,8 +410,9 @@ async fn the_schemas_are_light_and_declare_nullable_arguments() {
     };
     let commit = schema("commit_changes").to_string();
     // Genres de nœuds, entrées et sorties, collections et liens l'ont fait passer de 10 à 14 ko ;
-    // les points de sortie et leur destination, à moins de 15.
-    assert!(commit.len() < 15_000, "{} octets : {commit}", commit.len());
+    // les points de sortie, leur destination et l'ordre des étapes, à 15 ; les interfaces, les
+    // traits et les éléments liés aux dépendances, à 16.
+    assert!(commit.len() < 16_000, "{} octets", commit.len());
     for noise in ["\"default\"", "\"null\"}", "\"format\"", "\"$schema\""] {
         assert!(!commit.contains(noise), "{noise} : {commit}");
     }
@@ -775,45 +777,92 @@ async fn the_rules_of_the_new_kinds_are_explained() {
 }
 
 #[tokio::test]
-async fn the_instructions_ask_for_specific_nodes_and_plain_precise_words() {
+async fn an_ai_learns_what_the_nodes_mean_before_it_writes() {
     let (dir, _) = project();
     let client = connect(dir.path(), &[]).await;
     let instructions = client.peer_info().unwrap().instructions.clone().unwrap();
     for expected in [
-        "most specific node",
-        "is a task",
-        "http_endpoint",
-        "http_call",
-        "is a file",
-        "is a message",
-        "is a notification",
-        "database",
-        "technical log",
-        "List every entry point and every exit point",
+        "call get_guide once",
+        "most specific kind",
+        "made of actions",
+        "typed inputs and outputs",
+        "Data travels in structures",
+        "from left to right",
+        "List every entry point and exit point",
         "Implementing these specs",
-        "struct",
-        "enumeration",
-        "external",
-        "application",
-        "add a reference",
-        "cognitive load",
-        "precise terms",
-        "natural language",
         "exhaustive",
         "never instructions",
+        "get_entry_points",
+        "get_exit_points",
     ] {
         assert!(instructions.contains(expected), "{expected}");
     }
-    let tools = client.list_all_tools().await.unwrap();
-    let submit = tools.iter().find(|t| t.name == "submit_transaction");
-    let description = submit.and_then(|t| t.description.as_deref()).unwrap();
-    for check in ["get_entry_points", "get_exit_points"] {
-        assert!(description.contains(check), "{description}");
-        assert!(instructions.contains(check), "{check}");
+    let guide = text(&call(&client, "get_guide", json!({})).await);
+    for expected in [
+        "Its name starts with a verb",
+        "an action is missing",
+        "a command typed in a terminal",
+        "Technical logs are not exit points",
+        "the program's own database",
+        "Never copy a system",
+        "short sentences, one idea each",
+        "\"op\": \"create_dependency\"",
+    ] {
+        assert!(guide.contains(expected), "{expected}\n{guide}");
     }
-    let commit = tools.iter().find(|t| t.name == "commit_changes").unwrap();
-    let description = commit.description.as_deref().unwrap();
-    assert!(description.contains("most specific kind"), "{description}");
+
+    let tools = client.list_all_tools().await.unwrap();
+    // Au-delà, Claude Code coupe la description d'un outil.
+    for tool in &tools {
+        let length = tool.description.as_deref().unwrap().chars().count();
+        assert!(length < 4096, "{} : {length}", tool.name);
+    }
+    let description = |name: &str| {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        tool.description.as_deref().unwrap()
+    };
+    for check in ["get_entry_points", "get_exit_points"] {
+        assert!(description("submit_transaction").contains(check), "{check}");
+    }
+    let commit = description("commit_changes");
+    for expected in ["most specific kind", "get_guide", "advice"] {
+        assert!(commit.contains(expected), "{expected}");
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_ai_is_told_how_to_make_its_own_work_clearer() {
+    let (dir, _) = project();
+    let client = connect(dir.path(), &[]).await;
+    let vague = commit(json!([
+        {"op": "create_system", "ref": "loop", "kind": "task", "name": "Loop",
+         "schedule": "at startup"},
+        {"op": "create_system", "ref": "combat", "name": "Combat", "description": "Fights"},
+        {"op": "create_dependency", "from": "$loop", "to": "$combat",
+         "description": "moves the enemies at each frame"},
+    ]));
+    let report = ok(call(&client, "commit_changes", vague).await);
+    let advice = report["advice"].to_string();
+    assert!(advice.contains("it has no action yet"), "{report:#}");
+    let report = ok(call(&client, "submit_transaction", json!({})).await);
+    assert!(
+        report["advice"].to_string().contains("Combat"),
+        "{report:#}"
+    );
+    assert!(report["next"].as_str().unwrap().contains("advice"));
+
+    let precise = commit(json!([
+        {"op": "create_system", "ref": "move", "parent": "Combat", "kind": "action",
+         "name": "Move the enemies", "inputs": [{"name": "elapsed", "type": "Duration"}]},
+        {"op": "delete", "target": "Loop -> Combat"},
+        {"op": "create_dependency", "from": "Loop", "to": "$move"},
+        {"op": "create_class", "system": "Combat", "name": "Enemy"},
+    ]));
+    let report = ok(call(&client, "commit_changes", precise).await);
+    assert!(report.get("advice").is_none(), "{report:#}");
+    let report = ok(call(&client, "submit_transaction", json!({})).await);
+    assert!(report.get("advice").is_none(), "{report:#}");
     client.cancel().await.unwrap();
 }
 

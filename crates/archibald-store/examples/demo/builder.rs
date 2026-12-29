@@ -170,6 +170,7 @@ impl Builder {
             from: self.system_id(from)?,
             to: self.system_id(to)?,
             description: description.into(),
+            linked: Vec::new(),
         };
         self.execute(Command::Create(dependency.into()))
     }

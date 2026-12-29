@@ -6,6 +6,7 @@ mod fixture;
 mod fragment;
 mod generator;
 mod kinds_properties;
+mod links;
 mod merge;
 mod merge_properties;
 mod nodes;

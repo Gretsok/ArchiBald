@@ -39,6 +39,8 @@ pub enum EditedProperty {
     Option(MetadataOptionId),
     NewAttribute,
     NewMethod,
+    /// Ce qu'une classe implémente ou étend.
+    NewImplemented,
     NewParameter,
     /// Champ transmis au contenu du système.
     NewField,
@@ -233,6 +235,16 @@ pub fn command_for_draft(
                 description: String::new(),
                 order: order_after(last),
                 comment: String::new(),
+            })
+        }
+        (EditedProperty::NewImplemented, EntityId::Class(class)) => {
+            let class = project.class(class)?;
+            let ty = labels.parse(text, class.system);
+            let is_new = !class.implements.contains(&ty);
+            is_new.then(|| {
+                let mut class = class.clone();
+                class.implements.push(ty);
+                Command::Update(class.into())
             })
         }
         (EditedProperty::NewParameter, EntityId::Method(method)) => {
@@ -533,6 +545,17 @@ mod tests {
         assert_eq!(all[0].spec.ty, TypeRef::External("u32".into()));
         assert_eq!(all[1].spec.ty, TypeRef::Class(f.class));
         assert_eq!(all[2].spec.ty, TypeRef::Unspecified);
+    }
+
+    #[test]
+    fn a_class_implements_each_thing_once() {
+        let mut f = Fixture::new();
+        let class = EntityId::Class(f.class);
+        assert!(f.type_in(class, EditedProperty::NewImplemented, "Iterator"));
+        assert!(!f.type_in(class, EditedProperty::NewImplemented, " Iterator "));
+        assert!(!f.type_in(class, EditedProperty::NewImplemented, " "));
+        let implements = &f.project().class(f.class).unwrap().implements;
+        assert_eq!(*implements, [TypeRef::External("Iterator".into())]);
     }
 
     #[test]

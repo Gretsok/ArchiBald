@@ -61,4 +61,10 @@ pub enum CommandError {
     /// Voir [`MAX_TYPE_DEPTH`](crate::MAX_TYPE_DEPTH).
     #[error("types cannot be nested more than {max} levels deep", max = crate::MAX_TYPE_DEPTH)]
     TypeTooDeep,
+    /// Directement ou par une autre.
+    #[error("a data structure cannot implement itself, even through another one")]
+    SelfImplementation,
+    /// Voir [`Dependency::linked`](crate::Dependency::linked).
+    #[error("a dependency can only be linked to nodes, attributes and methods")]
+    NotLinkable,
 }

@@ -285,6 +285,8 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "log",
+ "open",
  "rfd",
  "rusqlite",
  "serde",
@@ -405,7 +407,9 @@ name = "archibald-store"
 version = "0.4.0"
 dependencies = [
  "archibald-core",
+ "base64",
  "directories",
+ "flate2",
  "native-tls",
  "postgres",
  "postgres-native-tls",

@@ -155,6 +155,12 @@ fn zone_text(zone: Zone, input: &CanvasInput<'_>, scene: &Scene) -> Option<(Stri
             if !node.description.is_empty() {
                 lines.push(node.description.clone());
             }
+            if let NodeBody::Class(body) = &node.body
+                && !body.implements.is_empty()
+            {
+                let implements = lang.tr(body.implements_key());
+                lines.push(format!("{implements} {}", body.implements_text()));
+            }
             if let NodeBody::System(body) = &node.body {
                 // La carte d'un point de sortie abrège une longue adresse et ce qu'il envoie.
                 if body.kind.is_exit_point() {

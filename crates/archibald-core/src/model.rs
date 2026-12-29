@@ -391,6 +391,29 @@ pub struct Dependency {
     pub from: SystemId,
     pub to: SystemId,
     pub description: String,
+    /// Ce qu'elle fait intervenir d'un côté ou de l'autre, choisi à la main : actions et autres
+    /// nœuds, attributs, méthodes. Ce qui se déduit du projet n'y est pas : voir
+    /// [`Project::uses_behind`](crate::Project::uses_behind). Un élément supprimé en disparaît.
+    #[serde(default)]
+    pub linked: Vec<EntityId>,
+}
+
+impl Dependency {
+    /// Ce qu'on peut lui lier.
+    pub fn accepts_link_to(element: EntityId) -> bool {
+        use EntityId::{Attribute, Method, System};
+        matches!(element, System(_) | Attribute(_) | Method(_))
+    }
+
+    pub fn new(from: SystemId, to: SystemId) -> Self {
+        Self {
+            id: DependencyId::new(),
+            from,
+            to,
+            description: String::new(),
+            linked: Vec::new(),
+        }
+    }
 }
 
 /// Genre d'une structure de données.
@@ -404,6 +427,18 @@ pub enum ClassKind {
     Struct,
     /// Énumération : ses attributs sont ses variantes, leur type facultatif la donnée associée.
     Enumeration,
+    /// Contrat que d'autres structures remplissent : ce qu'on peut leur demander, sans dire comment.
+    Interface,
+    /// Comportement partagé que d'autres structures reçoivent (trait, mixin, classe abstraite sans
+    /// état) : il peut fournir le code de ses méthodes.
+    Trait,
+}
+
+impl ClassKind {
+    /// Fait pour être implémenté par d'autres.
+    pub fn is_contract(self) -> bool {
+        matches!(self, Self::Interface | Self::Trait)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -424,6 +459,10 @@ pub struct Class {
     pub comment: String,
     #[serde(default)]
     pub links: Vec<ContextLink>,
+    /// Interfaces et traits qu'elle implémente (qu'elle étend, si elle en est un elle-même), du
+    /// projet ou d'ailleurs. Visés comme des types : supprimés, ils laissent leur nom.
+    #[serde(default)]
+    pub implements: Vec<TypeRef>,
 }
 
 impl Class {
@@ -439,6 +478,7 @@ impl Class {
             kind: ClassKind::Class,
             comment: String::new(),
             links: Vec::new(),
+            implements: Vec::new(),
         }
     }
 }
@@ -687,9 +727,38 @@ impl Entity {
         }
     }
 
-    /// Classes du projet visées par le type de l'entité ; vide si elle n'en porte pas.
+    /// Classes du projet visées par le type de l'entité, ou par ce qu'une classe implémente, sans
+    /// doublon ; vide si elle n'en porte pas.
     pub(crate) fn typed_classes(&self) -> Vec<ClassId> {
-        self.type_spec().map(TypeSpec::classes).unwrap_or_default()
+        let mut out: Vec<ClassId> = Vec::new();
+        for class in self.types().iter().flat_map(TypeRef::classes) {
+            if !out.contains(&class) {
+                out.push(class);
+            }
+        }
+        out
+    }
+
+    /// Le type d'un membre, ou tous ceux qu'une classe implémente.
+    pub(crate) fn types(&self) -> &[TypeRef] {
+        match self {
+            Self::Class(class) => &class.implements,
+            _ => (self.type_spec()).map_or(&[], |spec| std::slice::from_ref(&spec.ty)),
+        }
+    }
+
+    pub(crate) fn types_mut(&mut self) -> &mut [TypeRef] {
+        match self {
+            Self::Class(class) => &mut class.implements,
+            _ => (self.type_spec_mut()).map_or(&mut [], |spec| std::slice::from_mut(&mut spec.ty)),
+        }
+    }
+
+    /// `class` disparaît : les types qui la visaient n'en gardent que le nom.
+    pub(crate) fn detach_class(&mut self, class: ClassId, name: &str) {
+        for ty in self.types_mut() {
+            *ty = ty.with_class_as_external(class, name);
+        }
     }
 
     /// Le type porté par un attribut, un paramètre, un retour ou une entrée / sortie.

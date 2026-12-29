@@ -1,36 +1,8 @@
 //! Index de [`Project`](crate::Project) : qui contient quoi, qui vise quoi. Évite de balayer
 //! toutes les entités à chaque requête, dont certaines sont faites par nœud et par image.
 
+use crate::shared::OneToMany;
 use crate::*;
-use std::collections::{BTreeSet, HashMap};
-use std::hash::Hash;
-
-/// Les valeurs sortent triées, donc dans un ordre stable.
-#[derive(Clone, Debug)]
-pub(crate) struct OneToMany<K, V>(HashMap<K, BTreeSet<V>>);
-
-impl<K, V> Default for OneToMany<K, V> {
-    fn default() -> Self {
-        Self(HashMap::new())
-    }
-}
-
-impl<K: Copy + Eq + Hash, V: Copy + Ord> OneToMany<K, V> {
-    pub fn of(&self, key: K) -> impl Iterator<Item = V> {
-        self.0.get(&key).into_iter().flatten().copied()
-    }
-
-    fn set_present(&mut self, key: K, value: V, present: bool) {
-        if present {
-            self.0.entry(key).or_default().insert(value);
-        } else if let Some(values) = self.0.get_mut(&key) {
-            values.remove(&value);
-            if values.is_empty() {
-                self.0.remove(&key);
-            }
-        }
-    }
-}
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Index {
@@ -46,11 +18,14 @@ pub(crate) struct Index {
     pub outgoing: OneToMany<SystemId, (SystemId, DependencyId)>,
     /// Système d'arrivée → dépendance.
     pub incoming: OneToMany<SystemId, DependencyId>,
-    /// Classe → attributs, paramètres, retours et entrées / sorties dont le type la vise.
+    /// Classe → attributs, paramètres, retours et entrées / sorties dont le type la vise, et
+    /// classes qui l'implémentent.
     pub typed_by: OneToMany<ClassId, EntityId>,
     /// Système → références qui le visent.
     pub references: OneToMany<SystemId, SystemId>,
     pub io_values: OneToMany<SystemId, IoValueId>,
+    /// Élément → dépendances auxquelles il est lié à la main.
+    pub linked_by: OneToMany<EntityId, DependencyId>,
 }
 
 impl Index {
@@ -83,6 +58,9 @@ impl Index {
             Entity::Dependency(e) => {
                 self.outgoing.set_present(e.from, (e.to, e.id), present);
                 self.incoming.set_present(e.to, e.id, present);
+                for element in &e.linked {
+                    self.linked_by.set_present(*element, e.id, present);
+                }
             }
             Entity::Class(e) => self.classes.set_present(e.system, e.id, present),
             Entity::Attribute(e) => self.attributes.set_present(e.class, e.id, present),

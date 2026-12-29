@@ -1,6 +1,9 @@
 //! Dialogues de fichiers du système, derrière un trait pour que les tests n'en ouvrent aucun.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 pub const EXTENSION: &str = "archibald";
 
@@ -12,6 +15,8 @@ pub trait FileDialogs {
         suggested: &Path,
         frame: &eframe::Frame,
     ) -> Option<PathBuf>;
+    /// Montre ce fichier ou ce dossier dans l'application que le système lui destine.
+    fn open(&mut self, path: &Path) -> io::Result<()>;
 }
 
 pub struct NativeFileDialogs;
@@ -43,6 +48,10 @@ impl FileDialogs for NativeFileDialogs {
         let folder = folder.map_or_else(default_projects_dir, Path::to_owned);
         dialog.set_directory(folder).save_file()
     }
+
+    fn open(&mut self, path: &Path) -> io::Result<()> {
+        open::that_detached(path)
+    }
 }
 
 /// Dossier proposé pour les nouveaux projets.
@@ -54,6 +63,20 @@ pub fn default_projects_dir() -> PathBuf {
             .or(Some(d.home_dir().to_owned()))
     })
     .unwrap_or_default()
+}
+
+/// Un `%2e%2e` laissé tel quel serait relu `..` à l'ouverture, et sortirait du dossier sans
+/// avertissement ; un `#` ou un `?` couperait l'adresse.
+pub fn percent_encoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// Chemin avec l'extension des projets, si elle manque. `Boutique 1.2` garde son point.

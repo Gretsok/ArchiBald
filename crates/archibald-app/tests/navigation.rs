@@ -4,7 +4,10 @@ mod common;
 
 use archibald_app::{action::Action, settings::ThemeChoice};
 use archibald_canvas::NewNode;
-use archibald_core::{Command, Entity, HttpMethod, NodeId, Position, System, SystemId, SystemKind};
+use archibald_core::{
+    Class, ClassKind, Command, Entity, HttpMethod, NodeId, Position, Project, System, SystemId,
+    SystemKind, TypeRef,
+};
 use archibald_i18n::Lang;
 use common::{App, Options, ai};
 use egui::{Key, Modifiers, accesskit::Role};
@@ -458,5 +461,148 @@ fn the_menu_of_new_nodes_scrolls_in_a_low_window() {
         app.wait_until_idle();
         let rect = app.harness.get_by_label(name).rect();
         assert!(window.contains_rect(rect), "{name}: {rect:?} in {window:?}");
+    }
+}
+
+/// La boutique, une énumération et une interface en plus, pour voir plusieurs genres de modèles.
+fn with_models(options: Options) -> App {
+    let mut app = App::shop(options);
+    let orders = ai::system(app.project(), "Commandes").id;
+    let mut status = Class::new(orders, "État", Position::new(0.0, 520.0));
+    status.kind = ClassKind::Enumeration;
+    status.attributes_exhaustive = true;
+    let mut payable = Class::new(orders, "Payable", Position::new(320.0, 520.0));
+    payable.kind = ClassKind::Interface;
+    payable.description = "Ce qui peut être réglé en une fois.".into();
+    let mut order = class_named(app.project(), "Commande").clone();
+    order.implements = vec![TypeRef::Class(payable.id)];
+    for command in [
+        Command::Create(status.into()),
+        Command::Create(payable.into()),
+        Command::Update(order.into()),
+    ] {
+        let editor = app.harness.state_mut().editor_mut().unwrap();
+        editor.session.execute(command).unwrap();
+    }
+    app.wait_until_idle();
+    app
+}
+
+fn class_named<'a>(project: &'a Project, name: &str) -> &'a Class {
+    project.classes().find(|c| c.name == name).unwrap()
+}
+
+/// Les modèles de la fenêtre, et ceux qui sont désignés. Le graphe, derrière, est une autre liste.
+fn listed_models(app: &App) -> (Vec<String>, Vec<String>) {
+    let list = "Modèles de données du projet";
+    let Some(list) = app
+        .harness
+        .query_by(|n| n.role() == Role::ListBox && n.label().as_deref() == Some(list))
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let named = |selected: bool| {
+        list.query_all_by(move |n| {
+            n.role() == Role::ListBoxOption && (!selected || n.is_selected() == Some(true))
+        })
+        .filter_map(|n| n.accesskit_node().label())
+        .collect()
+    };
+    (named(false), named(true))
+}
+
+#[test]
+fn the_window_of_models_lists_them_and_leads_to_them() {
+    let mut shots = SnapshotResults::new();
+    let mut app = with_models(options(Lang::Fr, ThemeChoice::Light));
+    app.shortcut(CTRL_SHIFT, Key::D);
+    let (models, _) = listed_models(&app);
+    assert_eq!(models.len(), app.project().classes().count(), "{models:?}");
+    assert!(
+        models.iter().any(|m| m.starts_with("Énumération État, ")),
+        "{models:?}"
+    );
+    // La recherche a le focus ; le modèle désigné se lit à côté de la liste.
+    app.field("Filtrer les modèles de données")
+        .type_text("Commande");
+    app.wait_until_idle();
+    app.snapshot(&mut shots, "models_fr_light");
+    app.key(Key::Enter);
+    let editor = app.harness.state().editor().unwrap();
+    assert!(!editor.has_dialog());
+    let orders = ai::system(app.project(), "Commandes").id;
+    assert_eq!(editor.graph, orders);
+}
+
+#[test]
+fn models_are_browsed_with_the_arrows_and_filtered_by_kind() {
+    let mut app = with_models(options(Lang::Fr, ThemeChoice::Light));
+    app.click("Modèles de données (Ctrl+Maj+D)");
+    let selected = |app: &App| {
+        let (_, names) = listed_models(app);
+        assert_eq!(names.len(), 1, "{names:?}");
+        names[0].clone()
+    };
+    let first = selected(&app);
+    app.key(Key::ArrowDown);
+    let second = selected(&app);
+    assert_ne!(first, second);
+    app.key(Key::ArrowUp);
+    assert_eq!(selected(&app), first);
+
+    app.field("Filtrer les modèles de données")
+        .type_text("introuvable");
+    app.wait_until_idle();
+    assert!(listed_models(&app).0.is_empty());
+    assert!(app.has("Aucun modèle ne correspond."));
+    app.key(Key::Escape);
+    assert!(!app.harness.state().editor().unwrap().has_dialog());
+}
+
+#[test]
+fn the_window_of_models_in_dark_and_enlarged() {
+    let mut shots = SnapshotResults::new();
+    let mut app = with_models(options(Lang::En, ThemeChoice::Dark));
+    app.shortcut(CTRL_SHIFT, Key::D);
+    app.field("Filter the data models").type_text("payable");
+    app.wait_until_idle();
+    app.snapshot(&mut shots, "models_en_dark");
+
+    let mut app = with_models(Options {
+        ui_scale: 200,
+        ..options(Lang::Fr, ThemeChoice::Light)
+    });
+    app.shortcut(CTRL_SHIFT, Key::D);
+    app.snapshot(&mut shots, "models_fr_200");
+}
+
+/// À 200 % dans une petite fenêtre, aucun bouton de la barre ne sort de l'écran : ceux qui n'ont
+/// plus de place sont dans le menu.
+#[test]
+fn a_narrow_top_bar_moves_its_tools_to_the_menu() {
+    for size in [
+        [320.0, 300.0],
+        [450.0, 300.0],
+        [600.0, 420.0],
+        [900.0, 600.0],
+    ] {
+        let mut app = with_models(Options {
+            size,
+            ui_scale: 200,
+            ..options(Lang::Fr, ThemeChoice::Light)
+        });
+        for name in ["Nouveau système", "Nouvelle classe", "Exporter pour l'IA"] {
+            let rect = app.button(name).rect();
+            assert!(
+                rect.left() >= 0.0 && rect.right() <= size[0],
+                "{name} in {size:?}: {rect:?}"
+            );
+        }
+        if size[0] < 640.0 {
+            app.menu("Plus d'actions", "Modèles de données");
+        } else {
+            app.click("Modèles de données (Ctrl+Maj+D)");
+        }
+        assert!(!listed_models(&app).0.is_empty(), "{size:?}");
     }
 }

@@ -380,8 +380,14 @@ fn describe_class(node: &NodeContent, body: &ClassBody, lang: Lang, parts: &mut 
         ClassKind::Class => "common.class",
         ClassKind::Struct => "node.kind_struct",
         ClassKind::Enumeration => "node.long_enum",
+        ClassKind::Interface => "node.kind_interface",
+        ClassKind::Trait => "node.kind_trait",
     };
     parts.push(format!("{} {}", lang.tr(kind), node.name));
+    if !body.implements.is_empty() {
+        let implements = lang.tr(body.implements_key());
+        parts.push(format!("{implements} {}", body.implements_text()));
+    }
     let mut push_members = |one, many, n, is_exhaustive| {
         let end = match is_exhaustive {
             true => "canvas.closed",
@@ -393,8 +399,10 @@ fn describe_class(node: &NodeContent, body: &ClassBody, lang: Lang, parts: &mut 
         ClassKind::Enumeration => ("node.variant_one", "node.variant_many"),
         _ => ("canvas.attribute_one", "canvas.attribute_many"),
     };
-    push_members(one, many, body.attributes.len(), body.attributes_exhaustive);
-    if body.kind == ClassKind::Class {
+    if body.shows_attributes() {
+        push_members(one, many, body.attributes.len(), body.attributes_exhaustive);
+    }
+    if body.shows_methods() {
         let (one, many) = ("canvas.method_one", "canvas.method_many");
         push_members(one, many, body.methods.len(), body.methods_exhaustive);
     }

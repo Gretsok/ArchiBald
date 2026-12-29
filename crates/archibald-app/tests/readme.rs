@@ -604,6 +604,7 @@ fn compose_podcasts(app: &App, lang: Lang) -> TransactionId {
         from,
         to,
         description: text.into(),
+        linked: Vec::new(),
     };
     let commands = vec![
         Command::Create(podcasts.clone().into()),

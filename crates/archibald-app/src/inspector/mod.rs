@@ -32,7 +32,9 @@ use crate::{
 };
 use archibald_canvas::theme::motion::ease_out;
 use archibald_canvas::{Selection, theme::Palette};
-use archibald_core::{ClassId, Command, DependencyId, Entity, EntityId, NodeId, Project, SystemId};
+use archibald_core::{
+    ClassId, Command, DependencyId, Entity, EntityId, NodeId, Project, SystemId, Use,
+};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
 use egui::{Margin, ScrollArea, Ui, collapsing_header::CollapsingState, emath::TSTransform, vec2};
@@ -51,6 +53,8 @@ pub struct InspectorView<'a> {
     pub fields: FieldEditing<'a>,
     /// Membres et champs dépliés.
     pub expanded: &'a mut HashSet<EntityId>,
+    /// Ce qui explique la dépendance montrée, déduit du projet ; vide pour tout autre sujet.
+    pub uses: &'a [Use],
     pub out: &'a mut Vec<Action>,
 }
 

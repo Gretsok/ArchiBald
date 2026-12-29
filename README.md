@@ -89,8 +89,9 @@ a single system, in Markdown or JSON.
 - **What comes in, what goes out.** Applications, external services, HTTP endpoints, scheduled
   tasks, HTTP calls, files, messages and notifications each have their own shape and icon.
   <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> lists every entry and exit of the project.
-- **The classes that matter.** Classes, structures and enumerations, with their attributes, methods
-  and types. Use a type from another system and ArchiBald adds the missing dependency.
+- **The classes that matter.** Classes, structures, enumerations, interfaces and traits, with their
+  attributes, methods and types. Use a type from another system and ArchiBald adds the missing
+  dependency. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> lists every data model of the project.
 - **The rest in your own words.** Comments, and links to a web page or a project file, are handed to
   the AI along with the specs.
 
@@ -156,8 +157,8 @@ changes show up within about two seconds, without moving your view or interrupti
 | Behaviour | Actions, with a typed or free-text input and output |
 | Entry points | HTTP endpoints (method, route) and tasks (when they run, how often they repeat) |
 | Exit points | HTTP calls (address, what is sent, the response), files, messages (queue, event, webhook) and notifications (email, SMS, push) |
-| Data | Classes, structures and enumerations; attributes, methods, parameters and return values; `List<…>` and `Map<…>`, nested if needed; passing by copy or by reference |
-| Dependencies | With their reason. **Strict** ones forbid the AI from using anything else |
+| Data | Classes, structures, enumerations, interfaces and traits, with what implements them; attributes, methods, parameters and return values; `List<…>` and `Map<…>`, nested if needed; passing by copy or by reference |
+| Dependencies | With their reason and the actions, attributes and methods they involve. **Strict** ones forbid the AI from using anything else |
 | References | Show a system in another graph without copying it, and find every place that refers to it |
 | Metadata | Your own fields, free text or a list of choices, required or not, passed down to the content or kept for one system |
 | Context | Comments on every node and member, input and output; links to web pages and, for a project in a file, to local files |
@@ -170,7 +171,7 @@ changes show up within about two seconds, without moving your view or interrupti
 | Navigation | Zoom, pan, fit to view, path back to the parent systems, search across systems, classes, attributes and methods |
 | Editing | Create, rename, link, reverse a link, change a node's kind, undo and redo |
 | Reorganizing | Copy, cut and paste between systems, and copy from one project to another; drag items into a system; "Move to…" |
-| Overview | Every entry and exit of the project in one window, with filters |
+| Overview | Every entry and exit of the project in one window, and every data model in another, with filters |
 | Comfort | Light, dark or system theme, interface size, mouse wheel behaviour, animations, graph effects, sounds (volume and tone) |
 
 **Reviewing and going back**

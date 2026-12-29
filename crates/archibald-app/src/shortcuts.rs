@@ -61,6 +61,7 @@ pub fn take_shortcut_actions(ctx: &Context, place: ShortcutScope) -> Vec<Action>
                 // Avant Ctrl+E, qui accepterait aussi Ctrl+Maj+E.
                 on(CTRL_SHIFT, Key::E, Action::ShowBoundary);
                 on(CTRL, Key::E, Action::ShowExport);
+                on(CTRL_SHIFT, Key::D, Action::ShowModels);
                 on(Modifiers::NONE, Key::F5, Action::Refresh);
                 on(CTRL, Key::P, Action::Pick(PickerPurpose::Search));
                 on(CTRL, Key::F, Action::Pick(PickerPurpose::Search));
@@ -81,7 +82,7 @@ pub fn shortcut_text(ctx: &egui::Context, lang: Lang, key: &'static str) -> Stri
     archibald_canvas::shortcut_text_for_os(ctx.os(), lang.tr(key))
 }
 
-const PROJECT_SHORTCUTS: [(&str, &str); 14] = [
+const PROJECT_SHORTCUTS: [(&str, &str); 15] = [
     ("keys.new_system", "bar.new_system"),
     ("keys.new_class", "bar.new_class"),
     ("keys.undo", "bar.undo"),
@@ -89,6 +90,7 @@ const PROJECT_SHORTCUTS: [(&str, &str); 14] = [
     ("keys.search", "bar.search"),
     ("keys.export", "bar.export"),
     ("boundary.keys", "boundary.title"),
+    ("models.keys", "models.title"),
     ("refresh.keys", "refresh.button"),
     ("keys.open", "home.open"),
     ("keys.new_project", "shortcuts.new_project"),
@@ -272,6 +274,7 @@ mod tests {
     fn entries_and_exits_and_refresh_have_their_own_keys() {
         let editor = ShortcutScope::Editor { typing: false };
         assert_eq!(press(editor, CTRL_SHIFT, Key::E), [Action::ShowBoundary]);
+        assert_eq!(press(editor, CTRL_SHIFT, Key::D), [Action::ShowModels]);
         assert_eq!(press(editor, CTRL, Key::E), [Action::ShowExport]);
         assert_eq!(press(editor, Modifiers::NONE, Key::F5), [Action::Refresh]);
         let typing = ShortcutScope::Editor { typing: true };

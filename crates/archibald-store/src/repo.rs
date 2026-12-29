@@ -66,6 +66,23 @@ fn context_links_of(entity: &Entity) -> Option<(&'static str, &[ContextLink])> {
     }
 }
 
+/// Une liste courte, écrite en entier dans une colonne.
+fn json_list<T: serde::Serialize>(list: &[T]) -> Result<Value> {
+    let json = serde_json::to_string(list);
+    Ok(json
+        .map_err(|e| corrupt(format!("unwritable list: {e}")))?
+        .into())
+}
+
+fn read_json_list<T: serde::de::DeserializeOwned>(row: &Row, column: usize) -> Result<Vec<T>> {
+    let json = row.text(column)?;
+    // La plupart sont vides.
+    if json == "[]" {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(&json).map_err(|e| corrupt(format!("unreadable list {json:?}: {e}")))
+}
+
 /// Colonnes d'un type : un type simple dans `type_external` (ou rien, la classe étant dans
 /// `type_references`), un type imbriqué en JSON dans `type_shape`.
 fn type_columns(spec: &TypeSpec) -> Result<[Column; 3]> {
@@ -132,6 +149,7 @@ fn record_of(entity: &Entity) -> Result<Record> {
             ("from_system_id", d.from.0.into()),
             ("to_system_id", d.to.0.into()),
             ("description", d.description.as_str().into()),
+            ("linked", json_list(&d.linked)?),
         ],
         Entity::Class(c) => vec![
             ("system_id", c.system.0.into()),
@@ -143,6 +161,7 @@ fn record_of(entity: &Entity) -> Result<Record> {
             ("pos_y", c.position.y.into()),
             ("kind", c.kind.into()),
             ("comment", c.comment.as_str().into()),
+            ("implements", json_list(&c.implements)?),
         ],
         Entity::Attribute(a) => vec![
             ("class_id", a.class.0.into()),
@@ -761,18 +780,19 @@ pub(crate) fn read_project(conn: &mut Connection) -> Result<Project> {
         entities.push(system.into());
     }
     read_metadata(conn, format, &mut entities)?;
-    let columns = "id, from_system_id, to_system_id, description";
+    let columns = "id, from_system_id, to_system_id, description, linked";
     for r in select_all(conn, format, "dependencies", columns)? {
         let dependency = Dependency {
             id: DependencyId(r.uuid(0)?),
             from: SystemId(r.uuid(1)?),
             to: SystemId(r.uuid(2)?),
             description: r.text(3)?,
+            linked: read_json_list(&r, 4)?,
         };
         entities.push(dependency.into());
     }
     let columns = "id, system_id, name, description, attributes_exhaustive, methods_exhaustive, \
-                   pos_x, pos_y, kind, comment";
+                   pos_x, pos_y, kind, comment, implements";
     for r in select_all(conn, format, "classes", columns)? {
         let id = ClassId(r.uuid(0)?);
         let class = Class {
@@ -786,10 +806,38 @@ pub(crate) fn read_project(conn: &mut Connection) -> Result<Project> {
             kind: r.named(8)?,
             comment: r.text(9)?,
             links: links.remove(&EntityId::Class(id)).unwrap_or_default(),
+            implements: read_json_list(&r, 10)?,
         };
         entities.push(class.into());
     }
     read_members(conn, format, &mut entities)?;
+    forget_missing_elements(&mut entities);
     Project::from_entities(entities)
         .ok_or_else(|| corrupt("the project hierarchy or references are not sound"))
+}
+
+/// Aucune clé étrangère ne tient les listes en JSON : ce qu'un autre poste a supprimé en cascade
+/// peut y être encore cité.
+fn forget_missing_elements(entities: &mut [Entity]) {
+    let lists = entities.iter().any(|entity| match entity {
+        Entity::Class(class) => !class.implements.is_empty(),
+        Entity::Dependency(dependency) => !dependency.linked.is_empty(),
+        _ => false,
+    });
+    if !lists {
+        return;
+    }
+    let existing: HashSet<EntityId> = entities.iter().map(Entity::id).collect();
+    let exists = |class: &ClassId| existing.contains(&EntityId::Class(*class));
+    for entity in entities {
+        match entity {
+            Entity::Class(class) => {
+                (class.implements).retain(|ty| ty.classes().iter().all(exists));
+            }
+            Entity::Dependency(dependency) => {
+                dependency.linked.retain(|id| existing.contains(id));
+            }
+            _ => {}
+        }
+    }
 }

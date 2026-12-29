@@ -1,4 +1,5 @@
-use crate::{Dependency, Entity, EntityId, SystemId, SystemKind};
+use crate::implementations::implementation_depths;
+use crate::{ClassId, Dependency, Entity, EntityId, SystemId, SystemKind};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
@@ -128,6 +129,26 @@ pub(crate) fn in_applicable_order(
         None => c.before.as_ref(),
         Some(_) => None,
     });
+    // Une classe arrive après celles qu'elle implémente et part avant elles.
+    let depths_among = |side: fn(&Change) -> Option<&Entity>| {
+        let entities = changes.iter().filter_map(side);
+        implementation_depths(entities.filter_map(|entity| match entity {
+            Entity::Class(class) => Some(class),
+            _ => None,
+        }))
+    };
+    let created_depths = depths_among(|c| match c.before {
+        None => c.after.as_ref(),
+        Some(_) => None,
+    });
+    let deleted_depths = depths_among(|c| match c.after {
+        None => c.before.as_ref(),
+        Some(_) => None,
+    });
+    let implementation_depth = |depths: &HashMap<ClassId, usize>, id: Option<EntityId>| match id {
+        Some(EntityId::Class(id)) => depths.get(&id).copied(),
+        _ => None,
+    };
     changes.sort_by_cached_key(|change| {
         let id = change.entity_id();
         let rank = id.map_or(0, containment_rank);
@@ -144,12 +165,12 @@ pub(crate) fn in_applicable_order(
             change.after.as_ref().or(change.before.as_ref()),
             Some(Entity::System(s)) if s.kind == SystemKind::Reference
         );
-        let top_down = (rank, reference, system.map_or(0, &depth_after));
-        let bottom_up = (
-            Reverse(rank),
-            !reference,
-            Reverse(system.map_or(0, |s| depth_among(&deleted, s))),
-        );
+        let depth = implementation_depth(&created_depths, id);
+        let depth = depth.unwrap_or_else(|| system.map_or(0, &depth_after));
+        let top_down = (rank, reference, depth);
+        let depth = implementation_depth(&deleted_depths, id);
+        let depth = depth.unwrap_or_else(|| system.map_or(0, |s| depth_among(&deleted, s)));
+        let bottom_up = (Reverse(rank), !reference, Reverse(depth));
         let (phase, descending, ascending) = match (&change.before, &change.after) {
             (_, None) if link => (0, None, None),
             (None, _) if !link => (1, None, Some(top_down)),

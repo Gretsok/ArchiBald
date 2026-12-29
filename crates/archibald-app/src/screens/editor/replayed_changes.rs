@@ -199,6 +199,7 @@ fn needs_actual_project(action: &Action) -> bool {
                 | Action::ShowHistory
                 | Action::ShowExport
                 | Action::ShowBoundary
+                | Action::ShowModels
                 | Action::ShowReferences(_)
                 | Action::DiscardUnwritten
         )

@@ -36,6 +36,8 @@ pub struct Label {
 pub struct TypeArrow {
     pub from: usize,
     pub to: usize,
+    /// `from` implémente (ou étend) `to`, au lieu d'en citer le type.
+    pub implements: bool,
 }
 
 pub struct Scene {
@@ -194,6 +196,7 @@ impl Scene {
                 self.types.push(TypeArrow {
                     from: ty.from,
                     to: ty.to,
+                    implements: matches!(ty.member, EntityId::Class(_)),
                 });
             }
         }
@@ -601,6 +604,7 @@ mod tests {
             from: a.id,
             to: b.id,
             description: description.into(),
+            linked: Vec::new(),
         };
         let (ids, id) = ([a.id, b.id], d.id);
         let project = Project::from_entities([root.into(), a.into(), b.into(), d.into()]);
@@ -687,6 +691,7 @@ mod tests {
                     from: hub.id,
                     to: other.id,
                     description: "encaisser la commande client".into(),
+                    linked: Vec::new(),
                 }
                 .into(),
             );
@@ -716,6 +721,7 @@ mod tests {
             from: a.id,
             to: file.id,
             description: String::new(),
+            linked: Vec::new(),
         };
         let (target, id) = (NodeId::System(file.id), dependency.id);
         let entities = [root.into(), a.into(), file.into(), dependency.into()];

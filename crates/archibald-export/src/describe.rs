@@ -58,7 +58,11 @@ fn message(project: &Project, d: &Diagnostic, lang: Lang) -> String {
         DiagnosticKind::MissingDependency { from, to } => {
             let (from, to) = (path(*from), path(*to));
             let args = [("from", from.as_str()), ("to", &to)];
-            return lang.tr_with("export.diag_missing_dependency", &args);
+            let key = match d.target {
+                EntityId::Class(_) => "export.diag_missing_implemented_dependency",
+                _ => "export.diag_missing_dependency",
+            };
+            return lang.tr_with(key, &args);
         }
         DiagnosticKind::UndescribedDependency => {
             let from = match d.target {

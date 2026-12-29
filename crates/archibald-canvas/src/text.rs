@@ -199,7 +199,16 @@ impl Measure for FontMeasure<'_> {
         };
         let advance = *self.advances.0.entry((face, c)).or_insert_with(|| {
             let font = FontId::new(SIZE, family(face));
-            self.ctx.fonts_mut(|f| f.glyph_width(&font, c)) / SIZE
+            let width = self.ctx.fonts_mut(|f| {
+                if f.has_glyph(&font, c) {
+                    return f.glyph_width(&font, c);
+                }
+                // Une case vide sera dessinée à sa place : elle n'a rien d'invisible.
+                f.layout_no_wrap(c.into(), font, Color32::PLACEHOLDER)
+                    .size()
+                    .x
+            });
+            width / SIZE
         });
         advance + spacing
     }
@@ -217,6 +226,22 @@ mod tests {
             let text = step_zoom(zoom_step(zoom));
             assert!(text <= zoom * 1.001 && text > zoom * 0.94, "{zoom} {text}");
         }
+    }
+
+    #[test]
+    fn a_character_no_font_can_draw_still_takes_room() {
+        let ctx = Context::default();
+        theme::install_theme(&ctx);
+        let mut measured = [0.0; 3];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut m = FontMeasure {
+                ctx: ui.ctx(),
+                advances: &mut Advances::default(),
+            };
+            measured = ['a', 'ت', '語'].map(|c| m.advance(Face::Title, c));
+        });
+        output.textures_delta.clear();
+        assert!(measured.iter().all(|w| *w > 0.2), "{measured:?}");
     }
 
     #[test]

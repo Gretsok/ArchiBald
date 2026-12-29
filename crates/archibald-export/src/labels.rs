@@ -74,6 +74,8 @@ impl EntityKind {
             Self::Class(ClassKind::Class) => kind_labels!("class"),
             Self::Class(ClassKind::Struct) => kind_labels!("struct"),
             Self::Class(ClassKind::Enumeration) => kind_labels!("enumeration"),
+            Self::Class(ClassKind::Interface) => kind_labels!("interface"),
+            Self::Class(ClassKind::Trait) => kind_labels!("trait"),
             Self::Attribute => kind_labels!("attribute"),
             Self::Method => kind_labels!("method"),
             Self::Parameter => kind_labels!("parameter"),
@@ -113,6 +115,17 @@ pub(crate) fn class_kind_key(kind: ClassKind) -> &'static str {
         ClassKind::Class => "export.class_label",
         ClassKind::Struct => "export.kind_struct",
         ClassKind::Enumeration => "export.kind_enumeration",
+        ClassKind::Interface => "export.kind_interface",
+        ClassKind::Trait => "export.kind_trait",
+    }
+}
+
+/// « Implémente », ou « Étend » quand c'est un contrat qui en reprend un autre.
+pub(crate) fn implements_key(kind: ClassKind) -> &'static str {
+    if kind.is_contract() {
+        "export.fl_extends"
+    } else {
+        "export.fl_implements"
     }
 }
 

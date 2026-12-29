@@ -84,6 +84,7 @@ expression: "to_json(&r.project, r.catalog)"
       "x": 0.0,
       "y": 0.0
      },
+     "implements": [],
      "attributes": [],
      "methods": [],
      "system": {
@@ -156,6 +157,7 @@ expression: "to_json(&r.project, r.catalog)"
    {
     "id": "00000000-0000-0000-0000-000000000078",
     "description": "Demande le prix final.",
+    "linked": [],
     "to": {
      "id": "00000000-0000-0000-0000-000000000004",
      "path": [
@@ -180,6 +182,7 @@ expression: "to_json(&r.project, r.catalog)"
      "x": 0.0,
      "y": 0.0
     },
+    "implements": [],
     "attributes": [
      {
       "id": "00000000-0000-0000-0000-00000000012d",
@@ -239,6 +242,7 @@ expression: "to_json(&r.project, r.catalog)"
      "x": 100.0,
      "y": 0.0
     },
+    "implements": [],
     "attributes": [
      {
       "id": "00000000-0000-0000-0000-00000000012f",
@@ -373,6 +377,7 @@ expression: "to_json(&r.project, r.catalog)"
        "x": 0.0,
        "y": 0.0
       },
+      "implements": [],
       "attributes": [],
       "methods": []
      }
