@@ -6,6 +6,14 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **ArchiBald starts on a brand-new Windows.** It asked for a Microsoft component,
+  `VCRUNTIME140.dll`, which other programs often install but Windows itself does not.
+- **On a PostgreSQL project, a connection cut between two actions no longer makes the next one
+  fail.** ArchiBald reconnects and carries on. It could report a connection error, to you and to
+  the AI, although the server was already answering again.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

@@ -1036,20 +1036,30 @@ fn postgres_reconnects_after_the_connection_is_cut() {
         eprintln!("ARCHIBALD_TEST_POSTGRES absent : test ignoré");
         return;
     };
-    let mut store = create(&env, &sample().project);
+    let s = sample();
+    let mut store = create(&env, &s.project);
     let before = store.read_revision().unwrap();
     let pg = env.pg.as_ref().unwrap();
     let mut admin = pg.admin.connect(postgres::NoTls).unwrap();
-    admin
-        .execute(
+    // Sans attendre ensuite : la coupure peut arriver avant la requête suivante, ou pendant.
+    let mut cut = || {
+        let cut = admin.query(
             "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
              WHERE datname = $1 AND application_name = 'archibald'",
             &[&pg.name],
-        )
-        .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(200));
+        );
+        assert!(!cut.unwrap().is_empty());
+    };
+    cut();
     assert_eq!(store.read_revision().unwrap(), before);
+    cut();
     assert_eq!(store.read_project().unwrap().revision, before);
+    cut();
+    let written = store
+        .commit_to_main(&rename(&s.project, s.a, "Après la coupure"))
+        .unwrap();
+    assert_eq!(written.before, before);
+    assert_eq!(store.history(None, 10).unwrap().len(), 1);
 }
 
 // --- Historique et transactions ---

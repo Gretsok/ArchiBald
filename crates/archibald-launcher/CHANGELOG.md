@@ -7,6 +7,11 @@ format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+### Fixed
+
+- **The launcher starts on a brand-new Windows.** It asked for a Microsoft component,
+  `VCRUNTIME140.dll`, which other programs often install but Windows itself does not.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
