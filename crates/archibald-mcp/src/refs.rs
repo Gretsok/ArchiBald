@@ -110,6 +110,8 @@ pub fn class_kind_label(kind: ClassKind) -> &'static str {
         ClassKind::Class => "class",
         ClassKind::Struct => "struct",
         ClassKind::Enumeration => "enumeration",
+        ClassKind::Interface => "interface",
+        ClassKind::Trait => "trait",
     }
 }
 
@@ -547,6 +549,7 @@ pub mod tests {
             from: billing.id,
             to: catalog.id,
             description: "prices".into(),
+            linked: Vec::new(),
         };
         let other = Class::new(common2.id, "Price", at);
         let entities: Vec<Entity> = vec![

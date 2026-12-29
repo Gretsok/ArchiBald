@@ -1,6 +1,6 @@
 //! Où poser les nœuds créés ou déplacés : du projet à la géométrie de [`layout`].
 
-use crate::layout;
+use crate::layout::{self, Timeline};
 use archibald_core::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -102,8 +102,22 @@ fn class_height(project: &Project, id: ClassId) -> f32 {
     FRAME + ROW * rows as f32
 }
 
-/// Position de chaque nœud de `new`, graphe par graphe, sans toucher aux autres.
-pub fn place_nodes(project: &Project, new: &BTreeSet<NodeId>) -> Vec<(NodeId, Position)> {
+/// Une étape du déroulé : ce que le système fait, et ce qui sort du programme.
+fn is_step(project: &Project, node: NodeId) -> bool {
+    let NodeId::System(id) = node else {
+        return false;
+    };
+    let kind = project.system(id).map(|s| s.kind);
+    kind.is_some_and(|k| k == SystemKind::Action || k.is_exit_point())
+}
+
+/// Position de chaque nœud de `new`, graphe par graphe, sans toucher aux autres. `order` : couples
+/// (avant, après) demandés, entre nœuds d'un même graphe.
+pub fn place_nodes(
+    project: &Project,
+    new: &BTreeSet<NodeId>,
+    order: &[(NodeId, NodeId)],
+) -> Vec<(NodeId, Position)> {
     let graph_of = |node: NodeId| match node {
         NodeId::System(id) => project.system(id).and_then(|s| s.parent),
         NodeId::Class(id) => project.class(id).map(|c| c.system),
@@ -146,11 +160,17 @@ pub fn place_nodes(project: &Project, new: &BTreeSet<NodeId>) -> Vec<(NodeId, Po
         let sizes: Vec<_> = fresh.iter().map(|&n| node_size(project, n)).collect();
         let nodes = fixed.iter().map(|f| f.0).chain(fresh.iter().copied());
         let rank: BTreeMap<_, _> = nodes.zip(0..).collect();
+        let ranked = |(a, b): (NodeId, NodeId)| Some((*rank.get(&a)?, *rank.get(&b)?));
         let edges: Vec<_> = visible_links(project, graph)
             .into_iter()
-            .filter_map(|(user, used)| Some((*rank.get(&user)?, *rank.get(&used)?)))
+            .filter_map(ranked)
             .collect();
-        let placed = layout::place_beside_existing(&rects, &sizes, &edges);
+        let steps = rank.iter().filter(|(node, _)| is_step(project, **node));
+        let timeline = Timeline {
+            steps: steps.map(|(_, rank)| *rank).collect(),
+            order: order.iter().copied().filter_map(ranked).collect(),
+        };
+        let placed = layout::place_beside_existing(&rects, &sizes, &edges, &timeline);
         let placed = placed.iter().map(|r| Position::new(r.x, r.y));
         out.extend(fresh.into_iter().zip(placed));
     }

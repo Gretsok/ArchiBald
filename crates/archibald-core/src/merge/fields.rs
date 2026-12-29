@@ -37,6 +37,18 @@ pub(super) fn differs_only_by_layout(a: &Entity, b: &Entity) -> bool {
     a == *b
 }
 
+/// Listes dont l'ordre ne compte pas : chaque ajout et chaque retrait est gardé, quel que soit son
+/// côté. Il n'y a donc jamais de désaccord.
+fn merge_sets<T: Clone + PartialEq>(base: &[T], target: &[T], incoming: &[T]) -> Vec<T> {
+    let kept = |item: &&T| incoming.contains(item) || !base.contains(item);
+    let added = |item: &&T| !base.contains(item) && !target.contains(item);
+    let target = target.iter().filter(kept);
+    target
+        .chain(incoming.iter().filter(added))
+        .cloned()
+        .collect()
+}
+
 struct FieldMerger {
     take_incoming: bool,
     disputed: Vec<Field>,
@@ -131,25 +143,37 @@ impl FieldMerger {
                 merge_fields!(self, MetadataValue, base, t, i, content => Content).into()
             }
             (Entity::Dependency(t), Entity::Dependency(i)) => {
-                merge_fields!(self, Dependency, base, t, i,
+                let mut out = merge_fields!(self, Dependency, base, t, i,
                     from => From,
                     to => To,
                     description => Description,
-                )
-                .into()
+                );
+                let base = match base {
+                    Some(Entity::Dependency(base)) => base.linked.as_slice(),
+                    _ => &[],
+                };
+                out.linked = merge_sets(base, &t.linked, &i.linked);
+                out.into()
             }
-            (Entity::Class(t), Entity::Class(i)) => merge_fields!(self, Class, base, t, i,
-                system => Owner,
-                name => Name,
-                description => Description,
-                attributes_exhaustive => AttributesExhaustive,
-                methods_exhaustive => MethodsExhaustive,
-                position => Position,
-                kind => Kind,
-                comment => Comment,
-                links => Links,
-            )
-            .into(),
+            (Entity::Class(t), Entity::Class(i)) => {
+                let mut out = merge_fields!(self, Class, base, t, i,
+                    system => Owner,
+                    name => Name,
+                    description => Description,
+                    attributes_exhaustive => AttributesExhaustive,
+                    methods_exhaustive => MethodsExhaustive,
+                    position => Position,
+                    kind => Kind,
+                    comment => Comment,
+                    links => Links,
+                );
+                let base = match base {
+                    Some(Entity::Class(base)) => base.implements.as_slice(),
+                    _ => &[],
+                };
+                out.implements = merge_sets(base, &t.implements, &i.implements);
+                out.into()
+            }
             (Entity::Attribute(t), Entity::Attribute(i)) => {
                 merge_fields!(self, Attribute, base, t, i,
                     class => Owner,

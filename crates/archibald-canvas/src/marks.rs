@@ -234,6 +234,7 @@ mod tests {
             from,
             to,
             description: String::new(),
+            linked: Vec::new(),
         };
         let deps = [link(a.id, b.id), link(a1.id, b.id), link(a1.id, a2.id)];
         let class = Class::new(root.id, "C", at);

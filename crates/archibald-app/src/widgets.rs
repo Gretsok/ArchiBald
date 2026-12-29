@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 /// Hauteur des contrôles, et côté des boutons réduits à une icône.
 pub const CONTROL_HEIGHT: f32 = 32.0;
+/// Hauteur d'un champ de recherche ([`search_field`]).
+pub const SEARCH_HEIGHT: f32 = 36.0;
 /// Hauteur d'une entrée de menu.
 const MENU_ROW: f32 = 30.0;
 /// Côté d'une case ou d'un rond à cocher, et l'écart avec son libellé.

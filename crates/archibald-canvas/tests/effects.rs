@@ -147,6 +147,7 @@ fn linking() {
         from: ids.entry,
         to: ids.system,
         description: String::new(),
+        linked: Vec::new(),
     };
     execute(&mut h, Command::Create(dependency.into()));
     h.run_steps(5);

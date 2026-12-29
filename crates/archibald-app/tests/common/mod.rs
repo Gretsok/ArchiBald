@@ -56,7 +56,11 @@ pub fn now_ms() -> i64 {
 
 /// Dialogues de fichiers simulés : renvoient le chemin préparé par le test.
 #[derive(Clone, Default)]
-pub struct FakeFiles(pub Arc<Mutex<Option<PathBuf>>>);
+pub struct FakeFiles(
+    pub Arc<Mutex<Option<PathBuf>>>,
+    /// Ce que le système aurait ouvert.
+    pub Arc<Mutex<Vec<PathBuf>>>,
+);
 
 impl FileDialogs for FakeFiles {
     fn pick_project_to_open(&mut self, _: &str, _: &eframe::Frame) -> Option<PathBuf> {
@@ -64,6 +68,10 @@ impl FileDialogs for FakeFiles {
     }
     fn pick_save_path(&mut self, _: &str, _: &Path, _: &eframe::Frame) -> Option<PathBuf> {
         self.0.lock().unwrap().take()
+    }
+    fn open(&mut self, path: &Path) -> std::io::Result<()> {
+        self.1.lock().unwrap().push(path.to_owned());
+        Ok(())
     }
 }
 
@@ -229,8 +237,12 @@ pub struct Options {
     pub shared: bool,
     /// Aucun réglage n'a encore été choisi : l'application demande si elle garde les sons.
     pub first_launch: bool,
+    /// Le lancement précédent a planté.
+    pub crash: Option<archibald_app::journal::Crash>,
     /// Versions d'un lanceur imité ; sans elles, l'application a été démarrée seule.
     pub versions: Option<Arc<dyn archibald_app::versions::VersionSource>>,
+    /// Le projet contient exprès des écritures que nos polices ne dessinent pas.
+    pub foreign_scripts: bool,
 }
 
 impl Default for Options {
@@ -251,7 +263,9 @@ impl Default for Options {
             },
             shared: false,
             first_launch: false,
+            crash: None,
             versions: None,
+            foreign_scripts: false,
         }
     }
 }
@@ -340,6 +354,8 @@ impl App {
             versions: options.versions.clone(),
             sound: Box::new(sounds.clone()),
             opened_files: opened_files.clone(),
+            journals: Some(dir.path().join("journaux")),
+            crash: options.crash,
         };
         let theme = match options.theme {
             ThemeChoice::Dark => egui::Theme::Dark,
@@ -347,7 +363,11 @@ impl App {
         };
         let opens = path.is_some() && !old;
         let start = path.map(Location::Sqlite);
-        let harness = Harness::builder()
+        let mut builder = Harness::builder();
+        if options.foreign_scripts {
+            builder = builder.allow_missing_glyphs();
+        }
+        let harness = builder
             .with_size(options.size)
             // Proche du temps réel que prend une image de `until` : avec le pas d'origine (250 ms),
             // les messages s'effaçaient avant qu'une base un peu lente ait répondu.
@@ -485,6 +505,19 @@ impl App {
     pub fn click(&mut self, name: &str) {
         self.button(name).click();
         self.wait_until_idle();
+    }
+
+    /// Les adresses que ce bouton fait ouvrir par le système.
+    #[track_caller]
+    pub fn opened_by_a_click_on(&mut self, name: &str) -> Vec<String> {
+        self.button(name).click();
+        self.harness.step();
+        let commands = &self.harness.output().platform_output.commands;
+        let opened = commands.iter().filter_map(|c| match c {
+            egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+            _ => None,
+        });
+        opened.collect()
     }
 
     #[track_caller]

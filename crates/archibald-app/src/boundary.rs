@@ -8,7 +8,9 @@
 use crate::{
     dialog::{self, JustOpened, ListKeys},
     icons::Icon,
-    kinds, motion,
+    kinds,
+    marked_text::append_marked,
+    motion,
     rank::{fold_case_and_accents, rank_folded},
     widgets,
 };
@@ -17,17 +19,14 @@ use archibald_core::{HttpMethod, Project, SystemId, SystemKind};
 use archibald_export::display_name;
 use archibald_i18n::Lang;
 use egui::{
-    Color32, EventFilter, FontId, Id, Key, Modifiers, Rect, Response, Sense, Stroke, StrokeKind,
-    TextFormat, Ui, UiBuilder,
+    EventFilter, FontId, Id, Key, Modifiers, Rect, Response, Sense, Stroke, StrokeKind, TextFormat,
+    Ui, UiBuilder,
     accesskit::{self, Role},
     pos2,
     text::LayoutJob,
     vec2,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::collections::{HashMap, HashSet};
 
 const ROW: f32 = 34.0;
 const INDENT: f32 = 20.0;
@@ -300,45 +299,6 @@ fn join_filled(parts: [&str; 2], separator: &str) -> String {
 /// nom.
 fn leads_with_connection(kind: SystemKind) -> bool {
     kind.has_route() || matches!(kind, SystemKind::File | SystemKind::Message)
-}
-
-/// Parties de `text` (en octets) où se trouve un mot du filtre, pour les mettre en gras. Rien si
-/// le repli des accents ne garde pas un caractère pour un caractère : mieux vaut ne rien
-/// souligner que souligner à côté.
-fn matched_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let folded: Vec<String> = chars
-        .iter()
-        .map(|(_, c)| fold_case_and_accents(&c.to_string()))
-        .collect();
-    if folded.iter().any(|f| f.chars().count() != 1) {
-        return Vec::new();
-    }
-    let folded: Vec<char> = folded.iter().filter_map(|f| f.chars().next()).collect();
-    let mut found = Vec::new();
-    for word in fold_case_and_accents(query).split_whitespace() {
-        let word: Vec<char> = word.chars().collect();
-        if word.is_empty() || word.len() > folded.len() {
-            continue;
-        }
-        for start in 0..=folded.len() - word.len() {
-            if folded[start..start + word.len()] == word[..] {
-                let end = start + word.len();
-                let to = chars.get(end).map_or(text.len(), |(at, _)| *at);
-                found.push(chars[start].0..to);
-            }
-        }
-    }
-    found.sort_by_key(|r| r.start);
-    // Fusionne ce qui se chevauche.
-    let mut merged: Vec<Range<usize>> = Vec::new();
-    for range in found {
-        match merged.last_mut() {
-            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
-            _ => merged.push(range),
-        }
-    }
-    merged
 }
 
 pub type Outcome = dialog::Outcome<SystemId>;
@@ -708,7 +668,13 @@ impl BoundaryDialog {
                 icon.paint(painter, square(x + 8.0, 16.0), palette.text);
                 x += 24.0;
                 let name = self.index.group_name(group, lang);
-                self.append_marked(&mut job, name, &strong, &strong, palette.text);
+                append_marked(
+                    &mut job,
+                    name,
+                    &self.query,
+                    (&strong, &strong),
+                    palette.text,
+                );
                 if kind == Some(SystemKind::Application) {
                     append_soft(&mut job, &format!(" · {}", lang.tr("nodes.application")));
                 }
@@ -727,19 +693,31 @@ impl BoundaryDialog {
                 x += 26.0;
                 let (name, connection) = (&point.name, &point.connection);
                 if connection.is_empty() {
-                    self.append_marked(&mut job, name, &body, &strong, palette.text);
+                    append_marked(&mut job, name, &self.query, (&body, &strong), palette.text);
                 } else if leads_with_connection(point.kind) {
-                    self.append_marked(&mut job, connection, &mono, &mono, palette.text);
-                    append_soft(&mut job, "  ");
-                    self.append_marked(&mut job, name, &body, &strong, palette.secondary_text);
-                } else {
-                    self.append_marked(&mut job, name, &body, &strong, palette.text);
-                    append_soft(&mut job, " · ");
-                    self.append_marked(
+                    append_marked(
                         &mut job,
                         connection,
-                        &body,
-                        &strong,
+                        &self.query,
+                        (&mono, &mono),
+                        palette.text,
+                    );
+                    append_soft(&mut job, "  ");
+                    append_marked(
+                        &mut job,
+                        name,
+                        &self.query,
+                        (&body, &strong),
+                        palette.secondary_text,
+                    );
+                } else {
+                    append_marked(&mut job, name, &self.query, (&body, &strong), palette.text);
+                    append_soft(&mut job, " · ");
+                    append_marked(
+                        &mut job,
+                        connection,
+                        &self.query,
+                        (&body, &strong),
                         palette.secondary_text,
                     );
                 }
@@ -751,30 +729,6 @@ impl BoundaryDialog {
         let galley = painter.layout_job(job);
         let at = pos2(x, y - galley.size().y / 2.0);
         painter.galley(at, galley, palette.text);
-    }
-
-    /// Ajoute `text`, les parties trouvées par le filtre en gras.
-    fn append_marked(
-        &self,
-        job: &mut LayoutJob,
-        text: &str,
-        font: &FontId,
-        bold: &FontId,
-        color: Color32,
-    ) {
-        let plain = TextFormat::simple(font.clone(), color);
-        let marked = TextFormat {
-            // Souligné en plus du gras : la police à chasse fixe n'a pas de graisse à elle.
-            underline: Stroke::new(1.0, color),
-            ..TextFormat::simple(bold.clone(), color)
-        };
-        let mut at = 0;
-        for range in matched_ranges(text, &self.query) {
-            job.append(&text[at..range.start], 0.0, plain.clone());
-            job.append(&text[range.clone()], 0.0, marked.clone());
-            at = range.end;
-        }
-        job.append(&text[at..], 0.0, plain);
     }
 }
 
@@ -1021,17 +975,6 @@ mod tests {
         assert_eq!(detail("Prévenir"), "SMS au livreur");
         assert_eq!(method_and_address(HttpMethod::Unspecified, ""), "");
         assert_eq!(method_and_address(HttpMethod::Get, ""), "GET");
-    }
-
-    #[test]
-    fn matches_are_found_without_accents() {
-        assert_eq!(matched_ranges("Réindexer", "reind"), vec![0..6]);
-        assert_eq!(matched_ranges("POST /commandes", "post cmd"), vec![0..4]);
-        assert_eq!(matched_ranges("aaa", "a aa"), vec![0..3]);
-        assert!(
-            matched_ranges("Œuvre", "oeu").is_empty(),
-            "not one char for one char"
-        );
     }
 
     #[test]

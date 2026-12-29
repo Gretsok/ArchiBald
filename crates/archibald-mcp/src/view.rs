@@ -31,13 +31,55 @@ pub fn display_name(name: &str) -> String {
     }
 }
 
-/// Arborescence de `scope` ; `depth` limite les niveaux de systèmes ouverts sous lui.
+/// Au-delà, en octets, un client coupe la réponse ou la met de côté : l'IA n'en lit que le début,
+/// sans savoir ce qui manque. Mieux vaut le lui dire.
+pub const READABLE: usize = 50_000;
+/// Des specs se lisent aussi par morceaux depuis un fichier ; pas quand elles pèsent des mégaoctets.
+pub const READABLE_SPECS: usize = 400_000;
+/// Éléments listés au plus par une réponse en JSON.
+pub const MOST_LISTED: usize = 200;
+
+/// Arborescence de `scope` ; `depth` limite les niveaux de systèmes ouverts sous lui. Trop grande
+/// pour être lue, elle s'arrête au dernier niveau qui tient en entier.
 pub fn overview(project: &Project, scope: SystemId, depth: Option<usize>) -> String {
+    let asked = depth.unwrap_or(usize::MAX);
+    let whole = overview_to_depth(project, scope, asked);
+    if whole.len() <= READABLE {
+        return whole;
+    }
+    let shallower = (1..asked)
+        .map(|depth| (depth, overview_to_depth(project, scope, depth)))
+        .take_while(|(_, text)| text.len() <= READABLE);
+    match shallower.last() {
+        Some((depth, text)) => format!(
+            "Too large to show at once: the systems are only open down to depth {depth}. Go \
+             further with \"scope\", one system at a time.\n\n{text}"
+        ),
+        None => cut_to_readable(overview_to_depth(project, scope, asked.min(1))),
+    }
+}
+
+/// Garde les premières lignes d'un texte trop long, et dit combien il en manque.
+fn cut_to_readable(mut text: String) -> String {
+    if text.len() <= READABLE {
+        return text;
+    }
+    let start = &text.as_bytes()[..READABLE];
+    let end = start.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    let hidden = text[end..].lines().count();
+    text.truncate(end);
+    let _ = writeln!(
+        text,
+        "… {hidden} more lines not shown. Give a smaller \"scope\", or use search."
+    );
+    text
+}
+
+fn overview_to_depth(project: &Project, scope: SystemId, depth: usize) -> String {
     let mut out = format!(
         "Project \"{}\". Each line: name [kind id] — description.\n\n",
         display_name(project.name())
     );
-    let depth = depth.unwrap_or(usize::MAX);
     let mut visible = BTreeSet::new();
     // Une pile plutôt qu'une récursion : rien ne borne la profondeur d'une base ancienne.
     let mut waiting = vec![(scope, 0)];
@@ -193,11 +235,18 @@ fn write_system_branch(
         let content = match c.kind {
             ClassKind::Enumeration if methods == 0 => format!("{attributes} variants"),
             ClassKind::Enumeration => format!("{attributes} variants, {methods} methods"),
+            kind if kind.is_contract() && attributes == 0 => format!("{methods} methods"),
             _ => format!("{attributes} attributes, {methods} methods"),
+        };
+        let implements: Vec<_> = c.implements.iter().map(|t| type_name(project, t)).collect();
+        let implements = match &implements[..] {
+            [] => String::new(),
+            names if c.kind.is_contract() => format!("; extends {}", names.join(", ")),
+            names => format!("; implements {}", names.join(", ")),
         };
         let _ = writeln!(
             out,
-            "{indent}  - {} [{} {}] ({content}){}",
+            "{indent}  - {} [{} {}] ({content}{implements}){}",
             display_name(&c.name),
             class_kind_label(c.kind),
             c.id,
@@ -222,6 +271,15 @@ pub fn entity_json(project: &Project, id: EntityId) -> Value {
         value["id"] = uuid.to_string().into();
     }
     value
+}
+
+/// Le nom d'une classe, ou le texte d'un type extérieur au projet.
+fn type_name(project: &Project, ty: &TypeRef) -> String {
+    match ty {
+        TypeRef::Class(id) => display_name(project.class(*id).map_or("", |c| &c.name)),
+        TypeRef::External(text) => one_line(text, 80),
+        _ => "a collection".into(),
+    }
 }
 
 fn name_and_description(entity: &Entity) -> Option<(&str, &str)> {
@@ -313,12 +371,22 @@ pub fn diagnostics_json(project: &Project, scope: SystemId, lang: Lang) -> Value
         system_of(project, d.target).is_some_and(|s| project.is_ancestor_or_self(scope, s))
     };
     let all = diagnose(project);
-    let found: Vec<_> = all
-        .iter()
-        .filter(|d| inside(d))
+    let mut found: Vec<_> = all.iter().filter(|d| inside(d)).collect();
+    let count = found.len();
+    if count > MOST_LISTED {
+        // Les plus graves d'abord : ce sont les autres qui manqueront.
+        found.sort_by_key(|d| std::cmp::Reverse(d.severity));
+        found.truncate(MOST_LISTED);
+    }
+    let shown: Vec<_> = found
+        .into_iter()
         .map(|d| diagnostic_json(project, d, lang))
         .collect();
-    json!({ "count": found.len(), "diagnostics": found })
+    let mut report = json!({ "count": count, "diagnostics": shown });
+    if count > MOST_LISTED {
+        report["not_shown"] = (count - MOST_LISTED).into();
+    }
+    report
 }
 
 /// La position n'intéresse pas l'IA : déplacer un nœud à l'écran n'est pas un changement de specs.
@@ -463,7 +531,7 @@ fn points_under_their_systems(
     if count == 0 {
         out += "- none\n";
     }
-    out
+    cut_to_readable(out)
 }
 
 fn write_node_line(out: &mut String, project: &Project, system: &System, level: usize) {
@@ -548,6 +616,66 @@ mod tests {
             "{text}"
         );
         assert!(overview(&p, p.root(), Some(1)).contains("Billing -> Catalog"));
+    }
+
+    /// `width` systèmes sous la racine, chacun avec `depth` systèmes l'un dans l'autre.
+    fn large(width: usize, depth: usize, kind: SystemKind) -> Project {
+        let mut p = shop();
+        let at = Position::default();
+        let mut changes = Vec::new();
+        for branch in 0..width {
+            let mut parent = p.root();
+            for level in 0..=depth {
+                let mut system = System::new(Some(parent), format!("S{branch}-{level}"), at);
+                if level == depth {
+                    system.kind = kind;
+                }
+                parent = system.id;
+                changes.push(Change::created(system));
+            }
+        }
+        p.apply(&ChangeSet(changes));
+        p
+    }
+
+    #[test]
+    fn a_large_overview_stops_at_the_last_level_that_fits() {
+        let p = large(100, 20, SystemKind::Standard);
+        let text = overview(&p, p.root(), None);
+        assert!(text.len() <= READABLE + 500, "{}", text.len());
+        assert!(text.starts_with("Too large to show at once"), "{text}");
+        assert!(text.contains("S99-0") && !text.contains("S0-20"), "{text}");
+        assert!(text.contains("Billing -> Catalog"), "un niveau entier");
+        // Ce qui est demandé et tient est rendu tel quel.
+        let asked = overview(&p, p.root(), Some(1));
+        assert!(asked.starts_with("Project "), "{asked}");
+    }
+
+    #[test]
+    fn a_graph_too_wide_to_show_says_what_is_missing() {
+        let p = large(3000, 0, SystemKind::Task);
+        for text in [
+            overview(&p, p.root(), None),
+            overview(&p, p.root(), Some(1)),
+            entry_points(&p, p.root()),
+        ] {
+            assert!(text.len() <= READABLE + 500, "{}", text.len());
+            let last = text.lines().last().unwrap();
+            assert!(last.contains("more lines not shown"), "{last}");
+        }
+    }
+
+    #[test]
+    fn many_diagnostics_are_counted_and_the_worst_are_shown() {
+        let mut p = shop();
+        let nameless = |_| System::new(Some(p.root()), "", Position::default());
+        let changes = (0..300).map(nameless).map(Change::created).collect();
+        p.apply(&ChangeSet(changes));
+        let report = diagnostics_json(&p, p.root(), Lang::En);
+        let count = report["count"].as_u64().unwrap() as usize;
+        assert!(count >= 300, "{count}");
+        assert_eq!(report["diagnostics"].as_array().unwrap().len(), MOST_LISTED);
+        assert_eq!(report["not_shown"], count - MOST_LISTED);
     }
 
     #[test]

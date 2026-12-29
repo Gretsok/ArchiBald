@@ -604,3 +604,45 @@ fn an_added_exit_point_folds_what_it_sends() {
         ]
     );
 }
+
+#[test]
+fn implemented_and_linked_elements_are_named_in_changes() {
+    let b = base();
+    let mut payable = Class::new(b.root.id, "Payable", Position::default());
+    payable.kind = ClassKind::Interface;
+    let cart = Class::new(b.shop.id, "Panier", Position::default());
+    let mut implementing = cart.clone();
+    let outside = TypeRef::External("Clone".into());
+    implementing.implements = vec![TypeRef::Class(payable.id), outside.clone()];
+    let mut extending = payable.clone();
+    extending.implements = vec![outside];
+    let mut pay = System::new(Some(b.root.id), "Payer", Position::default());
+    pay.kind = SystemKind::Action;
+    let dependency = Dependency::new(b.shop.id, pay.id);
+    let mut linked = dependency.clone();
+    linked.linked = vec![EntityId::System(pay.id)];
+    let entities = vec![
+        payable.clone().into(),
+        cart.clone().into(),
+        pay.into(),
+        dependency.clone().into(),
+    ];
+    let p = project(&b, entities);
+    let changes = ChangeSet(vec![
+        Change::updated(cart, implementing),
+        Change::updated(payable, extending),
+        Change::updated(dependency, linked),
+    ]);
+    let lines = describe_changes(&p, &p, &changes, Lang::Fr);
+    let all: Vec<_> = (lines.iter())
+        .flat_map(|line| &line.details)
+        .map(|d| (d.label.as_str(), d.after.as_deref().unwrap_or_default()))
+        .collect();
+    for expected in [
+        ("Implémente", "Boutique / Payable, Clone"),
+        ("Étend", "Clone"),
+        ("Éléments liés", "Action Boutique / Payer"),
+    ] {
+        assert!(all.contains(&expected), "{expected:?} {all:?}");
+    }
+}

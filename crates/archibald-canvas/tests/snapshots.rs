@@ -4,7 +4,7 @@ mod common;
 
 use archibald_canvas::ChangeMark;
 use archibald_core::{EntityId, NodeId, Project, SystemId};
-use common::{Host, Shop, exits, gallery, harness, harness_at, shop, snapshot_options};
+use common::{Host, Shop, contracts, exits, gallery, harness, harness_at, shop, snapshot_options};
 use egui::{Event, Key, Theme, pos2};
 use egui_kittest::kittest::Queryable;
 use std::collections::HashMap;
@@ -476,4 +476,21 @@ fn creation_menu() {
     h.key_press(Key::N);
     h.run();
     h.snapshot_options("creation_menu", &snapshot_options());
+}
+
+/// Interfaces, traits, et la flèche « implémente », distincte de celle d'un type.
+fn implementations(theme: Theme, name: &str) {
+    let mut h = harness(Host::new(contracts()), (1000.0, 640.0), theme);
+    h.run();
+    h.snapshot_options(name, &snapshot_options());
+}
+
+#[test]
+fn contracts_light() {
+    implementations(Theme::Light, "contracts_light");
+}
+
+#[test]
+fn contracts_dark() {
+    implementations(Theme::Dark, "contracts_dark");
 }

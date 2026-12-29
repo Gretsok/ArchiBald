@@ -15,9 +15,9 @@ use crate::{
 use archibald_canvas::theme::{self, Palette};
 use archibald_core::{
     Attribute, AttributeId, Class, ClassId, ClassKind, Command, CommandError, ContextLink,
-    ContextLinkId, Entity, EntityId, HttpMethod, IoDirection, IoValue, IoValueId, LinkKind,
-    MetadataField, MetadataFieldId, MetadataKind, MetadataScope, Position, Project, System,
-    SystemId, SystemKind, TypeRef, TypeSpec, Workspace,
+    ContextLinkId, Dependency, DependencyId, Entity, EntityId, HttpMethod, IoDirection, IoValue,
+    IoValueId, LinkKind, MetadataField, MetadataFieldId, MetadataKind, MetadataScope, Position,
+    Project, System, SystemId, SystemKind, TypeRef, TypeSpec, Workspace,
 };
 use archibald_i18n::Lang;
 use archibald_store::Location;
@@ -54,6 +54,12 @@ impl Bench {
         let palette = Palette::of(ui.ctx());
         let mut out = Vec::new();
         let project = self.workspace.project();
+        let uses = match &self.subject {
+            InspectedSubject::Dependency(id) => project
+                .dependency(*id)
+                .map_or_else(Vec::new, |d| project.uses_behind(d)),
+            _ => Vec::new(),
+        };
         let mut view = InspectorView {
             project,
             shown: project,
@@ -65,6 +71,7 @@ impl Bench {
                 focus: &mut self.focus,
             },
             expanded: &mut self.expanded,
+            uses: &uses,
             out: &mut out,
         };
         view.show(ui, &self.subject.clone());
@@ -758,6 +765,149 @@ fn variants_of_an_enumeration_have_their_own_words() {
         1
     );
     assert!(h.query_by_label("Méthodes").is_none(), "no behaviour");
+}
+
+/// La boutique, avec une interface qu'implémente une commande, et la dépendance d'un second système
+/// qui s'en sert.
+struct Contracts {
+    project: Project,
+    order: ClassId,
+    line: ClassId,
+    payable: ClassId,
+    dependency: DependencyId,
+    pay: SystemId,
+    bill: SystemId,
+}
+
+fn contracts() -> Contracts {
+    let shop = shop();
+    let mut w = Workspace::new(shop.project);
+    let payments = system(
+        &mut w,
+        shop.server,
+        "Paiements",
+        SystemKind::Standard,
+        |_| {},
+    );
+    let payable = class(&mut w, payments, "Payable", ClassKind::Interface);
+    let bill = system(&mut w, payments, "Facturer", SystemKind::Action, |_| {});
+    let mut dependency = Dependency::new(shop.orders, payments);
+    dependency.description = "Se fait payer".into();
+    let id = dependency.id;
+    create(&mut w, dependency);
+    let mut order = w.project().class(shop.order).unwrap().clone();
+    order.implements = vec![
+        TypeRef::Class(payable),
+        TypeRef::External("Serializable".into()),
+    ];
+    w.execute(Command::Update(order.into())).unwrap();
+    io(
+        &mut w,
+        shop.pay,
+        IoDirection::Input,
+        "à payer",
+        TypeRef::Class(payable),
+    );
+    Contracts {
+        project: w.project().clone(),
+        order: shop.order,
+        line: shop.line,
+        payable,
+        dependency: id,
+        pay: shop.pay,
+        bill,
+    }
+}
+
+#[test]
+fn what_a_class_implements_is_chosen_from_the_keyboard() {
+    let c = contracts();
+    let mut h = bench(c.project, InspectedSubject::Class(c.line), false);
+    let add = "Ajouter une interface ou un trait";
+    h.get_by_label(add).focus();
+    h.run();
+    h.get_by_label(add).type_text("pay");
+    h.run();
+    h.key_press(egui::Key::ArrowDown);
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    let implements = |h: &Harness<'_, Bench>| {
+        let class = h.state().project().class(c.line).unwrap();
+        class.implements.clone()
+    };
+    assert_eq!(implements(&h), [TypeRef::Class(c.payable)]);
+    click(&mut h, "Payable");
+    assert_eq!(h.state().revealed, [EntityId::Class(c.payable)]);
+    click(&mut h, "Retirer Payable");
+    assert!(implements(&h).is_empty());
+    assert!(h.state().errors.is_empty());
+}
+
+#[test]
+fn an_interface_shows_who_implements_it() {
+    let c = contracts();
+    let mut h = bench(c.project, InspectedSubject::Class(c.payable), false);
+    assert_eq!(count_named(&h, Role::Heading, "Étend"), 1);
+    assert_eq!(count_named(&h, Role::Heading, "Méthodes"), 1);
+    click(&mut h, "Commande");
+    assert_eq!(h.state().revealed, [EntityId::Class(c.order)]);
+}
+
+#[test]
+fn a_dependency_shows_what_it_is_about() {
+    let c = contracts();
+    let mut workspace = Workspace::new(c.project);
+    let mut dependency = workspace
+        .project()
+        .dependency(c.dependency)
+        .unwrap()
+        .clone();
+    let linked = EntityId::System(c.bill);
+    dependency.linked.push(linked);
+    workspace
+        .execute(Command::Update(dependency.into()))
+        .unwrap();
+    let project = workspace.project().clone();
+    let mut h = bench(project, InspectedSubject::Dependency(c.dependency), false);
+    // Trouvés dans le projet : l'action qui reçoit l'interface, et la classe qui l'implémente.
+    click(&mut h, "Payer la commande → Payable");
+    click(&mut h, "Commande → Payable");
+    click(&mut h, "Facturer");
+    let revealed = &h.state().revealed;
+    assert_eq!(revealed.len(), 3);
+    assert_eq!(revealed[1..], [EntityId::Class(c.order), linked]);
+    click(&mut h, "Ne plus relier Facturer");
+    let dependency = h.state().project().dependency(c.dependency).unwrap();
+    assert!(dependency.linked.is_empty());
+    // Ce qui est trouvé se relie d'un clic, une fois ; une classe entière ne se relie pas.
+    click(&mut h, "Relier Payer la commande");
+    let dependency = h.state().project().dependency(c.dependency).unwrap();
+    assert_eq!(dependency.linked, [EntityId::System(c.pay)]);
+    assert!(h.query_by_label("Relier Payer la commande").is_none());
+    assert!(h.query_by_label("Relier Commande").is_none());
+}
+
+#[test]
+fn snapshots_of_contracts_and_dependencies() {
+    let mut c = contracts();
+    let mut w = Workspace::new(c.project);
+    let mut dependency = w.project().dependency(c.dependency).unwrap().clone();
+    dependency.linked.push(EntityId::System(c.bill));
+    w.execute(Command::Update(dependency.into())).unwrap();
+    c.project = w.project().clone();
+    let mut shots = SnapshotResults::new();
+    for (name, subject) in [
+        ("implements", InspectedSubject::Class(c.order)),
+        ("interface", InspectedSubject::Class(c.payable)),
+        ("dependency", InspectedSubject::Dependency(c.dependency)),
+    ] {
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            let mut h = bench(c.project.clone(), subject.clone(), dark);
+            h.run();
+            shots.add(snapshot(&mut h, &format!("inspector_{name}_fr_{theme}")));
+        }
+    }
 }
 
 /// Une liste fermée montre le choix en cours, y compris dans une ligne dépliée, que les captures ne

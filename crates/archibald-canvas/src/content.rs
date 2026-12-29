@@ -141,6 +141,8 @@ pub struct ClassBody {
     pub kind: ClassKind,
     pub attributes: Vec<TypedMember>,
     pub methods: Vec<MethodContent>,
+    /// Ce qu'elle implémente ou étend, morceaux d'un type comme [`TypedMember::ty`] ; vide si rien.
+    pub implements: Vec<(String, bool)>,
     pub attributes_exhaustive: bool,
     pub methods_exhaustive: bool,
 }
@@ -157,10 +159,41 @@ pub struct TypedMember {
     pub comment: bool,
 }
 
+impl ClassBody {
+    /// Une structure ou une énumération n'a pas de comportement propre.
+    pub fn shows_methods(&self) -> bool {
+        self.kind == ClassKind::Class || self.kind.is_contract()
+    }
+
+    /// Une interface n'a en général que des méthodes : une liste d'attributs vide n'y apprend rien.
+    pub fn shows_attributes(&self) -> bool {
+        let is_silent = self.attributes.is_empty() && !self.attributes_exhaustive;
+        !(self.kind.is_contract() && is_silent)
+    }
+
+    /// Clé de « implémente », ou de « étend » pour ce qui est lui-même à implémenter.
+    pub fn implements_key(&self) -> &'static str {
+        if self.kind.is_contract() {
+            "node.extends"
+        } else {
+            "node.implements"
+        }
+    }
+
+    /// Ce qu'elle implémente, en toutes lettres.
+    pub fn implements_text(&self) -> String {
+        joined(&self.implements)
+    }
+}
+
+fn joined(pieces: &[(String, bool)]) -> String {
+    pieces.iter().map(|(text, _)| text.as_str()).collect()
+}
+
 impl TypedMember {
     /// Le type en toutes lettres.
     pub fn type_text(&self) -> String {
-        self.ty.iter().map(|(text, _)| text.as_str()).collect()
+        joined(&self.ty)
     }
 }
 
@@ -225,7 +258,8 @@ pub struct DeeperDependency {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TypeLink {
     pub from: usize,
-    /// Attribut, paramètre ou retour d'où part la flèche.
+    /// Attribut, paramètre ou retour d'où part la flèche ; la classe elle-même pour ce qu'elle
+    /// implémente.
     pub member: EntityId,
     pub to: usize,
 }
@@ -496,13 +530,7 @@ impl ContentReader<'_> {
     /// Morceaux d'un type ; récursif, la profondeur d'un type est bornée
     /// ([`archibald_core::MAX_TYPE_DEPTH`]).
     fn type_pieces(&self, ty: &TypeRef, out: &mut Vec<(String, bool)>) {
-        // Les morceaux qui ne sont pas des classes se suivent en un seul.
-        fn push(out: &mut Vec<(String, bool)>, text: &str, is_class: bool) {
-            match out.last_mut() {
-                Some((last, false)) if !is_class => last.push_str(text),
-                _ => out.push((text.to_owned(), is_class)),
-            }
-        }
+        let push = push_type_piece;
         match ty {
             TypeRef::Unspecified => {}
             TypeRef::External(name) => push(out, &single_line(name), false),
@@ -524,6 +552,17 @@ impl ContentReader<'_> {
                 push(out, ">", false);
             }
         }
+    }
+
+    fn implements(&self, class: &Class) -> Vec<(String, bool)> {
+        let mut pieces = Vec::new();
+        for ty in &class.implements {
+            if !pieces.is_empty() {
+                push_type_piece(&mut pieces, ", ", false);
+            }
+            self.type_pieces(ty, &mut pieces);
+        }
+        pieces
     }
 
     fn typed(&self, id: EntityId, name: &str, spec: &TypeSpec, comment: &str) -> TypedMember {
@@ -562,6 +601,7 @@ impl ContentReader<'_> {
                         .map(|r| self.typed(EntityId::ReturnValue(m.id), "", &r.spec, "")),
                 })
                 .collect(),
+            implements: self.implements(class),
             attributes_exhaustive: class.attributes_exhaustive,
             methods_exhaustive: class.methods_exhaustive,
         };
@@ -698,6 +738,14 @@ impl ContentReader<'_> {
     }
 }
 
+/// Les morceaux qui ne sont pas des classes se suivent en un seul.
+fn push_type_piece(out: &mut Vec<(String, bool)>, text: &str, is_class: bool) {
+    match out.last_mut() {
+        Some((last, false)) if !is_class => last.push_str(text),
+        _ => out.push((text.to_owned(), is_class)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -751,6 +799,7 @@ mod tests {
                     from,
                     to,
                     description: String::new(),
+                    linked: Vec::new(),
                 }
                 .into(),
             );

@@ -1,9 +1,12 @@
 //! Recherche dans le projet : systèmes, classes et membres.
 
 use crate::rank::{fold_case_and_accents, rank_folded};
-use archibald_core::{Dependency, EntityId, NodeId, Project, SystemId};
+use archibald_core::{
+    Class, Dependency, DependencyId, EntityId, NodeId, Project, SystemId, SystemKind,
+};
 use archibald_export::{display_name, path_label};
 use archibald_i18n::Lang;
+use std::collections::HashSet;
 
 /// Une ligne de la palette : ce qu'elle désigne et de quoi la reconnaître.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,44 +25,77 @@ pub fn all_entries(project: &Project, lang: Lang) -> Vec<SearchEntry> {
         out.push(system_entry(project, system.id, lang));
     }
     for class in project.classes() {
-        let place = path_label(project, class.system, lang);
-        let class_name = display_name(lang, &class.name);
-        let inside = format!("{place} / {class_name}");
-        let mut push = |target, kind, name: &str, place: &str| {
-            out.push(SearchEntry {
-                target,
-                kind,
-                name: display_name(lang, name),
-                place: place.to_owned(),
-            });
-        };
+        push_class_entries(project, class, lang, &mut out);
+    }
+    out
+}
+
+/// La classe et ses membres.
+fn push_class_entries(project: &Project, class: &Class, lang: Lang, out: &mut Vec<SearchEntry>) {
+    let place = path_label(project, class.system, lang);
+    let class_name = display_name(lang, &class.name);
+    let inside = format!("{place} / {class_name}");
+    let mut push = |target, kind, name: &str, place: &str| {
+        out.push(SearchEntry {
+            target,
+            kind,
+            name: display_name(lang, name),
+            place: place.to_owned(),
+        });
+    };
+    push(
+        EntityId::Class(class.id),
+        crate::kinds::class_kind_key(class.kind),
+        &class.name,
+        &place,
+    );
+    for a in project.attributes_of(class.id) {
         push(
-            EntityId::Class(class.id),
-            "common.class",
-            &class.name,
-            &place,
+            EntityId::Attribute(a.id),
+            "common.attribute",
+            &a.name,
+            &inside,
         );
-        for a in project.attributes_of(class.id) {
+    }
+    for m in project.methods_of(class.id) {
+        push(EntityId::Method(m.id), "common.method", &m.name, &inside);
+        for p in project.parameters_of(m.id) {
+            let place = format!("{inside} / {}", display_name(lang, &m.name));
             push(
-                EntityId::Attribute(a.id),
-                "common.attribute",
-                &a.name,
-                &inside,
+                EntityId::Parameter(p.id),
+                "common.parameter",
+                &p.name,
+                &place,
             );
         }
-        for m in project.methods_of(class.id) {
-            push(EntityId::Method(m.id), "common.method", &m.name, &inside);
-            for p in project.parameters_of(m.id) {
-                let place = format!("{inside} / {}", display_name(lang, &m.name));
-                push(
-                    EntityId::Parameter(p.id),
-                    "common.parameter",
-                    &p.name,
-                    &place,
-                );
-            }
+    }
+}
+
+/// Ce qu'on peut relier à cette dépendance : actions, attributs et méthodes que contiennent ses
+/// deux bouts, hors ceux qui le sont déjà.
+pub fn linkable_elements(
+    project: &Project,
+    dependency: DependencyId,
+    lang: Lang,
+) -> Vec<SearchEntry> {
+    let Some(dependency) = project.dependency(dependency) else {
+        return Vec::new();
+    };
+    let ends = [dependency.from, dependency.to];
+    let mut out = Vec::new();
+    for system in ends.into_iter().flat_map(|end| project.subtree(end)) {
+        let is_reference =
+            (project.system(system)).is_some_and(|s| s.kind == SystemKind::Reference);
+        // Relier un bout entier ne dirait rien de plus que la dépendance.
+        if !ends.contains(&system) && !is_reference {
+            out.push(system_entry(project, system, lang));
+        }
+        for class in project.classes_of(system) {
+            push_class_entries(project, class, lang, &mut out);
         }
     }
+    let linked: HashSet<_> = dependency.linked.iter().collect();
+    out.retain(|e| Dependency::accepts_link_to(e.target) && !linked.contains(&e.target));
     out
 }
 
@@ -70,7 +106,7 @@ fn system_entry(project: &Project, id: SystemId, lang: Lang) -> SearchEntry {
         target: EntityId::System(id),
         // Une tâche, un renvoi… se disent tels quels ; le système classique reste « système ».
         kind: match system.map(|s| s.kind) {
-            None | Some(archibald_core::SystemKind::Standard) => "common.system",
+            None | Some(SystemKind::Standard) => "common.system",
             Some(kind) => crate::kinds::label_key(kind),
         },
         name: display_name(lang, system.map_or("", |s| &s.name)),
@@ -108,7 +144,7 @@ pub fn dependency_targets(project: &Project, from: SystemId, lang: Lang) -> Vec<
     project
         .systems()
         // Un renvoi n'est jamais le bout d'une dépendance : on relie sa cible.
-        .filter(|s| s.kind != archibald_core::SystemKind::Reference)
+        .filter(|s| s.kind != SystemKind::Reference)
         .map(|s| s.id)
         .filter(|to| {
             !project.is_ancestor_or_self(*to, from)
@@ -141,7 +177,9 @@ pub fn move_targets(project: &Project, nodes: &[NodeId], lang: Lang) -> Vec<Sear
 #[cfg(test)]
 mod tests {
     use super::*;
-    use archibald_core::{Change, ChangeSet, Class, DependencyId, Entity, Position, System};
+    use archibald_core::{
+        Attribute, AttributeId, Change, ChangeSet, Entity, Position, System, TypeSpec,
+    };
 
     fn add(project: &mut Project, entity: impl Into<Entity>) {
         project.apply(&ChangeSet(vec![Change::created(entity)]));
@@ -167,6 +205,7 @@ mod tests {
                 from: ids[0],
                 to: ids[2],
                 description: String::new(),
+                linked: Vec::new(),
             },
         );
         (p, ids, node)
@@ -194,7 +233,7 @@ mod tests {
     fn the_kind_of_a_node_is_named() {
         let (mut p, [a, ..], _) = fixture();
         let mut task = System::new(Some(a), "Purger", Position::default());
-        task.kind = archibald_core::SystemKind::Task;
+        task.kind = SystemKind::Task;
         add(&mut p, task);
         let entries = all_entries(&p, Lang::Fr);
         let kind = |name| entries.iter().find(|e| e.name == name).unwrap().kind;
@@ -211,6 +250,46 @@ mod tests {
             names(&dependency_targets(&p, c, Lang::Fr)),
             ["Alpha", "Bêta"]
         );
+    }
+
+    #[test]
+    fn what_both_ends_contain_can_be_linked_once() {
+        let (mut p, [a, _, c], class) = fixture();
+        let NodeId::Class(class) = class else {
+            unreachable!()
+        };
+        let attribute = Attribute {
+            id: AttributeId::new(),
+            class,
+            name: "delta".into(),
+            description: String::new(),
+            spec: TypeSpec::default(),
+            order: 0,
+            comment: String::new(),
+        };
+        let mut action = System::new(Some(c), "Epsilon", Position::default());
+        action.kind = SystemKind::Action;
+        let action_id = action.id;
+        add(&mut p, attribute);
+        add(&mut p, action);
+        let mut dependency = p.dependencies().next().unwrap().clone();
+        assert_eq!((dependency.from, dependency.to), (a, c));
+        let offered = |p: &Project| {
+            let found = linkable_elements(p, dependency.id, Lang::Fr);
+            names(&found).join(" ")
+        };
+        assert_eq!(
+            offered(&p),
+            "Bêta Epsilon delta",
+            "neither ends nor classes"
+        );
+        dependency.linked.push(EntityId::System(action_id));
+        let before = p.dependencies().next().unwrap().clone();
+        p.apply(&ChangeSet(vec![Change::updated(
+            before,
+            dependency.clone(),
+        )]));
+        assert_eq!(offered(&p), "Bêta delta");
     }
 
     #[test]

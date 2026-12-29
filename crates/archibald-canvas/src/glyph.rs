@@ -37,6 +37,10 @@ pub enum Icon {
     Struct,
     /// « Liste à puces » : une énumération.
     Enum,
+    /// « Prise » : une interface, à laquelle d'autres se branchent.
+    Interface,
+    /// « Anneaux mêlés » : un trait, comportement que plusieurs partagent.
+    Trait,
     /// « Bulle » : un commentaire.
     Comment,
     /// « Maillon » : des liens de contexte.
@@ -262,6 +266,17 @@ impl Pen {
                     self.dot(3.0, y, 1.0, out);
                 }
             }
+            Icon::Interface => {
+                self.line(&[(1.5, 8.0), (6.5, 8.0)], out);
+                let ring = Shape::circle_stroke(self.at(10.25, 8.0), 3.75 * self.u, self.stroke);
+                out.push(ring);
+            }
+            Icon::Trait => {
+                for x in [5.75, 10.25] {
+                    let ring = Shape::circle_stroke(self.at(x, 8.0), 3.75 * self.u, self.stroke);
+                    out.push(ring);
+                }
+            }
             Icon::Comment => {
                 let bubble = [
                     (2.5, 3.5),
@@ -344,7 +359,7 @@ fn quadratic(a: (f32, f32), c: (f32, f32), b: (f32, f32), t: f32) -> (f32, f32) 
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 19] = [
+    const ALL: [Icon; 21] = [
         Icon::Action,
         Icon::Application,
         Icon::External,
@@ -357,6 +372,8 @@ mod tests {
         Icon::Notification,
         Icon::Struct,
         Icon::Enum,
+        Icon::Interface,
+        Icon::Trait,
         Icon::Comment,
         Icon::Link,
         Icon::Calendar,

@@ -161,7 +161,7 @@ const COMMON_GUIDES: [&str; 7] = [
 ];
 
 /// Lignes du mode d'emploi propres à certains éléments, dans l'ordre où il les donne.
-const OPTIONAL_GUIDES: [&str; 11] = [
+const OPTIONAL_GUIDES: [&str; 15] = [
     "export.guide_application",
     "export.guide_external",
     "export.guide_action",
@@ -170,6 +170,10 @@ const OPTIONAL_GUIDES: [&str; 11] = [
     "export.guide_reference",
     "export.guide_structure",
     "export.guide_enumeration",
+    "export.guide_interface",
+    "export.guide_trait",
+    "export.guide_implements",
+    "export.guide_linked",
     "export.guide_collections",
     "export.guide_notes",
     "export.guide_links",
@@ -351,7 +355,10 @@ impl MarkdownRenderer<'_> {
             .iter()
             .filter_map(|d| match &d.kind {
                 DiagnosticKind::MissingDependency { from, to } => Some(self.lang.tr_with(
-                    "export.issue_missing_dependency",
+                    match d.target {
+                        EntityId::Class(_) => "export.issue_missing_implemented_dependency",
+                        _ => "export.issue_missing_dependency",
+                    },
                     &[
                         ("element", &inline_code(&self.typed_element_path(d.target)?)),
                         ("from", &self.path_code(*from)),
@@ -372,7 +379,7 @@ impl MarkdownRenderer<'_> {
         self.section("export.issues_title", &lines)
     }
 
-    /// Chemin de ce qui porte un type.
+    /// Chemin de ce qui porte un type, ou de ce qu'on lie à une dépendance.
     fn typed_element_path(&self, id: EntityId) -> Option<String> {
         let under = |path: String, name: &str| format!("{path} / {}", self.names.name(name));
         let class_path = |id| Some(self.names.class_path(self.project.class(id)?));
@@ -381,6 +388,9 @@ impl MarkdownRenderer<'_> {
             Some(under(class_path(method.class)?, &method.name))
         };
         Some(match id {
+            EntityId::Class(id) => class_path(id)?,
+            EntityId::Method(id) => method_path(id)?,
+            EntityId::System(id) => self.names.path(self.project.system(id)?.id),
             EntityId::IoValue(id) => {
                 let value = self.project.io_value(id)?;
                 under(self.names.path(value.owner), &value.name)
@@ -787,7 +797,22 @@ impl MarkdownRenderer<'_> {
         } else {
             ""
         };
-        let line = self.described(self.path_code(other), reason, "  ");
+        let mut line = self.described(self.path_code(other), reason, "  ");
+        let elements = |id: &EntityId| {
+            let name = inline_code(&self.typed_element_path(*id)?);
+            Some(match id {
+                EntityId::System(id) => {
+                    self.with_kind_tag(name, self.project.system(*id).map(|s| s.kind)?)
+                }
+                _ => name,
+            })
+        };
+        let linked: Vec<_> = d.linked.iter().filter_map(elements).collect();
+        if with_reason && !linked.is_empty() {
+            self.require_guide("export.guide_linked");
+            let linked = self.labeled(self.tr("export.linked_label"), &linked.join(", "));
+            line.push_str(&format!("\n  - {linked}"));
+        }
         format!("- {line}")
     }
 
@@ -798,6 +823,8 @@ impl MarkdownRenderer<'_> {
             ClassKind::Class => {}
             ClassKind::Struct => self.require_guide("export.guide_structure"),
             ClassKind::Enumeration => self.require_guide("export.guide_enumeration"),
+            ClassKind::Interface => self.require_guide("export.guide_interface"),
+            ClassKind::Trait => self.require_guide("export.guide_trait"),
         }
         out.push(format!(
             "### {} {}",
@@ -808,6 +835,14 @@ impl MarkdownRenderer<'_> {
             out.push(block_quote(&class.description));
         }
         self.write_notes_and_links(&class.comment, &class.links, out);
+        if !class.implements.is_empty() {
+            self.require_guide("export.guide_implements");
+            let types = class.implements.iter();
+            let types = types.map(|ty| inline_code(&self.names.type_name(class.system, ty)));
+            let types: Vec<_> = types.collect();
+            let title = format!("**{}**", self.tr(implements_key(class.kind)));
+            out.push(self.labeled(&title, &types.join(", ")));
+        }
         let enumeration = class.kind == ClassKind::Enumeration;
         let attributes: Vec<String> = self
             .project

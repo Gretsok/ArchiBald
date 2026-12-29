@@ -108,7 +108,7 @@ fn unsound_contents_are_refused() {
         ("dépendance pendante", |t| {
             let (id, ghost) = (DependencyId::new(), SystemId::new());
             format!(
-                "INSERT INTO dependencies VALUES ('{id}', '{}', '{ghost}', '')",
+                "INSERT INTO dependencies VALUES ('{id}', '{}', '{ghost}', '', '[]')",
                 t.a
             )
         }),
@@ -232,9 +232,14 @@ fn wild_positions_are_tamed() {
         .unwrap()
         .transaction
         .id;
-    let raw = t.raw();
-    let json = "UPDATE transaction_snapshots SET entities = replace(entities, 'x\":1000000.0', 'x\":null')";
-    raw.execute(json, []).unwrap();
+    // Écrit en clair, comme avant la compression.
+    let entities = store.read_transaction(id).unwrap().base.entities();
+    let json = serde_json::to_string(&entities).unwrap();
+    let wild = json.replace("\"x\":1000000.0", "\"x\":null");
+    assert_ne!(json, wild);
+    t.raw()
+        .execute("UPDATE transaction_snapshots SET entities = ?1", [wild])
+        .unwrap();
     let read = store.read_transaction(id).unwrap().base;
     assert_eq!(read.system(t.a).unwrap().position.x, 0.0);
 }
@@ -416,7 +421,7 @@ fn hostile_kinds_and_types_are_corrupt() {
         ),
         (
             "genre de classe inconnu",
-            "UPDATE classes SET kind = 'trait';".into(),
+            "UPDATE classes SET kind = 'mixin';".into(),
         ),
         (
             "méthode HTTP inconnue",
@@ -426,6 +431,21 @@ fn hostile_kinds_and_types_are_corrupt() {
         ("type démesuré", attribute(&nested(5_000))),
         ("type illisible", attribute("pas du JSON")),
         ("type d'un autre genre", attribute("{\"Tuple\":[]}")),
+        (
+            "interfaces illisibles",
+            "UPDATE classes SET implements = '[';".into(),
+        ),
+        (
+            "interface trop profonde",
+            format!(
+                "UPDATE classes SET implements = '[{}]';",
+                nested(MAX_TYPE_DEPTH + 1)
+            ),
+        ),
+        (
+            "classe qui s'implémente",
+            "UPDATE classes SET implements = '[{\"Class\":\"' || id || '\"}]';".into(),
+        ),
     ];
     let t = trap();
     let a = t.a;

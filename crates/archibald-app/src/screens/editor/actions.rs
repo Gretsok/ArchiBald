@@ -8,6 +8,7 @@ use crate::{
     draft,
     export_dialog::ExportDialog,
     history::HistoryDialog,
+    models::ModelsDialog,
     picker::Picker,
     reference_target::ReferenceTargetDialog,
     references_dialog::ReferencesDialog,
@@ -120,6 +121,10 @@ impl Editor {
             Action::ShowBoundary => {
                 let project = self.session.project_with_removed();
                 self.boundary = Some(BoundaryDialog::new(project, lang));
+            }
+            Action::ShowModels => {
+                let project = self.session.project();
+                self.models = Some(ModelsDialog::new(project, lang));
             }
             Action::Refresh => self.session.refresh(),
             Action::OpenGraph(id) => self.open_graph(id),
@@ -428,7 +433,11 @@ pub(super) fn changes_project(action: &Action) -> bool {
             | Action::ApplyReview
             | Action::DiscardTransaction(_)
             | Action::Revert(_)
-            | Action::Pick(PickerPurpose::AddDependency { .. } | PickerPurpose::Move { .. })
+            | Action::Pick(
+                PickerPurpose::AddDependency { .. }
+                    | PickerPurpose::Move { .. }
+                    | PickerPurpose::LinkToDependency(_)
+            )
     )
 }
 
@@ -450,5 +459,7 @@ fn command_error_key(error: &CommandError) -> &'static str {
         CommandError::ReferenceAboveTarget => "command.reference_above_target",
         CommandError::ReferenceNotAnEndpoint => "command.reference_not_endpoint",
         CommandError::TypeTooDeep => "command.type_too_deep",
+        CommandError::SelfImplementation => "command.self_implementation",
+        CommandError::NotLinkable => "command.not_linkable",
     }
 }

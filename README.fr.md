@@ -90,9 +90,10 @@ tout le projet ou un seul système, en Markdown ou en JSON.
 - **Ce qui entre, ce qui sort.** Applications, services externes, endpoints HTTP, tâches planifiées,
   appels HTTP, fichiers, messages et notifications ont chacun leur forme et leur icône.
   <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>E</kbd> liste toutes les entrées et sorties du projet.
-- **Les classes qui comptent.** Classes, structures et énumérations, avec leurs attributs, leurs
-  méthodes et leurs types. Utilisez un type d'un autre système : ArchiBald ajoute la dépendance qui
-  manquait.
+- **Les classes qui comptent.** Classes, structures, énumérations, interfaces et traits, avec leurs
+  attributs, leurs méthodes et leurs types. Utilisez un type d'un autre système : ArchiBald ajoute la
+  dépendance qui manquait. <kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>D</kbd> liste tous les modèles de
+  données du projet.
 - **Le reste avec vos mots.** Les commentaires, et les liens vers une page web ou un fichier du
   projet, sont transmis à l'IA avec les specs.
 
@@ -162,8 +163,8 @@ vous tapez.
 | Comportement | Actions, avec une entrée et une sortie typées ou en texte libre |
 | Points d'entrée | Endpoints HTTP (méthode, route) et tâches (quand elles se lancent, à quel rythme elles se répètent) |
 | Points de sortie | Appels HTTP (adresse, ce qui est envoyé, la réponse), fichiers, messages (file, événement, webhook) et notifications (e-mail, SMS, push) |
-| Données | Classes, structures et énumérations ; attributs, méthodes, paramètres et retours ; `List<…>` et `Map<…>`, imbriqués au besoin ; passage par copie ou par référence |
-| Dépendances | Avec leur raison. **Strictes**, elles interdisent à l'IA d'utiliser autre chose |
+| Données | Classes, structures, énumérations, interfaces et traits, avec ce qui les implémente ; attributs, méthodes, paramètres et retours ; `List<…>` et `Map<…>`, imbriqués au besoin ; passage par copie ou par référence |
+| Dépendances | Avec leur raison et les actions, attributs et méthodes qu'elles mettent en jeu. **Strictes**, elles interdisent à l'IA d'utiliser autre chose |
 | Renvois | Montrer un système dans un autre graphe sans le recopier, et retrouver tous les endroits qui le désignent |
 | Métadonnées | Vos propres champs, en texte libre ou en liste de choix, obligatoires ou non, transmis au contenu ou réservés à un système |
 | Contexte | Commentaires sur chaque nœud, membre, entrée et sortie ; liens vers des pages web et, pour un projet en fichier, vers des fichiers locaux |
@@ -176,7 +177,7 @@ vous tapez.
 | Navigation | Zoom, déplacement, cadrage, chemin vers les systèmes parents, recherche parmi les systèmes, classes, attributs et méthodes |
 | Édition | Créer, renommer, relier, inverser un lien, changer le genre d'un nœud, annuler et rétablir |
 | Réorganisation | Copier, couper et coller entre systèmes, et copier d'un projet à l'autre ; glisser des éléments dans un système ; « Déplacer vers… » |
-| Vue d'ensemble | Toutes les entrées et sorties du projet dans une fenêtre, avec des filtres |
+| Vue d'ensemble | Toutes les entrées et sorties du projet dans une fenêtre, tous les modèles de données dans une autre, avec des filtres |
 | Confort | Thème clair, sombre ou celui du système, taille de l'interface, rôle de la molette, animations, effets du graphe, sons (volume et timbre) |
 
 **Relire et revenir en arrière**

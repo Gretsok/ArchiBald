@@ -117,6 +117,8 @@ fn error_text(e: &CommandError, lang: Lang) -> &'static str {
         CommandError::ReferenceAboveTarget => "export.err_reference_above_target",
         CommandError::ReferenceNotAnEndpoint => "export.err_reference_endpoint",
         CommandError::TypeTooDeep => "export.err_type_too_deep",
+        CommandError::SelfImplementation => "export.err_self_implementation",
+        CommandError::NotLinkable => "export.err_not_linkable",
     };
     lang.tr(key)
 }

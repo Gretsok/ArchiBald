@@ -2,8 +2,11 @@
 
 use crate::{
     action::Action,
-    ai_link, dialog,
+    ai_link,
+    crash_dialog::show_crash_dialog,
+    dialog,
     files::{FileDialogs, NativeFileDialogs},
+    journal::{Crash, variant_name},
     motion,
     screens::home::backup_path,
     screens::{
@@ -59,6 +62,10 @@ pub struct Services {
     pub sound: Box<dyn SoundOutput>,
     /// Les fichiers que le système demande d'ouvrir pendant que l'application tourne.
     pub opened_files: OpenedFiles,
+    /// Dossier des journaux de l'application, si elle en tient un.
+    pub journals: Option<PathBuf>,
+    /// Le lancement précédent a planté : on le dit, une fois.
+    pub crash: Option<Crash>,
 }
 
 impl Default for Services {
@@ -78,6 +85,8 @@ impl Default for Services {
             versions: LauncherVersions::from_env().map(|v| Arc::new(v) as Arc<dyn VersionSource>),
             sound: Box::new(Speaker::new(Settings::default().sound_tuning())),
             opened_files: OpenedFiles::from_system(),
+            journals: None,
+            crash: None,
         }
     }
 }
@@ -344,7 +353,8 @@ impl ArchiBald {
     }
 
     fn has_other_dialog(&self) -> bool {
-        self.shortcuts_open
+        self.services.crash.is_some()
+            || self.shortcuts_open
             || self.versions_open
             || self.blocked_departure.is_some()
             || match &self.editor {
@@ -354,6 +364,10 @@ impl ArchiBald {
     }
 
     fn perform(&mut self, ctx: &Context, action: Action, frame: &eframe::Frame) {
+        match &action {
+            Action::Execute(command) => log::info!("commande {}", variant_name(command)),
+            action => log::info!("action {}", variant_name(action)),
+        }
         let lang = self.settings.lang();
         let unhandled = match &mut self.editor {
             Some(editor) => editor.perform(action, lang),
@@ -369,6 +383,17 @@ impl ArchiBald {
         );
         match action {
             Action::ShowShortcuts => self.shortcuts_open = true,
+            Action::ShowJournals => {
+                if let Some(folder) = &self.services.journals {
+                    note_failure(self.services.files.open(folder));
+                }
+            }
+            Action::ShowCrashJournal => {
+                if let Some(crash) = &self.services.crash {
+                    note_failure(self.services.files.open(&crash.journal));
+                }
+            }
+            Action::CloseCrashNotice => self.services.crash = None,
             Action::SetTheme(theme) => self.settings.theme = theme,
             Action::SetLang(lang) => self.settings.lang = lang,
             Action::SetUiScale(scale) => self.settings.ui_scale = scale,
@@ -610,6 +635,12 @@ impl ArchiBald {
     }
 }
 
+fn note_failure(result: std::io::Result<()>) {
+    if let Err(error) = result {
+        log::warn!("ouverture refusée par le système : {error}");
+    }
+}
+
 /// Redessine l'interface quand un autre fil a quelque chose pour elle.
 pub(crate) fn repaint_waker(ctx: &Context) -> InterfaceWaker {
     let ctx = ctx.clone();
@@ -686,6 +717,9 @@ impl eframe::App for ArchiBald {
         ctx.request_repaint_after(Duration::from_secs(30));
 
         self.unwritten_changes_dialog(&ctx, &mut actions);
+        if let Some(crash) = &self.services.crash {
+            show_crash_dialog(&ctx, lang, crash, &mut actions);
+        }
         if self.asks_about_sound() {
             show_sound_question(&ctx, lang, &mut actions);
         }

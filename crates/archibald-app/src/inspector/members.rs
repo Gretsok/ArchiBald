@@ -4,6 +4,7 @@ use super::InspectorView;
 use crate::{
     draft::{EditedProperty, FieldKey, system_of, with_type_spec},
     type_field::TypeField,
+    types::SuggestedClasses,
     widgets::{self, CONTROL_HEIGHT},
 };
 use archibald_core::{ClassKind, Entity, EntityId, Method, Passing, TypeSpec};
@@ -80,6 +81,7 @@ impl InspectorView<'_> {
             from,
             name,
             hint,
+            suggested: SuggestedClasses::All,
         }
         .show(ui, self.project, self.labels, &mut self.fields);
     }
@@ -123,7 +125,10 @@ impl InspectorView<'_> {
             if !open {
                 widgets::small_row(ui, |ui| {
                     ui.add_space(34.0);
-                    let text = widgets::small_text(ui, self.signature(method));
+                    let text = widgets::small_text(
+                        ui,
+                        self.labels.signature(self.project, self.lang, method),
+                    );
                     let text = text.text_style(TextStyle::Monospace).size(12.0);
                     ui.add(egui::Label::new(text).truncate());
                 });

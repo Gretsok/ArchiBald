@@ -649,6 +649,60 @@ fn data_kinds_say_what_the_ai_may_add() {
     assert_eq!(kinds, ["struct", "enumeration", "class"]);
 }
 
+/// Interfaces, traits, ce qui les implémente et ce qu'une dépendance fait intervenir.
+#[test]
+fn contracts_and_linked_elements_are_spelled_out() {
+    let mut b = Build::new("Boutique", "Vend.");
+    let orders = b.system(b.root, "Commandes", "Prend les commandes.");
+    let payment = b.system(b.root, "Paiement", "Encaisse.");
+    let pay = b.node(payment, SystemKind::Action, "Payer", "Débite.");
+    let payable = b.class(payment, "Payable", "Ce qui se paie.", (false, false));
+    b.edit_class(payable, |c| c.kind = ClassKind::Interface);
+    let dated = b.class(orders, "Daté", "", (false, false));
+    b.edit_class(dated, |c| {
+        c.kind = ClassKind::Trait;
+        c.implements = vec![TypeRef::External("Clone".into())];
+    });
+    let order = b.class(orders, "Commande", "", (false, false));
+    b.edit_class(order, |c| {
+        c.implements = vec![TypeRef::Class(payable), TypeRef::Class(dated)];
+    });
+    let mut dependency = Dependency::new(orders, payment);
+    dependency.description = "Pour encaisser.".into();
+    dependency.linked = vec![EntityId::System(pay)];
+    let plain = b.done();
+    let mut project = plain.clone();
+    project.apply(&ChangeSet(vec![Change::created(dependency)]));
+    let text = md(&project, project.root());
+    for expected in [
+        "### Interface `Payable`\n",
+        "### Trait `Daté`\n\n**Étend** : `Clone`",
+        "### Classe `Commande`\n\n**Implémente** : `Boutique / Paiement / Payable`, `Daté`",
+        "- `Boutique / Paiement` — Pour encaisser.\n  - concerne : `Boutique / Paiement / Payer` (action)",
+        "\n- Interface : ",
+        "\n- Trait : ",
+        "\n- « Implémente » : ",
+        "\n- « concerne »",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    let value = json(&project, orders);
+    let system = &value["system"];
+    assert_eq!(system["dependencies"][0]["linked"][0]["kind"], "action");
+    let path = &system["dependencies"][0]["linked"][0]["path"];
+    assert_eq!(*path, serde_json::json!(["Boutique", "Paiement", "Payer"]));
+    let implements = &system["classes"][1]["implements"];
+    assert_eq!(implements[0]["class"]["name"], "Payable");
+    // Un export partiel donne le contrat à remplir.
+    let outside = &value["external_systems"][0]["classes"][0];
+    assert_eq!(outside["kind"], "interface");
+
+    // Sans la dépendance, le manque se dit dans ses mots.
+    let text = md(&plain, plain.root());
+    let issue = "- `Boutique / Commandes / Commande` implémente un élément de `Boutique / Paiement`, mais `Boutique / Commandes` ne dépend pas de ce système.";
+    assert!(text.contains(issue), "{text}");
+}
+
 #[test]
 fn notes_and_links_are_marked_as_author_data() {
     let s = shop();

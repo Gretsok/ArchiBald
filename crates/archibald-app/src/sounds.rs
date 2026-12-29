@@ -292,6 +292,7 @@ mod tests {
             from: a.id,
             to: b.id,
             description: String::new(),
+            linked: Vec::new(),
         };
         let fixture = (a.id, b.id, class.clone(), link.id);
         for entity in [
@@ -410,6 +411,7 @@ mod tests {
             from: task.id,
             to: f.b,
             description: String::new(),
+            linked: Vec::new(),
         };
         let batch = Command::Batch(vec![
             Command::Create(task.into()),
@@ -431,6 +433,7 @@ mod tests {
             from: f.b,
             to: f.a,
             description: String::new(),
+            linked: Vec::new(),
         };
         assert_eq!(f.cue(Command::Create(link.into())), Some(Cue::Link));
     }

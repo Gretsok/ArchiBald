@@ -310,6 +310,20 @@ impl Editor {
                 &self.labels
             }
         };
+        let uses = match &subject {
+            InspectedSubject::Dependency(id) => {
+                let key = match self.replay.scene() {
+                    Some(_) => (self.replay.scene_version(), true, *id),
+                    None => (self.session.epoch(), false, *id),
+                };
+                let project = current_project(&self.replay, &self.session);
+                if self.uses.as_ref().is_none_or(|cached| cached.key != key) {
+                    self.uses = Some(super::CachedUses::new(project, key));
+                }
+                self.uses.as_ref().map_or(&[][..], |cached| &cached.uses)
+            }
+            _ => &[],
+        };
         let mut view = InspectorView {
             project: current_project(&self.replay, &self.session),
             shown: displayed_project(&self.replay, &self.session),
@@ -321,6 +335,7 @@ impl Editor {
                 focus: &mut self.focus,
             },
             expanded: &mut self.expanded,
+            uses,
             out,
         };
         let inner = rect.with_min_x(rect.left() + 1.0);

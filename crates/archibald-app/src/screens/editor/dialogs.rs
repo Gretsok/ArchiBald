@@ -4,7 +4,7 @@ use super::{Editor, EditorEnv};
 use crate::{
     action::{Action, PickerPurpose},
     app::repaint_waker,
-    boundary, dialog, history,
+    boundary, dialog, history, models,
     picker::{Outcome, Picker},
     reference_target, references_dialog,
     widgets::{self, ButtonStyle},
@@ -23,6 +23,7 @@ impl Editor {
             || self.history.is_some()
             || self.review.is_some()
             || self.boundary.is_some()
+            || self.models.is_some()
             || self.references.is_some()
             || self.reference_target.is_some()
             || self.new_transaction.is_some()
@@ -83,6 +84,16 @@ impl Editor {
                 boundary::Outcome::Picked(id) => {
                     self.boundary = None;
                     out.push(Action::Reveal(EntityId::System(id)));
+                }
+            }
+        }
+        if let Some(dialog) = &mut self.models {
+            match dialog.show(ctx, self.session.project(), &self.labels.labels, lang) {
+                models::Outcome::Open => {}
+                models::Outcome::Closed => self.models = None,
+                models::Outcome::Picked(id) => {
+                    self.models = None;
+                    out.push(Action::Reveal(id));
                 }
             }
         }
@@ -203,11 +214,20 @@ impl Editor {
                     from,
                     to,
                     description: String::new(),
+                    linked: Vec::new(),
                 })))
             }
             (PickerPurpose::Move { nodes }, EntityId::System(to)) => Action::Execute(
                 archibald_canvas::move_into_system_command(self.session.project(), &nodes, to),
             ),
+            (PickerPurpose::LinkToDependency(id), target) => {
+                let dependency = self.session.project().dependency(id);
+                dependency.map_or(Action::Reveal(target), |dependency| {
+                    let mut dependency = dependency.clone();
+                    dependency.linked.push(target);
+                    Action::Execute(Command::Update(dependency.into()))
+                })
+            }
             _ => Action::Reveal(target),
         }
     }

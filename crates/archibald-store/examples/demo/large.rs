@@ -1,5 +1,5 @@
 //! Projet volumineux pour mesurer la performance : 2 000 systèmes dont un graphe de 500 nœuds et
-//! des chaînes profondes, 5 000 classes. Graine fixe : le même fichier à chaque exécution (aux
+//! des chaînes profondes, 5 000 classes, ou un multiple. Graine fixe : le même fichier à chaque exécution (aux
 //! identifiants près, qui dépendent de l'heure).
 
 use crate::builder::{DemoResult, metadata_option};
@@ -68,6 +68,8 @@ struct PlacedSystem {
 }
 
 struct Generator {
+    /// Multiple des tailles ci-dessus.
+    factor: usize,
     workspace: Workspace,
     random: Random,
     systems: Vec<PlacedSystem>,
@@ -75,9 +77,10 @@ struct Generator {
     graphs: BTreeMap<SystemId, Vec<NodeId>>,
 }
 
-pub fn create(path: &Path) -> DemoResult<()> {
+pub fn create(path: &Path, factor: usize) -> DemoResult<()> {
     let project = Project::new("Plateforme de démonstration (volumineuse)");
     let mut generator = Generator {
+        factor,
         workspace: Workspace::new(project),
         random: Random(SEED),
         systems: Vec::new(),
@@ -147,11 +150,11 @@ impl Generator {
             branches.push(self.create_system(root, 1)?);
         }
         let mut hub_children = Vec::new();
-        for _ in 0..HUB_CHILDREN {
+        for _ in 0..HUB_CHILDREN * self.factor {
             hub_children.push(self.create_system(self.systems[hub].id, 2)?);
         }
         let mut last = branches[0];
-        while self.systems.len() < SYSTEMS {
+        while self.systems.len() < SYSTEMS * self.factor {
             // Une fois sur trois on prolonge la dernière branche : des chaînes très profondes.
             let parent = if self.random.is_drawn(35) && self.systems[last].depth < MAX_DEPTH {
                 last
@@ -182,7 +185,11 @@ impl Generator {
             if siblings.len() < 2 {
                 continue;
             }
-            let attempts = if parent == hub { 700 } else { siblings.len() };
+            let attempts = if parent == hub {
+                700 * self.factor
+            } else {
+                siblings.len()
+            };
             let mut linked = HashSet::new();
             for _ in 0..attempts {
                 let a = self.random.below(siblings.len());
@@ -207,6 +214,7 @@ impl Generator {
                     from,
                     to,
                     description,
+                    linked: Vec::new(),
                 };
                 self.execute(Command::Create(dependency.into()))?;
             }
@@ -215,7 +223,7 @@ impl Generator {
     }
 
     fn create_classes(&mut self) -> DemoResult<()> {
-        for number in 1..=CLASSES {
+        for number in 1..=CLASSES * self.factor {
             let index = self.random.below(self.systems.len());
             let system = self.systems[index].id;
             let name = format!("{}{number}", self.random.word(PARTS));

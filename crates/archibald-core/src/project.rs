@@ -1,26 +1,28 @@
 use crate::index::Index;
+use crate::shared::Table;
 use crate::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 /// Niveaux de systèmes imbriqués, racine comprise. Les parcours récursifs (specs, vues) peuvent donc
 /// compter sur une pile bornée.
 pub const MAX_DEPTH: usize = 64;
 
 /// Photo complète d'un projet en mémoire. Lecture libre ; écriture par [`Workspace`] ou
-/// [`Project::apply`].
+/// [`Project::apply`]. Une copie est immédiate : elle partage avec l'original tout ce que ni l'un ni
+/// l'autre n'a changé depuis.
 #[derive(Clone, Debug)]
 pub struct Project {
     root: SystemId,
-    systems: BTreeMap<SystemId, System>,
-    metadata_fields: BTreeMap<MetadataFieldId, MetadataField>,
-    metadata_values: BTreeMap<(SystemId, MetadataFieldId), MetadataValue>,
-    dependencies: BTreeMap<DependencyId, Dependency>,
-    classes: BTreeMap<ClassId, Class>,
-    attributes: BTreeMap<AttributeId, Attribute>,
-    methods: BTreeMap<MethodId, Method>,
-    parameters: BTreeMap<ParameterId, Parameter>,
-    return_values: BTreeMap<MethodId, ReturnValue>,
-    io_values: BTreeMap<IoValueId, IoValue>,
+    systems: Table<SystemId, System>,
+    metadata_fields: Table<MetadataFieldId, MetadataField>,
+    metadata_values: Table<(SystemId, MetadataFieldId), MetadataValue>,
+    dependencies: Table<DependencyId, Dependency>,
+    classes: Table<ClassId, Class>,
+    attributes: Table<AttributeId, Attribute>,
+    methods: Table<MethodId, Method>,
+    parameters: Table<ParameterId, Parameter>,
+    return_values: Table<MethodId, ReturnValue>,
+    io_values: Table<IoValueId, IoValue>,
     index: Index,
 }
 
@@ -63,18 +65,21 @@ impl Project {
     }
 
     fn with_root(root: System) -> Self {
+        let mut systems = Table::default();
+        let id = root.id;
+        systems.insert(id, root);
         Self {
-            root: root.id,
-            systems: BTreeMap::from([(root.id, root)]),
-            metadata_fields: BTreeMap::new(),
-            metadata_values: BTreeMap::new(),
-            dependencies: BTreeMap::new(),
-            classes: BTreeMap::new(),
-            attributes: BTreeMap::new(),
-            methods: BTreeMap::new(),
-            parameters: BTreeMap::new(),
-            return_values: BTreeMap::new(),
-            io_values: BTreeMap::new(),
+            root: id,
+            systems,
+            metadata_fields: Table::default(),
+            metadata_values: Table::default(),
+            dependencies: Table::default(),
+            classes: Table::default(),
+            attributes: Table::default(),
+            methods: Table::default(),
+            parameters: Table::default(),
+            return_values: Table::default(),
+            io_values: Table::default(),
             index: Index::default(),
         }
     }
@@ -143,19 +148,25 @@ impl Project {
             && self.parameters.values().all(|p| method(p.method))
             && self.return_values.values().all(|r| method(r.method))
             && self.io_values.values().all(|v| system(v.owner))
-            && (self.type_specs()).all(|spec| spec.classes().into_iter().all(class))
+            && (self.types()).all(|ty| ty.classes().into_iter().all(class))
+            && (self.dependencies.values()).all(|d| {
+                let mut linked = d.linked.iter();
+                linked.all(|id| Dependency::accepts_link_to(*id) && self.contains(*id))
+            })
+            && self.implementations_have_no_loop()
     }
 
     fn types_are_bounded(&self) -> bool {
-        (self.type_specs()).all(|spec| spec.ty.depth() <= MAX_TYPE_DEPTH)
+        self.types().all(|ty| ty.depth() <= MAX_TYPE_DEPTH)
     }
 
-    fn type_specs(&self) -> impl Iterator<Item = &TypeSpec> {
-        let attributes = self.attributes.values().map(|a| &a.spec);
-        let parameters = self.parameters.values().map(|p| &p.spec);
-        let returns = self.return_values.values().map(|r| &r.spec);
-        let io_values = self.io_values.values().map(|v| &v.spec);
-        attributes.chain(parameters).chain(returns).chain(io_values)
+    fn types(&self) -> impl Iterator<Item = &TypeRef> {
+        let attributes = self.attributes.values().map(|a| &a.spec.ty);
+        let parameters = self.parameters.values().map(|p| &p.spec.ty);
+        let returns = self.return_values.values().map(|r| &r.spec.ty);
+        let io_values = self.io_values.values().map(|v| &v.spec.ty);
+        let implemented = self.classes.values().flat_map(|c| &c.implements);
+        (attributes.chain(parameters).chain(returns).chain(io_values)).chain(implemented)
     }
 
     /// Suppose la hiérarchie valide.
@@ -219,16 +230,16 @@ impl Project {
         self.remove(entity.id());
         self.index.add(&entity);
         match entity {
-            Entity::System(e) => drop(self.systems.insert(e.id, e)),
-            Entity::MetadataField(e) => drop(self.metadata_fields.insert(e.id, e)),
-            Entity::MetadataValue(e) => drop(self.metadata_values.insert((e.system, e.field), e)),
-            Entity::Dependency(e) => drop(self.dependencies.insert(e.id, e)),
-            Entity::Class(e) => drop(self.classes.insert(e.id, e)),
-            Entity::Attribute(e) => drop(self.attributes.insert(e.id, e)),
-            Entity::Method(e) => drop(self.methods.insert(e.id, e)),
-            Entity::Parameter(e) => drop(self.parameters.insert(e.id, e)),
-            Entity::ReturnValue(e) => drop(self.return_values.insert(e.method, e)),
-            Entity::IoValue(e) => drop(self.io_values.insert(e.id, e)),
+            Entity::System(e) => self.systems.insert(e.id, e),
+            Entity::MetadataField(e) => self.metadata_fields.insert(e.id, e),
+            Entity::MetadataValue(e) => self.metadata_values.insert((e.system, e.field), e),
+            Entity::Dependency(e) => self.dependencies.insert(e.id, e),
+            Entity::Class(e) => self.classes.insert(e.id, e),
+            Entity::Attribute(e) => self.attributes.insert(e.id, e),
+            Entity::Method(e) => self.methods.insert(e.id, e),
+            Entity::Parameter(e) => self.parameters.insert(e.id, e),
+            Entity::ReturnValue(e) => self.return_values.insert(e.method, e),
+            Entity::IoValue(e) => self.io_values.insert(e.id, e),
         }
     }
 
@@ -258,6 +269,22 @@ impl Project {
     /// Nom du projet, porté par le système racine.
     pub fn name(&self) -> &str {
         self.systems.get(&self.root).map_or("", |s| &s.name)
+    }
+
+    /// Comme [`Project::entity`], sans rien copier.
+    pub fn contains(&self, id: EntityId) -> bool {
+        match id {
+            EntityId::System(id) => self.systems.contains_key(&id),
+            EntityId::MetadataField(id) => self.metadata_fields.contains_key(&id),
+            EntityId::MetadataValue(s, f) => self.metadata_values.contains_key(&(s, f)),
+            EntityId::Dependency(id) => self.dependencies.contains_key(&id),
+            EntityId::Class(id) => self.classes.contains_key(&id),
+            EntityId::Attribute(id) => self.attributes.contains_key(&id),
+            EntityId::Method(id) => self.methods.contains_key(&id),
+            EntityId::Parameter(id) => self.parameters.contains_key(&id),
+            EntityId::ReturnValue(id) => self.return_values.contains_key(&id),
+            EntityId::IoValue(id) => self.io_values.contains_key(&id),
+        }
     }
 
     pub fn entity(&self, id: EntityId) -> Option<Entity> {
@@ -536,8 +563,8 @@ impl Project {
     }
 
     /// Tous les endroits d'une classe dont le type vise une classe du projet : (attribut,
-    /// paramètre ou retour ; classe qui le possède ; classe visée). Une collection donne une ligne
-    /// par classe visée. Les entrées et sorties, qui n'appartiennent à aucune classe :
+    /// paramètre ou retour ; classe qui le possède ; classe visée). La classe elle-même pour ce
+    /// qu'elle implémente. Une collection donne une ligne par classe visée. Les entrées et sorties, qui n'appartiennent à aucune classe :
     /// [`Project::type_uses`].
     pub fn class_member_type_uses(
         &self,
@@ -558,7 +585,22 @@ impl Project {
             let owner = self.method(r.method).map(|m| m.class);
             each(EntityId::ReturnValue(r.method), owner, &r.spec)
         });
-        attributes.chain(parameters).chain(returns)
+        let implementations = self.classes.values().flat_map(|c| {
+            let targets = c.implements.iter().flat_map(TypeRef::classes);
+            targets.map(move |target| (EntityId::Class(c.id), c.id, target))
+        });
+        attributes
+            .chain(parameters)
+            .chain(returns)
+            .chain(implementations)
+    }
+
+    /// Classes qui implémentent (ou étendent) `contract`, triées par identifiant.
+    pub fn implementations_of(&self, contract: ClassId) -> impl Iterator<Item = &Class> {
+        self.typed_by(contract).filter_map(|id| match id {
+            EntityId::Class(id) => self.class(id),
+            _ => None,
+        })
     }
 
     /// Tous les endroits dont le type vise une classe du projet, entrées et sorties comprises :
@@ -636,12 +678,19 @@ impl Project {
         self.index.io_values.of(owner)
     }
 
-    /// Attributs, paramètres, retours et entrées / sorties dont le type vise `class`.
+    /// Dépendances auxquelles `element` est lié à la main.
+    pub(crate) fn linked_by(&self, element: EntityId) -> impl Iterator<Item = DependencyId> {
+        self.index.linked_by.of(element)
+    }
+
+    /// Attributs, paramètres, retours et entrées / sorties dont le type vise `class`, et classes
+    /// qui l'implémentent.
     pub(crate) fn typed_by(&self, class: ClassId) -> impl Iterator<Item = EntityId> {
         self.index.typed_by.of(class)
     }
 
-    /// Classes visées par les attributs, paramètres et retours de `class`.
+    /// Classes visées par les attributs, paramètres et retours de `class`, et celles qu'elle
+    /// implémente.
     pub(crate) fn types_used_by(&self, class: ClassId) -> Vec<ClassId> {
         let attributes = self.index.attributes.of(class);
         let mut specs: Vec<_> = attributes
@@ -657,11 +706,14 @@ impl Project {
             );
             specs.extend(self.return_value(method).map(|r| &r.spec));
         }
-        specs.into_iter().flat_map(TypeSpec::classes).collect()
+        let implemented = self.class(class).map_or(&[][..], |c| &c.implements);
+        let implemented = implemented.iter().flat_map(TypeRef::classes);
+        let members = specs.into_iter().flat_map(TypeSpec::classes);
+        members.chain(implemented).collect()
     }
 
     /// `system` et tous ses descendants, parents avant enfants.
-    pub(crate) fn subtree(&self, system: SystemId) -> Vec<SystemId> {
+    pub fn subtree(&self, system: SystemId) -> Vec<SystemId> {
         let mut out = vec![system];
         let mut next = 0;
         while let Some(id) = out.get(next).copied() {

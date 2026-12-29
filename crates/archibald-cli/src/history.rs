@@ -113,7 +113,8 @@ fn short_id(id: Uuid) -> String {
     simple[simple.len() - 8..].to_owned()
 }
 
-/// Accepte l'identifiant complet, ou un début ou une fin (au moins 4 caractères) non ambigus.
+/// Accepte l'identifiant complet, ou un début ou une fin (au moins 4 caractères) non ambigus ; le
+/// début de sa forme courte aussi, la seule que l'on voie.
 fn find_by_id<T: Copy>(
     lang: Lang,
     query: &str,
@@ -129,7 +130,8 @@ fn find_by_id<T: Copy>(
         .into_iter()
         .filter(|(id, _)| {
             let simple = id.simple().to_string();
-            wanted.len() >= 4 && (simple.starts_with(&wanted) || simple.ends_with(&wanted))
+            let ends = simple.starts_with(&wanted) || simple.ends_with(&wanted);
+            wanted.len() >= 4 && (ends || short_id(*id).starts_with(&wanted))
         })
         .collect();
     match matches.as_slice() {
@@ -606,6 +608,21 @@ pub(crate) fn revert_commit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_is_found_by_any_end_and_by_the_start_of_what_is_shown() {
+        let id = Uuid::parse_str("019b6a2e-7c11-7a4d-9f3e-55d0e40c7bcf").expect("uuid");
+        let other = Uuid::parse_str("019b6a2e-7c11-7a4d-9f3e-55d0e40d0000").expect("uuid");
+        let find = |query: &str| find_by_id(Lang::En, query, [(id, 1), (other, 2)]);
+        let whole = id.to_string();
+        assert_eq!(short_id(id), "e40c7bcf");
+        for query in ["e40c", "E40C7B", "e40c7bcf", "7bcf", &whole] {
+            assert_eq!(find(query).ok(), Some(1), "{query}");
+        }
+        for query in ["e40", "ffff", "", "019b6a2e"] {
+            assert!(find(query).is_err(), "{query}");
+        }
+    }
 
     #[test]
     fn times_follow_the_time_zone_and_its_daylight_saving() {

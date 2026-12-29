@@ -53,6 +53,7 @@ impl Shop {
             from,
             to,
             description: text.into(),
+            linked: Vec::new(),
         };
         self.entities.push(dependency.into());
         id
@@ -170,6 +171,16 @@ impl Shop {
             {
                 c.kind = kind;
                 c.comment = comment.into();
+            }
+        }
+    }
+
+    pub fn implements(&mut self, class: ClassId, types: Vec<TypeRef>) {
+        for e in &mut self.entities {
+            if let Entity::Class(c) = e
+                && c.id == class
+            {
+                c.implements.clone_from(&types);
             }
         }
     }
@@ -416,6 +427,39 @@ pub fn gallery() -> (Project, GalleryIds) {
         back_office,
     };
     (s.project(), ids)
+}
+
+/// Une interface, un trait, et ce qui les implémente : de près, de loin et depuis un autre système.
+pub fn contracts() -> Project {
+    let mut s = Shop::empty("Boutique");
+    let root = s.root;
+    let payable = s.class(root, "Payable", (0.0, 0.0), false);
+    s.class_kind(payable, ClassKind::Interface, "");
+    s.method(payable, "montant", &[], external("Montant"));
+    s.method(
+        payable,
+        "payer",
+        &[("moyen", external("Carte"))],
+        external("Reçu"),
+    );
+    let dated = s.class(root, "Daté", (0.0, 260.0), true);
+    s.class_kind(dated, ClassKind::Trait, "");
+    s.attribute(dated, "date", external("Instant"), Passing::Unspecified);
+    s.method(dated, "âge", &[], external("Durée"));
+    let order = s.class(root, "Commande", (460.0, 60.0), false);
+    s.attribute(order, "lignes", external("Ligne"), Passing::Unspecified);
+    let invoice = s.class(root, "Facture", (460.0, 360.0), true);
+    s.class_kind(invoice, ClassKind::Struct, "");
+    s.attribute(
+        invoice,
+        "commande",
+        TypeRef::Class(order),
+        Passing::Unspecified,
+    );
+    s.implements(dated, vec![external("Clone")]);
+    s.implements(order, vec![TypeRef::Class(payable), TypeRef::Class(dated)]);
+    s.implements(invoice, vec![TypeRef::Class(dated), external("Display")]);
+    s.project()
 }
 
 fn external(name: &str) -> TypeRef {

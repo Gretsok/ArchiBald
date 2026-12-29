@@ -177,6 +177,7 @@ expression: "to_json(&x.project, x.server)"
        "x": 5.0,
        "y": 0.0
       },
+      "implements": [],
       "attributes": [],
       "methods": []
      }
@@ -244,6 +245,7 @@ expression: "to_json(&x.project, x.server)"
        {
         "id": "00000000-0000-0000-0000-00000000000a",
         "description": "Encaisse.",
+        "linked": [],
         "to": {
          "id": "00000000-0000-0000-0000-000000000005",
          "path": [

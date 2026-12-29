@@ -5,11 +5,12 @@ use super::InspectorView;
 use crate::{
     action::Action,
     icons::Icon,
-    kinds, rank,
+    kinds::{self, CLASS_KINDS, class_kind_key},
+    rank,
     widgets::{self, ButtonStyle},
 };
 use archibald_core::{
-    Class, ClassKind, HttpMethod, IoDirection, MetadataScope, Project, System, SystemId, SystemKind,
+    Class, HttpMethod, IoDirection, MetadataScope, Project, System, SystemId, SystemKind,
 };
 use archibald_export::path_label;
 use egui::{Id, Ui};
@@ -42,8 +43,6 @@ const FAMILIES: [(Option<&str>, &[SystemKind]); 3] = [
     ),
 ];
 
-const CLASS_KINDS: [ClassKind; 3] = [ClassKind::Class, ClassKind::Struct, ClassKind::Enumeration];
-
 /// Cibles proposées à la fois : le filtre fait le reste.
 const MAX_TARGETS: usize = 8;
 
@@ -60,14 +59,6 @@ pub(super) fn system_kind_key(kind: SystemKind) -> &'static str {
         | SystemKind::Message
         | SystemKind::Notification => kinds::label_key(kind),
         SystemKind::Reference => "inspecting.kind_reference",
-    }
-}
-
-pub(super) fn class_kind_key(kind: ClassKind) -> &'static str {
-    match kind {
-        ClassKind::Class => "common.class",
-        ClassKind::Struct => "inspecting.kind_struct",
-        ClassKind::Enumeration => "inspecting.kind_enumeration",
     }
 }
 
@@ -632,6 +623,7 @@ mod tests {
                     from: other,
                     to: task,
                     description: String::new(),
+                    linked: Vec::new(),
                 }
                 .into(),
             ))

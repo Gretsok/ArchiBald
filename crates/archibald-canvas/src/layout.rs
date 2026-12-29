@@ -108,6 +108,8 @@ const LEAF_DESCRIPTION: TextStyle = style(Face::Sans, Tone::Soft, 12.0, 17.0);
 const HTTP_METHOD: TextStyle = style(Face::Mono, Tone::Ink, 12.0, 20.0);
 /// Valeurs typées d'une entrée ou d'une sortie.
 const IO_VALUES: TextStyle = style(Face::Mono, Tone::Ink, 11.5, 18.0);
+/// « implémente … », sous le nom d'une classe.
+const IMPLEMENTS: TextStyle = style(Face::Sans, Tone::Soft, 11.5, 18.0);
 /// Membres d'une classe.
 const MEMBER: TextStyle = style(Face::Mono, Tone::Soft, 12.0, MEMBER_LINE);
 
@@ -370,6 +372,8 @@ fn icon_and_label(kind: NodeKind) -> Option<(Icon, &'static str)> {
         NodeKind::System(SystemKind::Reference) => (Icon::Reference, "node.kind_reference"),
         NodeKind::Class(ClassKind::Struct) => (Icon::Struct, "node.kind_struct"),
         NodeKind::Class(ClassKind::Enumeration) => (Icon::Enum, "node.kind_enum"),
+        NodeKind::Class(ClassKind::Interface) => (Icon::Interface, "node.kind_interface"),
+        NodeKind::Class(ClassKind::Trait) => (Icon::Trait, "node.kind_trait"),
     })
 }
 
@@ -909,9 +913,11 @@ fn layout_class(
             comment: attribute.comment,
         }
     });
-    let mut sections = vec![(attributes.collect::<Vec<_>>(), body.attributes_exhaustive)];
-    // Une structure ou une énumération n'a pas de comportement propre.
-    if body.kind == ClassKind::Class {
+    let mut sections = Vec::new();
+    if body.shows_attributes() {
+        sections.push((attributes.collect::<Vec<_>>(), body.attributes_exhaustive));
+    }
+    if body.shows_methods() {
         let mut methods = Vec::new();
         for method in &body.methods {
             push_method_rows(method, lang, limit, m, &mut methods);
@@ -927,6 +933,8 @@ fn layout_class(
     for row in sections.iter().flat_map(|(rows, _)| rows) {
         widest = widest.max(spans_width(&row.spans, MEMBER.size, m) + row.comment_width());
     }
+    let implements = implements_spans(body, lang);
+    widest = widest.max(spans_width(&implements, IMPLEMENTS.size, m));
     // Deux unités de jeu : l'avance des caractères varie un peu selon la taille dessinée.
     let width = snap_up((widest + 2.0 * CLASS_PAD + 2.0).clamp(CLASS_WIDTH.0, CLASS_WIDTH.1));
     let inner = width - 2.0 * CLASS_PAD;
@@ -943,6 +951,14 @@ fn layout_class(
     let room = (inner - lead - label_width).max(inner * 0.4);
     card.elided_text(&node.name, CLASS_NAME, room);
     card.x = CLASS_PAD;
+    if !implements.is_empty() {
+        // La flèche de ce qu'elle implémente part de cette ligne.
+        let middle = card.y + IMPLEMENTS.line / 2.0;
+        card.layout.anchors.push((node.id.into(), middle));
+        let (spans, cut) = elide_spans(implements, IMPLEMENTS.size, inner, card.measure);
+        card.layout.elided |= cut;
+        card.spans(spans, IMPLEMENTS.size, IMPLEMENTS.line);
+    }
     if !node.description.is_empty() {
         let description = style(Face::Sans, Tone::Soft, 12.0, 16.0);
         card.wrapped_text(&node.description, description, inner, 2);
@@ -970,6 +986,17 @@ fn layout_class(
     }
     card.layout.size = vec2(width, height);
     card.layout
+}
+
+/// `implémente Payable, Daté` ; rien si elle n'implémente rien.
+fn implements_spans(body: &ClassBody, lang: Lang) -> Vec<Span> {
+    if body.implements.is_empty() {
+        return Vec::new();
+    }
+    let label = format!("{} ", lang.tr(body.implements_key()));
+    let mut spans = vec![Span::new(label, IMPLEMENTS.face, IMPLEMENTS.tone)];
+    push_type_pieces(&body.implements, &mut spans);
+    spans
 }
 
 /// Ligne d'une classe : un attribut, une signature, ou un paramètre d'une signature trop longue.
@@ -1001,7 +1028,11 @@ fn push_variant(variant: &TypedMember, out: &mut Vec<Span>) {
 }
 
 fn push_type(member: &TypedMember, out: &mut Vec<Span>) {
-    for (text, is_class) in &member.ty {
+    push_type_pieces(&member.ty, out);
+}
+
+fn push_type_pieces(pieces: &[(String, bool)], out: &mut Vec<Span>) {
+    for (text, is_class) in pieces {
         let tone = if *is_class {
             Tone::ProjectType
         } else {

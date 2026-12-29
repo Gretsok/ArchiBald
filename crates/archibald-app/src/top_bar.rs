@@ -32,6 +32,19 @@ const INSET: f32 = 3.0;
 const SEPARATOR: f32 = 16.0;
 const MORE: f32 = 30.0;
 
+/// Un outil de la barre : icône, nom, raccourci, s'il sert en ce moment, et ce qu'il fait.
+type Tool = (Icon, &'static str, &'static str, bool, Action);
+
+/// Combien d'outils gardent leur bouton : les autres passent dans le menu « … », plutôt que de
+/// pousser « Nouveau système » hors de la fenêtre.
+fn tools_on_the_bar(width: f32) -> usize {
+    match width {
+        w if w < 460.0 => 0,
+        w if w < 640.0 => 2,
+        _ => usize::MAX,
+    }
+}
+
 pub struct TopBar<'a> {
     pub session: &'a Session,
     /// Le projet que montre le graphe.
@@ -60,7 +73,8 @@ impl TopBar<'_> {
         // Les libellés disparaissent avant que le fil d'Ariane ne devienne illisible.
         let compact = rect.width() < 980.0;
         // Largeur des actions mesurée à l'image précédente : elle dépend de la langue.
-        let id = ui.scope_id().with(("actions_width", compact));
+        let on_the_bar = tools_on_the_bar(rect.width());
+        let id = ui.scope_id().with(("actions_width", compact, on_the_bar));
         let width: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(300.0);
         let (crumbs, actions) = inner.split_left_right_at_x(inner.right() - width);
         let crumbs = crumbs.with_max_x(crumbs.right() - 16.0);
@@ -80,7 +94,7 @@ impl TopBar<'_> {
         });
         ui.scope_builder(UiBuilder::new().max_rect(actions).layout(layout), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            self.show_actions(ui, palette, compact, out);
+            self.show_actions(ui, palette, (compact, on_the_bar), out);
             let used = ui.min_rect().right() - actions.left();
             if (used - width).abs() > 0.5 {
                 ui.data_mut(|d| d.insert_temp(id, used));
@@ -210,25 +224,8 @@ impl TopBar<'_> {
         response.on_hover_text(shortcut).clicked()
     }
 
-    fn show_actions(&self, ui: &mut Ui, palette: &Palette, compact: bool, out: &mut Vec<Action>) {
-        let tr = |key| self.lang.tr(key);
-        // Dans une transaction, l'action principale est de la relire.
-        let look = if self.session.transaction().is_some() {
-            ButtonStyle::Outline
-        } else {
-            ButtonStyle::Accent
-        };
-        let names = ("bar.new_system", "keys.new_system");
-        if self.action_button(ui, compact, (look, Icon::System), names) {
-            out.push(Action::NewSystem);
-        }
-        let names = ("bar.new_class", "keys.new_class");
-        if self.action_button(ui, compact, (ButtonStyle::Outline, Icon::Class), names) {
-            out.push(Action::NewClass);
-        }
-        self.new_node_menu(ui, out);
-        separator(ui, palette);
-        for (icon, name, shortcut, enabled, action) in [
+    fn tools(&self) -> [Tool; 5] {
+        [
             (
                 Icon::Undo,
                 "bar.undo",
@@ -257,7 +254,41 @@ impl TopBar<'_> {
                 true,
                 Action::ShowBoundary,
             ),
-        ] {
+            (
+                Icon::Struct,
+                "models.title",
+                "models.keys",
+                true,
+                Action::ShowModels,
+            ),
+        ]
+    }
+
+    fn show_actions(
+        &self,
+        ui: &mut Ui,
+        palette: &Palette,
+        (compact, on_the_bar): (bool, usize),
+        out: &mut Vec<Action>,
+    ) {
+        let tr = |key| self.lang.tr(key);
+        // Dans une transaction, l'action principale est de la relire.
+        let look = if self.session.transaction().is_some() {
+            ButtonStyle::Outline
+        } else {
+            ButtonStyle::Accent
+        };
+        let names = ("bar.new_system", "keys.new_system");
+        if self.action_button(ui, compact, (look, Icon::System), names) {
+            out.push(Action::NewSystem);
+        }
+        let names = ("bar.new_class", "keys.new_class");
+        if self.action_button(ui, compact, (ButtonStyle::Outline, Icon::Class), names) {
+            out.push(Action::NewClass);
+        }
+        self.new_node_menu(ui, out);
+        separator(ui, palette);
+        for (icon, name, shortcut, enabled, action) in self.tools().into_iter().take(on_the_bar) {
             let name = format!(
                 "{} ({})",
                 tr(name),
@@ -270,7 +301,9 @@ impl TopBar<'_> {
                 out.push(action);
             }
         }
-        separator(ui, palette);
+        if on_the_bar > 0 {
+            separator(ui, palette);
+        }
         self.refresh_button(ui, palette, compact, out);
         let names = ("bar.export", "keys.export");
         if self.action_button(ui, compact, (ButtonStyle::Ink, Icon::Export), names) {
@@ -284,7 +317,12 @@ impl TopBar<'_> {
         if widgets::icon_button(ui, Icon::Inspector, tr(inspector)).clicked() {
             out.push(Action::ToggleInspector);
         }
-        widgets::more_menu(ui, tr("bar.more"), |ui| self.show_more_menu(ui, out));
+        widgets::more_menu(ui, tr("bar.more"), |ui| {
+            // Une petite fenêtre y range aussi ses outils : la liste défile au lieu d'en sortir.
+            let room = ui.ctx().content_rect().height() - 90.0;
+            let list = egui::ScrollArea::vertical().max_height(room.max(120.0));
+            list.show(ui, |ui| self.show_more_menu(ui, on_the_bar, out));
+        });
     }
 
     /// Les autres genres de nœuds permis dans le graphe ouvert : la liste, l'ordre et les mots du
@@ -371,8 +409,19 @@ impl TopBar<'_> {
         }
     }
 
-    fn show_more_menu(&self, ui: &mut Ui, out: &mut Vec<Action>) {
+    fn show_more_menu(&self, ui: &mut Ui, on_the_bar: usize, out: &mut Vec<Action>) {
         let tr = |key| self.lang.tr(key);
+        let tools = self.tools();
+        let hidden = tools.into_iter().skip(on_the_bar);
+        if hidden.len() > 0 {
+            for (_, name, shortcut, enabled, action) in hidden {
+                let shortcut = shortcut_text(ui.ctx(), self.lang, shortcut);
+                if widgets::menu_item(ui, tr(name), Some(&shortcut), enabled) {
+                    out.push(action);
+                }
+            }
+            ui.separator();
+        }
         if widgets::menu_item(ui, tr("bar.project_settings"), None, true) {
             out.push(Action::Reveal(EntityId::System(
                 self.session.project().root(),
@@ -567,5 +616,8 @@ pub fn show_preferences_menu(
     });
     if versions && widgets::menu_item(ui, lang.tr("versions.menu"), None, true) {
         out.push(Action::ShowVersions);
+    }
+    if widgets::menu_item(ui, lang.tr("crash.menu"), None, true) {
+        out.push(Action::ShowJournals);
     }
 }

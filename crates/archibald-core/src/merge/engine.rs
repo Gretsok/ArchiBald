@@ -135,6 +135,7 @@ impl<'a> MergeSolver<'a> {
             self.check_dependencies(&result);
             self.check_metadata(&result);
             self.check_kinds(&result);
+            self.check_implementations(&result);
             if !self.progressed {
                 return result;
             }
@@ -257,15 +258,36 @@ impl<'a> MergeSolver<'a> {
         }
         for (id, classes) in &self.detached_types {
             if let Some(mut entity) = result.entity(*id) {
-                if let Some(spec) = entity.type_spec_mut() {
-                    for (class, name) in classes {
-                        spec.ty = spec.ty.with_class_as_external(*class, name);
-                    }
+                for (class, name) in classes {
+                    entity.detach_class(*class, name);
                 }
                 result.apply_change(&Change::created(entity));
             }
         }
+        self.unlink_missing_elements(&mut result);
         result
+    }
+
+    /// Un élément qui n'est plus là n'est lié à aucune dépendance : cela ne mérite pas une question.
+    fn unlink_missing_elements(&self, result: &mut Project) {
+        let changed = self.changes.keys().filter_map(|id| match id {
+            EntityId::Dependency(id) => Some(*id),
+            _ => None,
+        });
+        let gone = self.changes.keys().chain(&self.cascade_deleted);
+        let of_gone = gone.filter(|id| !result.contains(**id));
+        let of_gone = of_gone.flat_map(|id| result.linked_by(*id));
+        let suspects: BTreeSet<_> = changed.chain(of_gone).collect();
+        for id in suspects {
+            let Some(mut dependency) = result.dependency(id).cloned() else {
+                continue;
+            };
+            let before = dependency.linked.len();
+            dependency.linked.retain(|id| result.contains(*id));
+            if dependency.linked.len() < before {
+                result.apply_change(&Change::created(dependency));
+            }
+        }
     }
 
     fn merged_state(
@@ -350,10 +372,10 @@ impl<'a> MergeSolver<'a> {
         incoming: &Entity,
     ) -> Entity {
         let mut incoming = incoming.clone();
-        let Some(old) = before.and_then(Entity::type_spec) else {
+        let Some(old) = before.filter(|b| !b.types().is_empty()) else {
             return incoming;
         };
-        let deleted: Vec<_> = (old.classes().into_iter())
+        let deleted: Vec<_> = (old.typed_classes().into_iter())
             .filter_map(|class| {
                 let deletion = self.changes.get(&EntityId::Class(class));
                 let deletion = deletion.filter(|c| c.after.is_none())?;
@@ -363,20 +385,19 @@ impl<'a> MergeSolver<'a> {
         if deleted.is_empty() {
             return incoming;
         }
-        let detached = (deleted.iter()).fold(old.ty.clone(), |ty, (class, name)| {
-            ty.with_class_as_external(*class, name)
-        });
+        let mut detached = old.clone();
+        for (class, name) in &deleted {
+            detached.detach_class(*class, name);
+        }
         let kept = |class: ClassId| {
             let id = EntityId::Class(class);
             self.target.entity(id).is_some() && !self.actually_deletes(id)
         };
-        let obsolete = current.type_spec().is_some_and(|s| s.ty != old.ty)
-            || deleted.iter().any(|(class, _)| kept(*class));
-        if let Some(new) = incoming.type_spec_mut()
-            && obsolete
-            && new.ty == detached
-        {
-            new.ty = old.ty.clone();
+        let obsolete =
+            current.types() != old.types() || deleted.iter().any(|(class, _)| kept(*class));
+        // Même longueur dès que les deux listes sont égales.
+        if obsolete && incoming.types() == detached.types() {
+            incoming.types_mut().clone_from_slice(old.types());
         }
         incoming
     }
@@ -756,6 +777,33 @@ impl<'a> MergeSolver<'a> {
         }
     }
 
+    /// Chaque côté peut être correct et leur réunion former une boucle.
+    fn check_implementations(&mut self, result: &Project) {
+        let changed: Vec<_> = (self.changes.keys())
+            .filter_map(|id| match id {
+                EntityId::Class(id) if self.changes_implementations(result, *id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for class in changed {
+            let Some(classes) = result.implementation_loop(class) else {
+                continue;
+            };
+            let mut guilty: Vec<_> = (classes.into_iter())
+                .filter(|id| self.changes_implementations(result, *id))
+                .map(EntityId::Class)
+                .collect();
+            guilty.sort_unstable();
+            self.report_or_drop_one_of(&guilty, CommandError::SelfImplementation);
+        }
+    }
+
+    fn changes_implementations(&self, result: &Project, class: ClassId) -> bool {
+        let implements = |project: &Project| project.class(class).map(|c| c.implements.clone());
+        self.has_active_change(EntityId::Class(class))
+            && implements(result) != implements(self.target)
+    }
+
     // --- Résultat ---
 
     fn merge_duplicate_dependencies(&self, result: &mut Project) {
@@ -764,8 +812,14 @@ impl<'a> MergeSolver<'a> {
             let kept = result.dependency(*kept).cloned();
             if let (Some(extra), Some(mut kept)) = (extra, kept) {
                 result.apply_change(&Change::deleted(extra.clone()));
+                let before = kept.clone();
                 if kept.description.trim().is_empty() {
                     kept.description = extra.description;
+                }
+                let known = kept.linked.clone();
+                let more = extra.linked.into_iter().filter(|id| !known.contains(id));
+                kept.linked.extend(more);
+                if kept != before {
                     result.apply_change(&Change::created(kept));
                 }
             }
@@ -779,6 +833,12 @@ impl<'a> MergeSolver<'a> {
         touched.extend(self.detached_types.keys());
         let kept = self.duplicates.values();
         touched.extend(kept.map(|id| EntityId::Dependency(*id)));
+        let gone: Vec<_> = (touched.iter().copied())
+            .filter(|id| !result.contains(*id))
+            .collect();
+        for id in gone {
+            touched.extend(self.target.linked_by(id).map(EntityId::Dependency));
+        }
         let changes = touched
             .into_iter()
             .map(|id| Change {

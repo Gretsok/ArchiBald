@@ -13,7 +13,7 @@ use crate::sql::{Connection, Dialect, Result, corrupt};
 /// plus anciennes comprendraient mal ajoute une migration, même s'il ne touche à aucune table (une
 /// nouvelle valeur dans une colonne `TEXT`, une règle qui change le sens d'un champ) ; elle ne fait
 /// alors que monter le numéro. Un correctif n'en ajoute jamais.
-pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6];
+pub(crate) const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7];
 
 pub(crate) const CURRENT_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -31,6 +31,7 @@ pub(crate) const NODE_KINDS_SINCE: i64 = 5;
 /// format. Toute migration qui ajoute une colonne lue par `repo.rs` ajoute sa ligne ici.
 pub(crate) fn column_since(table: &str, column: &str) -> (i64, &'static str) {
     match (table, column) {
+        ("classes", "implements") | ("dependencies", "linked") => (7, "'[]'"),
         ("systems", "destination") => (6, "''"),
         ("systems", "kind") => (5, "'standard'"),
         ("systems", "http_method") => (5, "'unspecified'"),
@@ -360,6 +361,24 @@ ALTER TABLE systems DROP COLUMN kind_v5;
 ALTER TABLE systems ADD COLUMN destination TEXT NOT NULL DEFAULT '';
 
 UPDATE schema_version SET version = 6;
+";
+
+/// Interfaces et traits, ce qu'une classe implémente, et les éléments liés à la main à une
+/// dépendance. Ces deux listes sont en JSON : courtes, toujours lues et écrites en entier. Rien n'y
+/// garantit qu'un élément cité existe encore : `repo.rs` oublie les absents à la lecture.
+///
+/// Depuis ce format aussi, la copie du projet au départ d'une transaction est compressée
+/// (`packed.rs`), ce que les versions précédentes ne savent pas lire.
+const V7: &str = "
+ALTER TABLE classes RENAME COLUMN kind TO kind_v6;
+ALTER TABLE classes ADD COLUMN kind TEXT NOT NULL DEFAULT 'class'
+    CHECK (kind IN ('class', 'struct', 'enumeration', 'interface', 'trait'));
+UPDATE classes SET kind = kind_v6;
+ALTER TABLE classes DROP COLUMN kind_v6;
+ALTER TABLE classes ADD COLUMN implements TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE dependencies ADD COLUMN linked TEXT NOT NULL DEFAULT '[]';
+
+UPDATE schema_version SET version = 7;
 ";
 
 /// La base contient-elle un projet ArchiBald (table `schema_version`) ?

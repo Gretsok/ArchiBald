@@ -455,6 +455,7 @@ fn a_line_names_a_link_by_its_ends_even_once_deleted() {
         from: a.id,
         to: b.id,
         description: String::new(),
+        linked: Vec::new(),
     };
     let full = with(
         &empty,

@@ -760,3 +760,78 @@ fn inputs_merge_like_parameters() {
     let merged = b.merged(&[]);
     assert_eq!(merged.all_io_values().count(), 0);
 }
+
+// --- Listes réunies ---
+
+fn implement(f: &Fixture, id: ClassId, types: &[TypeRef]) -> Command {
+    let mut class = f.project().class(id).expect("classe").clone();
+    class.implements = types.to_vec();
+    Command::Update(class.into())
+}
+
+#[test]
+fn interfaces_added_on_both_sides_are_all_kept() {
+    let mut f = Fixture::new();
+    let class = f.class(f.root, "Panier");
+    let [a, b, c] = ["A", "B", "C"].map(|name| TypeRef::Class(f.class(f.root, name)));
+    f.run(implement(&f, class, std::slice::from_ref(&a)));
+    let mut w = Branches::new(&f);
+    let ours = implement(&f, class, &[a.clone(), b.clone()]);
+    w.target.run(ours);
+    w.incoming(implement(&f, class, std::slice::from_ref(&c)));
+    // Chaque ajout reste, et le retrait aussi.
+    let merged = w.merged(&[]);
+    assert_eq!(merged.class(class).unwrap().implements, [b, c]);
+}
+
+#[test]
+fn an_interface_deleted_on_one_side_leaves_its_name_on_the_other() {
+    let mut f = Fixture::new();
+    let class = f.class(f.root, "Panier");
+    let payable = f.class(f.root, "Payable");
+    let mut w = Branches::new(&f);
+    let ours = implement(&f, class, &[TypeRef::Class(payable)]);
+    w.target.run(ours);
+    w.incoming(delete(EntityId::Class(payable)));
+    let merged = w.merged(&[(EntityId::Class(payable), TAKE)]);
+    let name = TypeRef::External("Payable".into());
+    assert_eq!(merged.class(class).unwrap().implements, [name]);
+    let kept = w.merged(&[(EntityId::Class(payable), KEEP)]);
+    assert!(kept.is_valid() && kept.class(payable).is_some());
+}
+
+#[test]
+fn elements_linked_on_both_sides_are_kept_unless_deleted() {
+    let mut f = Fixture::new();
+    let a = f.system(f.root, "A");
+    let b = f.system(f.root, "B");
+    let [one, two, three] = ["1", "2", "3"].map(|name| EntityId::System(f.system(b, name)));
+    let id = f.dependency(a, b);
+    let mut w = Branches::new(&f);
+    let link = |elements: &[EntityId]| {
+        let mut dependency = f.project().dependency(id).unwrap().clone();
+        dependency.linked = elements.to_vec();
+        Command::Update(dependency.into())
+    };
+    w.target.run(link(&[one, two]));
+    w.incoming(link(&[three]));
+    w.incoming(delete(two));
+    let merged = w.merged(&[]);
+    assert!(merged.is_valid());
+    assert_eq!(merged.dependency(id).unwrap().linked, [one, three]);
+}
+
+#[test]
+fn a_loop_of_interfaces_made_by_both_sides_is_a_conflict() {
+    let mut f = Fixture::new();
+    let a = f.class(f.root, "A");
+    let b = f.class(f.root, "B");
+    let mut w = Branches::new(&f);
+    let ours = implement(&f, a, &[TypeRef::Class(b)]);
+    w.target.run(ours);
+    w.incoming(implement(&f, b, &[TypeRef::Class(a)]));
+    let id = EntityId::Class(b);
+    let invalid = ConflictKind::Invalid(CommandError::SelfImplementation);
+    assert_eq!(w.conflicts(), [(id, invalid)]);
+    assert_eq!(w.merged(&[(id, KEEP)]), *w.target.project());
+}

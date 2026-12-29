@@ -6,6 +6,56 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+### Ajouts
+
+- **ArchiBald garde un journal, et vous prévient après un plantage.** Au lancement suivant, une
+  fenêtre dit ce qui s'est passé, montre le journal et propose de signaler le problème sur GitHub
+  avec la version et l'endroit déjà remplis. Rien n'est envoyé sans vous, et le journal reste sur
+  votre ordinateur. « Journaux de l'application », dans le menu « … », ouvre leur dossier.
+- **Tous vos modèles de données dans une fenêtre.** Ctrl+Maj+D, ou le bouton « { } » de la barre du
+  haut, liste les classes, structures, énumérations, interfaces et traits du projet, rangés par
+  système. On y cherche par nom, par attribut ou par genre, et on lit à côté ce que contient chacun
+  et qui l'utilise.
+- **Interfaces et traits.** Ajoutez-en comme une classe, puis dites dans « Implémente » quelles classes
+  les suivent. Une flèche en pointillé le montre sur le graphe, et l'export le précise à l'IA.
+- **Une dépendance peut citer ce qu'elle met en jeu.** Dans ses détails, reliez-la aux actions,
+  attributs et méthodes concernés. ArchiBald y montre aussi ceux qu'il trouve lui-même dans le contenu
+  des deux systèmes.
+
+### Changements
+
+- **Les projets enregistrés changent de format** pour accueillir ces nouveautés. ArchiBald vous le
+  demande à l'ouverture et peut garder une copie. Une version plus ancienne n'ouvrira plus un projet
+  converti.
+- **L'IA décrit mieux ce que fait votre projet.** Elle sait maintenant ce que représente chaque
+  genre de nœud. Ce que fait un système devient des actions, avec des entrées et des sorties typées
+  par vos structures de données, au lieu d'un texte sur les dépendances. ArchiBald relit son travail
+  et lui signale ce qui manque.
+- **L'IA ouvre ArchiBald dès qu'elle s'en sert**, même pour seulement lire votre projet, et plus
+  seulement avant sa première modification.
+- **Les actions créées par une IA se lisent de gauche à droite**, dans l'ordre où elles se déroulent.
+- **ArchiBald dessine avec la carte graphique la plus économe.** Sur un portable qui en a deux, il
+  réveillait la plus puissante pour rien et prenait plus de mémoire.
+
+### Corrections
+
+- **Une image que le système refuse d'afficher est redemandée aussitôt.** La fenêtre pouvait garder une
+  image vide ou ancienne jusqu'au prochain mouvement, surtout quand elle n'était pas au premier plan.
+- **Une IA peut de nouveau modifier un très gros projet.** Au-delà d'environ 25 000 nœuds, ouvrir
+  une transaction échouait. Les transactions prennent aussi beaucoup moins de place dans le fichier.
+- **Un gros projet prend environ deux fois moins de mémoire**, surtout pendant qu'une IA y travaille.
+- **L'IA se repère dans un très gros projet.** Elle recevait tout d'un coup, bien plus qu'elle ne peut
+  lire. ArchiBald lui en montre maintenant une vue qui tient, et lui dit où regarder ensuite.
+- **Un nom en arabe, en chinois ou en emojis ne déborde plus de sa carte** quand aucune police
+  installée ne sait le dessiner.
+- **Dans une petite fenêtre, les boutons de « Exporter pour l'IA » restent visibles.**
+- **Dans une petite fenêtre agrandie, « Nouveau système » ne sort plus de l'écran.** Les boutons qui
+  n'ont plus la place sont dans le menu « … ».
+- **`archibald-cli` accepte le début d'un identifiant de commit ou de transaction**, comme Git. Il ne
+  reconnaissait que la fin de celui qu'il affiche.
+- **L'IA lit toutes ses consignes.** Claude Code en coupait la fin, dont la partie sur les
+  transactions et l'ouverture de l'application.
+
 ## [0.4.0] - 2026-12-27
 
 ### Ajouts

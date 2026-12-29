@@ -10,6 +10,7 @@
 mod history;
 mod meta;
 mod open_projects;
+mod packed;
 mod rebase;
 mod repo;
 mod schema;
@@ -953,6 +954,7 @@ mod tests {
             from: a.id,
             to: b.id,
             description: "A utilise B".into(),
+            linked: Vec::new(),
         };
         let entities: Vec<Entity> = vec![
             a.clone().into(),

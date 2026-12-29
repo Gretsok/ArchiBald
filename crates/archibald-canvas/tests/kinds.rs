@@ -5,7 +5,7 @@ mod common;
 
 use archibald_canvas::{CanvasEvent, NewNode, creatable_nodes};
 use archibald_core::*;
-use common::{GalleryIds, Host, TestApp, exits, gallery, harness};
+use common::{GalleryIds, Host, TestApp, contracts, exits, gallery, harness};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Theme};
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -66,6 +66,19 @@ fn every_node_says_its_kind_to_a_screen_reader() {
         "{status}"
     );
     assert!(label(&h, "Classe Panier").contains("méthode"));
+}
+
+#[test]
+fn interfaces_and_traits_say_what_they_are_and_who_implements_them() {
+    let mut h = harness(Host::new(contracts()), (1000.0, 640.0), Theme::Light);
+    h.run();
+    let payable = label(&h, "Interface Payable");
+    // Une interface sans attribut n'en parle pas.
+    assert!(payable.contains("2 méthodes") && !payable.contains("attribut"));
+    let dated = label(&h, "Trait Daté");
+    assert!(dated.contains("étend Clone") && dated.contains("1 attribut"));
+    let order = label(&h, "Classe Commande");
+    assert!(order.contains("implémente Payable, Daté"), "{order}");
 }
 
 #[test]

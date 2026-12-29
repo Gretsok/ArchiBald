@@ -50,6 +50,10 @@ pub enum Field {
     Destination,
     /// Entrée ou sortie.
     Direction,
+    /// Interfaces et traits d'une classe, réunis des deux côtés.
+    Implements,
+    /// Éléments liés à une dépendance, réunis des deux côtés.
+    Linked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

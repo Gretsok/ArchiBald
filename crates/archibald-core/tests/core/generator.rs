@@ -15,7 +15,7 @@ pub struct Step {
 }
 
 pub fn step() -> impl Strategy<Value = Step> {
-    (0u8..22, 0usize..64, 0usize..64, 0usize..64).prop_map(|(kind, a, b, c)| Step { kind, a, b, c })
+    (0u8..25, 0usize..64, 0usize..64, 0usize..64).prop_map(|(kind, a, b, c)| Step { kind, a, b, c })
 }
 
 /// Identifiants prévisibles, pour que proptest puisse réduire un échec.
@@ -128,6 +128,7 @@ pub fn resolve(step: &Step, p: &Project, ids: &mut Ids) -> Option<Command> {
             from: system(a)?,
             to: system(b)?,
             description,
+            linked: Vec::new(),
         }
         .into(),
         10 => {
@@ -240,6 +241,27 @@ fn resolve_change(step: &Step, p: &Project) -> Option<Command> {
             }
             Command::Update(e)
         }
+        21 | 22 => {
+            let mut k = p.class(class(a)?)?.clone();
+            let outside = TypeRef::External("Clone".into());
+            k.implements = match c % 4 {
+                0 => Vec::new(),
+                1 => vec![TypeRef::Class(class(b)?)],
+                2 => vec![outside, TypeRef::Class(class(b)?)],
+                _ => vec![TypeRef::Class(class(b)?), TypeRef::Class(class(c)?)],
+            };
+            k.kind = [ClassKind::Class, ClassKind::Interface, ClassKind::Trait][b % 3];
+            Command::Update(k.into())
+        }
+        23 => {
+            let mut d = pick(p.dependencies().cloned(), a)?;
+            let attribute = pick(p.attributes().map(|x| EntityId::Attribute(x.id)), b);
+            let method = pick(p.methods().map(|x| EntityId::Method(x.id)), c);
+            let node = system(b + c).map(EntityId::System);
+            let linked = [attribute, method, node].into_iter().flatten();
+            d.linked = linked.take(c % 4).collect();
+            Command::Update(d.into())
+        }
         _ => {
             let to = Position::new(b as f32, c as f32);
             Command::MoveNodes(vec![
@@ -275,9 +297,15 @@ pub fn check_integrity(p: &Project) {
             Entity::Dependency(d) => {
                 assert!(!p.is_ancestor_or_self(d.from, d.to));
                 assert!(!p.is_ancestor_or_self(d.to, d.from));
-                vec![EntityId::System(d.from), EntityId::System(d.to)]
+                let ends = [EntityId::System(d.from), EntityId::System(d.to)];
+                ends.into_iter().chain(d.linked.iter().copied()).collect()
             }
-            Entity::Class(c) => vec![EntityId::System(c.system)],
+            Entity::Class(c) => {
+                let implemented = c.implements.iter().flat_map(TypeRef::classes);
+                let implemented: Vec<_> = implemented.map(EntityId::Class).collect();
+                assert!(!implemented.contains(&entity.id()));
+                [vec![EntityId::System(c.system)], implemented].concat()
+            }
             Entity::Attribute(a) => vec![EntityId::Class(a.class)],
             Entity::Method(m) => vec![EntityId::Class(m.class)],
             Entity::Parameter(x) => vec![EntityId::Method(x.method)],

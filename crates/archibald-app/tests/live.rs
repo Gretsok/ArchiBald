@@ -297,6 +297,7 @@ fn other_requests_act_on_the_real_project() {
         Action::ShowExport,
         Action::ShowHistory,
         Action::ShowBoundary,
+        Action::ShowModels,
         Action::AskNewTransaction,
     ] {
         let mut app = App::shop(options());
@@ -712,10 +713,14 @@ fn project_with_everything() -> Project {
     }
     add(link(shop.id, office.id).into());
     let mut classes = Vec::new();
-    for (i, kind) in [ClassKind::Class, ClassKind::Struct, ClassKind::Enumeration]
-        .into_iter()
-        .enumerate()
-    {
+    let kinds = [
+        ClassKind::Class,
+        ClassKind::Struct,
+        ClassKind::Enumeration,
+        ClassKind::Interface,
+        ClassKind::Trait,
+    ];
+    for (i, kind) in kinds.into_iter().enumerate() {
         let at = Position::new(300.0 * i as f32, 400.0);
         let mut class = Class::new(shop.id, format!("{kind:?}"), at);
         class.kind = kind;
@@ -723,7 +728,7 @@ fn project_with_everything() -> Project {
         add(class.into());
     }
     // Un type imbriqué qui vise une classe racontée plus tard.
-    let last = TypeRef::Class(classes[2]);
+    let last = TypeRef::Class(classes[4]);
     let list = TypeRef::List(Box::new(last));
     let map = TypeRef::Map(Box::new(TypeRef::External("Id".into())), Box::new(list));
     let spec = TypeSpec {
@@ -819,6 +824,7 @@ fn link(from: SystemId, to: SystemId) -> Dependency {
         from,
         to,
         description: String::new(),
+        linked: Vec::new(),
     }
 }
 

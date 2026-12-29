@@ -34,6 +34,7 @@ fn fixture(extra: impl FnOnce(&Project, &mut Vec<Entity>)) -> Fixture {
             from: catalog.id,
             to: billing.id,
             description: "prix".into(),
+            linked: Vec::new(),
         }
         .into(),
         Class::new(billing.id, "Monnaie", Position::default()).into(),

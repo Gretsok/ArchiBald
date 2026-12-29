@@ -28,6 +28,7 @@ impl Builder {
             from,
             to,
             description: description.into(),
+            linked: Vec::new(),
         });
     }
 

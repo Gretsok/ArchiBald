@@ -7,7 +7,7 @@ use crate::{
     },
     plan::explain_command_error,
     refs::{Kind, kind_label, owner_of, path_of, uuid_of},
-    view::entity_json,
+    view::{MOST_LISTED, entity_json},
 };
 use archibald_core::*;
 use serde_json::{Map, Value, json};
@@ -57,6 +57,8 @@ fn field_name(id: EntityId, field: Field) -> &'static str {
         Field::Route => "route",
         Field::Destination => "destination",
         Field::Direction => "direction",
+        Field::Implements => "implements",
+        Field::Linked => "linked",
     }
 }
 
@@ -94,6 +96,10 @@ fn field_values(names: NameSources, entity: &Entity) -> Vec<(Field, Value)> {
             (Field::Comment, json!(e.comment)),
             (Field::Links, links_json(&e.links)),
             (Field::Owner, system(e.system)),
+            (
+                Field::Implements,
+                e.implements.iter().map(|ty| type_json(names, ty)).collect(),
+            ),
             (Field::AttributesExhaustive, json!(e.attributes_exhaustive)),
             (Field::MethodsExhaustive, json!(e.methods_exhaustive)),
             (Field::Position, position(e.position)),
@@ -123,6 +129,13 @@ fn field_values(names: NameSources, entity: &Entity) -> Vec<(Field, Value)> {
             (Field::From, system(e.from)),
             (Field::To, system(e.to)),
             (Field::Description, json!(e.description)),
+            (
+                Field::Linked,
+                e.linked
+                    .iter()
+                    .map(|id| json!(path_in(names, *id)))
+                    .collect(),
+            ),
         ],
         Entity::Attribute(Attribute {
             name,
@@ -258,7 +271,18 @@ pub fn changes_json(names: NameSources, changes: &ChangeSet) -> Value {
             _ => deleted.push(entry),
         }
     }
-    json!({ "added": added, "modified": modified, "deleted": deleted, "moved_on_screen": moved })
+    let mut hidden = 0;
+    for list in [&mut added, &mut modified, &mut deleted] {
+        hidden += list.len().saturating_sub(MOST_LISTED);
+        list.truncate(MOST_LISTED);
+    }
+    let mut report = json!({
+        "added": added, "modified": modified, "deleted": deleted, "moved_on_screen": moved
+    });
+    if hidden > 0 {
+        report["not_shown"] = hidden.into();
+    }
+    report
 }
 
 /// Champs dont la valeur a changé, avant et après, sans la position à l'écran.
@@ -432,6 +456,27 @@ mod tests {
             json!({"system": {"before": "Billing", "after": "Catalog/Common"}})
         );
         assert_eq!(json["moved_on_screen"], 1);
+    }
+
+    #[test]
+    fn a_huge_change_is_counted_rather_than_listed() {
+        let p = shop();
+        let new = |i| {
+            Change::created(System::new(
+                Some(p.root()),
+                format!("S{i}"),
+                Position::default(),
+            ))
+        };
+        let set = ChangeSet((0..MOST_LISTED + 7).map(new).collect());
+        let json = changes_json(&[&p], &set);
+        assert_eq!(json["added"].as_array().unwrap().len(), MOST_LISTED);
+        assert_eq!(json["not_shown"], 7);
+        assert!(
+            changes_json(&[&p], &ChangeSet::default())
+                .get("not_shown")
+                .is_none()
+        );
     }
 
     #[test]

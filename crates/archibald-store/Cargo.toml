@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 archibald-core.workspace = true
+base64.workspace = true
+flate2.workspace = true
 native-tls.workspace = true
 postgres.workspace = true
 postgres-native-tls.workspace = true

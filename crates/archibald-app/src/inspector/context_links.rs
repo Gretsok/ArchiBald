@@ -4,6 +4,7 @@
 use super::{InspectorView, ListEdit};
 use crate::{
     draft::{EditedProperty, FieldKey, with_links},
+    files,
     icons::Icon,
     text_field::{Field, Label},
     widgets::{self, ButtonStyle, CONTROL_HEIGHT},
@@ -56,23 +57,9 @@ fn url_to_open(link: &ContextLink, folder: Option<&Path>) -> Option<String> {
             let path = folder?.join(target);
             let text = path.to_string_lossy().replace('\\', "/");
             let text = text.trim_start_matches('/');
-            Some(format!("file:///{}", encode_path(text)))
+            Some(format!("file:///{}", files::percent_encoded(text)))
         }
     }
-}
-
-/// Un `%2e%2e` laissé tel quel serait relu `..` à l'ouverture, et sortirait du dossier sans
-/// avertissement ; un `#` ou un `?` couperait le chemin.
-fn encode_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 /// Ce qu'il faut savoir avant d'ouvrir ce lien.

@@ -1,5 +1,6 @@
 //! Temps CPU par image d'un très grand graphe. À lancer en release :
 //! `cargo test --release -p archibald-canvas --test performance -- --ignored --nocapture`
+//! `NODES=5000` mesure un graphe plus grand que les mille nœuds d'origine.
 
 mod common;
 
@@ -10,12 +11,19 @@ use std::time::{Duration, Instant};
 
 const COLUMNS: usize = 40;
 
-/// 800 systèmes, 200 classes, 2 000 dépendances et des flèches de type.
+fn node_count() -> usize {
+    let asked = std::env::var("NODES").ok().and_then(|n| n.parse().ok());
+    asked.unwrap_or(1000)
+}
+
+/// Pour mille nœuds : 800 systèmes, 200 classes, 2 000 dépendances et des flèches de type.
 fn large() -> (Project, Vec<NodeId>) {
+    let count = node_count();
+    let system_count = count * 4 / 5;
     let mut s = Shop::empty("Racine");
     let root = s.root;
     let place = |i: usize| ((i % COLUMNS) as f32 * 360.0, (i / COLUMNS) as f32 * 280.0);
-    let systems: Vec<SystemId> = (0..800)
+    let systems: Vec<SystemId> = (0..system_count)
         .map(|i| {
             s.system(
                 root,
@@ -32,7 +40,7 @@ fn large() -> (Project, Vec<NodeId>) {
             .wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) % n
     };
-    for i in 0..2000 {
+    for i in 0..count * 2 {
         // Surtout des voisins, parfois un système lointain.
         let from = i % systems.len();
         let far = random(20) == 0;
@@ -44,7 +52,7 @@ fn large() -> (Project, Vec<NodeId>) {
             s.link(systems[from], systems[to], "utilise");
         }
     }
-    let classes: Vec<ClassId> = (800..1000)
+    let classes: Vec<ClassId> = (system_count..count)
         .map(|i| s.class(root, &format!("Classe{i}"), place(i), true))
         .collect();
     for (i, class) in classes.iter().enumerate() {

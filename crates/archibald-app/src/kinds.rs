@@ -1,6 +1,6 @@
 //! Noms des genres de nœuds. Ce qu'on peut créer, et où, vient du graphe : `archibald_canvas::creatable_nodes`.
 
-use archibald_core::SystemKind;
+use archibald_core::{ClassKind, SystemKind};
 
 /// Tous les genres de nœuds.
 pub const ALL_SYSTEM_KINDS: [SystemKind; 11] = [
@@ -17,6 +17,15 @@ pub const ALL_SYSTEM_KINDS: [SystemKind; 11] = [
     SystemKind::Reference,
 ];
 
+/// Tous les genres de structures de données.
+pub const CLASS_KINDS: [ClassKind; 5] = [
+    ClassKind::Class,
+    ClassKind::Struct,
+    ClassKind::Enumeration,
+    ClassKind::Interface,
+    ClassKind::Trait,
+];
+
 /// Clé de traduction du nom d'un genre (« Tâche », « Endpoint HTTP »…).
 pub fn label_key(kind: SystemKind) -> &'static str {
     match kind {
@@ -31,5 +40,15 @@ pub fn label_key(kind: SystemKind) -> &'static str {
         SystemKind::Message => "nodes.message",
         SystemKind::Notification => "nodes.notification",
         SystemKind::Reference => "nodes.reference",
+    }
+}
+
+pub fn class_kind_key(kind: ClassKind) -> &'static str {
+    match kind {
+        ClassKind::Class => "common.class",
+        ClassKind::Struct => "inspecting.kind_struct",
+        ClassKind::Enumeration => "inspecting.kind_enumeration",
+        ClassKind::Interface => "inspecting.kind_interface",
+        ClassKind::Trait => "inspecting.kind_trait",
     }
 }

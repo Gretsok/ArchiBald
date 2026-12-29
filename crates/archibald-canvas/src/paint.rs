@@ -918,6 +918,11 @@ impl GraphPainter<'_> {
             );
             let (mut points, _) = self.lifted_route(route, 1.0, lifts, scene.type_notches(i));
             self.shift_to_cards(scene, looks, (arrow.from, arrow.to), route, &mut points);
+            if arrow.implements {
+                self.draw_implementation(points, route.to.normal(), color, out);
+                fade_all(&mut out[start..], shown.arrow_opacity(arrow.from, arrow.to));
+                continue;
+            }
             out.push(Shape::line(self.rounded_path(&points), stroke));
             if let (Some(first), Some(last)) = (points.first(), points.last()) {
                 let n = route.to.normal();
@@ -933,6 +938,30 @@ impl GraphPainter<'_> {
             }
             fade_all(&mut out[start..], shown.arrow_opacity(arrow.from, arrow.to));
         }
+    }
+
+    /// Tireté terminé par un triangle vide, comme en UML : sa forme, pas sa couleur, le distingue
+    /// d'une flèche de type.
+    fn draw_implementation(
+        &self,
+        mut points: Vec<Pos2>,
+        n: Vec2,
+        color: Color32,
+        out: &mut Vec<Shape>,
+    ) {
+        let Some(&end) = points.last() else {
+            return;
+        };
+        let size = (11.0 * self.zoom()).clamp(5.0, 14.0);
+        shorten_end(&mut points, size);
+        let stroke = Stroke::new(self.whole_pixel_width(1.0), color);
+        self.draw_dashes(&self.rounded_path(&points), stroke, 5.0, 4.0, out);
+        let (tip, wing) = (end + n * 0.5, n.rot90() * size * 0.55);
+        out.push(Shape::convex_polygon(
+            vec![tip, tip + n * size + wing, tip + n * size - wing],
+            self.palette.canvas_background,
+            Stroke::new(self.whole_pixel_width(1.5), color),
+        ));
     }
 
     // --- Cartes ---

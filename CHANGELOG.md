@@ -6,6 +6,54 @@ Every change that matters to ArchiBald users, newest first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **ArchiBald keeps a log, and tells you after a crash.** The next time it starts, a window says what
+  happened, shows the log and offers to report the problem on GitHub with the version and the place
+  already filled in. Nothing is sent without you, and the log stays on your computer. "Application
+  logs", in the "…" menu, opens their folder.
+- **All your data models in one window.** Ctrl+Shift+D, or the "{ }" button in the top bar, lists the
+  classes, structures, enumerations, interfaces and traits of the project, arranged by system. Search
+  by name, attribute or kind, and read beside the list what each one contains and what uses it.
+- **Interfaces and traits.** Add one like a class, then say in "Implements" which classes follow it. A
+  dashed arrow shows it on the graph, and the export tells the AI.
+- **A dependency can name what it involves.** In its details, link it to the actions, attributes and
+  methods concerned. ArchiBald also shows there the ones it finds by itself in the content of the two
+  systems.
+
+### Changed
+
+- **Saved projects change format** to hold these additions. ArchiBald asks you when it opens one, and
+  can keep a copy. An older version will no longer open a converted project.
+- **The AI describes what your project does more clearly.** It now knows what each kind of node
+  stands for. What a system does becomes actions, with inputs and outputs typed by your data
+  structures, instead of text on the dependencies. ArchiBald reviews its work and tells it what is
+  missing.
+- **The AI opens ArchiBald as soon as it uses it**, even just to read your project, and no longer only
+  before its first change.
+- **Actions created by an AI read from left to right**, in the order they happen.
+- **ArchiBald draws with the most economical graphics card.** On a laptop with two of them, it woke
+  the powerful one for nothing and used more memory.
+
+### Fixed
+
+- **A frame that the system refuses to show is asked for again right away.** The window could keep an
+  empty or old image until the next movement, especially when it wasn't in front.
+- **An AI can change a very large project again.** Beyond about 25,000 nodes, opening a transaction
+  failed. Transactions also take much less room in the file.
+- **A large project uses about half as much memory**, above all while an AI works on it.
+- **The AI finds its way in a very large project.** It received everything at once, far more than it
+  can read. ArchiBald now shows it a view that fits, and tells it where to look next.
+- **A name in Arabic, Chinese or emoji no longer spills out of its card** when no installed font can
+  draw it.
+- **In a small window, the buttons of "Export for AI" stay visible.**
+- **In a small, enlarged window, "New system" no longer leaves the screen.** The buttons that no longer
+  fit are in the "…" menu.
+- **`archibald-cli` accepts the beginning of a commit or transaction id**, like Git. It only
+  recognized the end of the one it shows.
+- **The AI reads all of its instructions.** Claude Code cut off the end, including the part about
+  transactions and opening the application.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

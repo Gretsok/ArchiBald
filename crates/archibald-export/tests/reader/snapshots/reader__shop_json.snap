@@ -147,6 +147,7 @@ expression: "to_json(&s.project, s.project.root())"
        {
         "id": "00000000-0000-0000-0000-00000000000d",
         "description": "Encaisse la commande.",
+        "linked": [],
         "to": {
          "id": "00000000-0000-0000-0000-00000000000a",
          "path": [
@@ -171,6 +172,7 @@ expression: "to_json(&s.project, s.project.root())"
          "x": 13.0,
          "y": 0.0
         },
+        "implements": [],
         "attributes": [
          {
           "id": "00000000-0000-0000-0000-00000000000f",
@@ -210,6 +212,7 @@ expression: "to_json(&s.project, s.project.root())"
          "x": 16.0,
          "y": 0.0
         },
+        "implements": [],
         "attributes": [
          {
           "id": "00000000-0000-0000-0000-000000000012",
@@ -258,6 +261,7 @@ expression: "to_json(&s.project, s.project.root())"
          "x": 20.0,
          "y": 0.0
         },
+        "implements": [],
         "attributes": [
          {
           "id": "00000000-0000-0000-0000-000000000016",

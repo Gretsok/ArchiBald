@@ -66,6 +66,7 @@ fn linking_deleting_undoing_and_redoing() {
         from,
         to,
         description: String::new(),
+        linked: Vec::new(),
     };
     let again = Command::Create(Entity::Dependency(again));
     app.perform_and_wait(Action::Execute(again));

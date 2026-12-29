@@ -64,6 +64,8 @@ stored_names!(ClassKind, "class kind", {
     Class => "class",
     Struct => "struct",
     Enumeration => "enumeration",
+    Interface => "interface",
+    Trait => "trait",
 });
 
 stored_names!(Passing, "passing mode", {

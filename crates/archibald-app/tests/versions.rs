@@ -239,3 +239,27 @@ fn a_new_version_is_announced_installed_and_managed() {
     app.wait_until("default", |_| launcher.settings().default.is_some());
     assert_eq!(launcher.settings().default, Some(current));
 }
+
+#[test]
+fn a_crash_is_told_at_the_next_start_and_can_be_reported() {
+    let mut shots = SnapshotResults::new();
+    let mut app = App::home(Options {
+        crash: Some(archibald_app::journal::Crash {
+            journal: "/journaux/archibald-1.txt".into(),
+            version: "0.4.0".into(),
+            place: "crates/archibald-canvas/src/scene.rs:12:9".into(),
+        }),
+        ..Options::default()
+    });
+    app.snapshot(&mut shots, "crash_fr_light");
+    app.click("Voir le journal");
+    let report = app.opened_by_a_click_on("Signaler");
+    assert!(report[0].contains("scene.rs:12:9"), "{report:?}");
+    app.click("Continuer");
+    assert!(!app.has("s'est arrêté brusquement"));
+    app.click("Réglages");
+    app.click("Journaux de l'application");
+    let journals = app.dir.path().join("journaux");
+    let opened = app.files.1.lock().unwrap().clone();
+    assert_eq!(opened, ["/journaux/archibald-1.txt".into(), journals]);
+}

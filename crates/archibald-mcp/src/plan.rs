@@ -10,7 +10,9 @@ use crate::{
     ResultForAi,
     ops::*,
     placement,
-    refs::{Aliases, Kind, describe_entity, path_of, resolve_reference, system_kind_label},
+    refs::{
+        Aliases, Kind, describe_entity, path_of, resolve_reference, system_kind_label, system_of,
+    },
     text::quoted,
 };
 use archibald_core::*;
@@ -53,9 +55,11 @@ pub fn plan_operations(
         changes: ChangeSet::default(),
         aliases: Aliases::new(),
         pending_class_types: BTreeMap::new(),
+        pending_implementations: BTreeMap::new(),
         local_paths,
         free_text_types: Vec::new(),
         nodes_to_place: BTreeSet::new(),
+        steps_in_order: Vec::new(),
         created: Vec::new(),
         deleted: BTreeSet::new(),
         warnings: Vec::new(),
@@ -68,6 +72,7 @@ pub fn plan_operations(
     }
     planner
         .link_pending_class_types()
+        .and_then(|()| planner.link_pending_implementations())
         .map_err(|(index, e)| error_at(index, e))?;
     planner.warn_about_types_named_like_classes();
     planner.place_new_nodes();
@@ -90,11 +95,15 @@ struct Planner {
     /// être créée plus loin dans l'appel, et les dépendances déclarées explicitement évitent alors
     /// d'en créer d'office.
     pending_class_types: BTreeMap<EntityId, (usize, TypeInput)>,
+    /// De même pour ce qu'une classe implémente.
+    pending_implementations: BTreeMap<ClassId, (usize, Vec<TypeInput>)>,
     /// Les chemins locaux n'ont de sens qu'à côté d'un fichier de projet (SQLite).
     local_paths: bool,
     /// Types en texte libre, pour signaler ceux qui portent le nom d'une classe du projet.
     free_text_types: Vec<(usize, String)>,
     nodes_to_place: BTreeSet<NodeId>,
+    /// Couples (avant, après) demandés, à placer de gauche à droite.
+    steps_in_order: Vec<(NodeId, NodeId)>,
     created: Vec<CreatedEntity>,
     deleted: BTreeSet<EntityId>,
     warnings: Vec<String>,
@@ -348,26 +357,30 @@ impl Planner {
                 from,
                 to,
                 description,
+                linked,
             } => {
+                let (from, to) = (self.find_system(&from)?, self.find_system(&to)?);
                 // Une référence n'est qu'un renvoi : la dépendance relie sa cible.
-                let dependency = Dependency {
-                    id: DependencyId::new(),
-                    from: self
-                        .project()
-                        .reference_target_or_self(self.find_system(&from)?),
-                    to: self
-                        .project()
-                        .reference_target_or_self(self.find_system(&to)?),
-                    description,
-                };
+                let project = self.project();
+                let (from, to) = (
+                    project.reference_target_or_self(from),
+                    project.reference_target_or_self(to),
+                );
+                let mut dependency = Dependency::new(from, to);
+                dependency.description = description;
+                dependency.linked = self.find_linked(&dependency, &linked)?;
                 self.create_entity(alias, dependency.into())
             }
             Operation::UpdateDependency {
                 target,
                 description,
+                linked,
             } => {
                 let mut dependency = find_entity!(self, &target, Dependency);
-                dependency.description = description;
+                set_if_given(&mut dependency.description, description);
+                if let Some(linked) = linked {
+                    dependency.linked = self.find_linked(&dependency, &linked)?;
+                }
                 self.execute(Command::Update(dependency.into()))
             }
             Operation::CreateMetadataField {
@@ -479,6 +492,9 @@ impl Planner {
         let id = system.id;
         self.nodes_to_place.insert(NodeId::System(id));
         self.create_entity(new.alias, system.into())?;
+        if let Some(before) = &new.after {
+            self.place_after(id, before)?;
+        }
         for (direction, values) in io_values {
             for value in values {
                 self.create_io_value(id, direction, value)?;
@@ -496,9 +512,30 @@ impl Planner {
                 self.nodes_to_place.insert(NodeId::System(system.id));
             }
         }
+        let after = changes.after.clone();
         self.fill_system(&mut system, changes)?;
         self.execute(Command::Update(system.into()))?;
         self.warn_about_cleared_fields(&before);
+        match after {
+            Some(previous) => self.place_after(before.id, &previous),
+            None => Ok(()),
+        }
+    }
+
+    /// Range un système juste à droite de celui qui le précède dans le temps.
+    fn place_after(&mut self, system: SystemId, before: &str) -> ResultForAi {
+        let before_id = self.find_system(before)?;
+        let parent = |id| self.project().system(id).and_then(|s| s.parent);
+        if before_id == system || parent(before_id).is_none() || parent(before_id) != parent(system)
+        {
+            return Err(format!(
+                "\"after\" must be another node of the same parent, and \"{before}\" is not."
+            ));
+        }
+        let system = NodeId::System(system);
+        self.nodes_to_place.insert(system);
+        self.steps_in_order
+            .push((NodeId::System(before_id), system));
         Ok(())
     }
 
@@ -589,7 +626,43 @@ impl Planner {
         for method in new.methods {
             self.create_method(id, method)?;
         }
+        self.set_implementations(id, new.implements);
         Ok(())
+    }
+
+    /// Retenu pour la fin du plan : l'interface peut être créée plus loin dans l'appel.
+    fn set_implementations(&mut self, class: ClassId, implements: Vec<TypeInput>) {
+        let asked = (self.operation_index, implements);
+        self.pending_implementations.insert(class, asked);
+    }
+
+    /// Ce que désigne `linked` dans une dépendance. Un bout de la dépendance n'y ajoute rien.
+    fn find_linked(
+        &self,
+        dependency: &Dependency,
+        linked: &[String],
+    ) -> ResultForAi<Vec<EntityId>> {
+        const KINDS: [Kind; 3] = [Kind::System, Kind::Attribute, Kind::Method];
+        let ends = [dependency.from, dependency.to];
+        let mut found = Vec::new();
+        for reference in linked {
+            let project = self.project();
+            let id = resolve_reference(project, &self.aliases, reference, &KINDS)?;
+            let within = system_of(project, id);
+            let is_inside = |end| within.is_some_and(|s| project.is_ancestor_or_self(end, s));
+            if !ends.into_iter().any(is_inside) {
+                return Err(format!(
+                    "{} is neither inside the \"from\" nor inside the \"to\" of the dependency: \
+                     \"linked\" only names the actions, attributes and methods, inside these two \
+                     systems, that the dependency is about.",
+                    quoted(reference)
+                ));
+            }
+            if !ends.map(EntityId::System).contains(&id) {
+                found.push(id);
+            }
+        }
+        Ok(found)
     }
 
     fn update_class(&mut self, changes: ClassChanges) -> ResultForAi {
@@ -613,6 +686,9 @@ impl Planner {
             changes.attributes_exhaustive,
         );
         set_if_given(&mut class.methods_exhaustive, changes.methods_exhaustive);
+        if let Some(implements) = changes.implements {
+            self.set_implementations(class.id, implements);
+        }
         self.execute(Command::Update(class.into()))
     }
 
@@ -963,6 +1039,35 @@ impl Planner {
         self.execute(Command::Update(entity))
     }
 
+    fn link_pending_implementations(&mut self) -> Result<(), (usize, String)> {
+        for (id, (index, wanted)) in std::mem::take(&mut self.pending_implementations) {
+            self.operation_index = index;
+            let Some(mut class) = self.project().class(id).cloned() else {
+                continue;
+            };
+            let resolved = wanted.iter().map(|ty| self.resolve_implemented(ty));
+            let resolved: ResultForAi<Vec<_>> = resolved.collect();
+            class.implements = resolved.map_err(|e| (index, e))?;
+            if self.project().class(id) != Some(&class) {
+                let update = Command::Update(class.into());
+                self.execute(update).map_err(|e| (index, e))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Une IA écrit volontiers le seul nom d'une interface du projet : la relier vaut mieux que la
+    /// garder en texte libre.
+    fn resolve_implemented(&mut self, ty: &TypeInput) -> ResultForAi<TypeRef> {
+        if let TypeInput::Text(name) = ty
+            && let Ok(EntityId::Class(class)) =
+                resolve_reference(self.project(), &self.aliases, name, &[Kind::Class])
+        {
+            return Ok(TypeRef::Class(class));
+        }
+        self.resolve_type(ty)
+    }
+
     fn warn_about_types_named_like_classes(&mut self) {
         for (index, text) in std::mem::take(&mut self.free_text_types) {
             let class = self.project().classes().find(|c| c.name == text);
@@ -978,7 +1083,8 @@ impl Planner {
     }
 
     fn place_new_nodes(&mut self) {
-        let moves = placement::place_nodes(self.project(), &self.nodes_to_place);
+        let moves =
+            placement::place_nodes(self.project(), &self.nodes_to_place, &self.steps_in_order);
         // Placer est un confort : un échec ne doit pas faire perdre le travail demandé.
         if !moves.is_empty()
             && let Err(e) = self.execute(Command::MoveNodes(moves))
@@ -1225,6 +1331,12 @@ pub fn explain_command_error(project: &Project, error: &CommandError) -> String 
         CommandError::DuplicateDependency => {
             "this dependency already exists; use update_dependency to describe it.".into()
         }
+        CommandError::SelfImplementation => "a class, an interface or a trait cannot implement or \
+             extend itself, even through another one: remove one of the \"implements\" of the loop."
+            .into(),
+        CommandError::NotLinkable => "\"linked\" only takes actions and other systems, attributes \
+             and methods."
+            .into(),
         other => format!("{other}."),
     }
 }
@@ -1271,6 +1383,57 @@ pub mod tests {
         replayed.apply(&plan.changes.inverse());
         assert_eq!(&replayed, project);
         (plan.after.clone(), plan)
+    }
+
+    fn position(project: &Project, path: &str) -> Position {
+        match project.entity(get(project, path)) {
+            Some(Entity::System(s)) => s.position,
+            _ => panic!("{path}"),
+        }
+    }
+
+    #[test]
+    fn actions_are_placed_in_the_order_they_happen() {
+        let (p, _) = run(
+            &shop(),
+            json!([
+                {"op": "create_system", "ref": "app", "name": "Extractor", "kind": "application"},
+                {"op": "create_system", "ref": "run", "parent": "$app", "kind": "action",
+                 "name": "Extract"},
+                {"op": "create_system", "ref": "find", "parent": "$app", "kind": "action",
+                 "name": "Find"},
+                {"op": "create_system", "ref": "read", "parent": "$app", "kind": "action",
+                 "name": "Read"},
+                {"op": "create_system", "ref": "csv", "parent": "$app", "kind": "file",
+                 "name": "Csv"},
+                // Déclarées dans le désordre : c'est la création des étapes qui compte.
+                {"op": "create_dependency", "from": "$run", "to": "$csv"},
+                {"op": "create_dependency", "from": "$run", "to": "$read"},
+                {"op": "create_dependency", "from": "$run", "to": "$find"},
+            ]),
+        );
+        let at = |name: &str| position(&p, &format!("Extractor/{name}"));
+        assert!(at("Extract").x < at("Find").x);
+        assert!(at("Find").x < at("Read").x && at("Read").x < at("Csv").x);
+        assert!(at("Find").y == at("Read").y && at("Read").y == at("Csv").y);
+
+        // Une étape ajoutée ou déplacée ensuite se range derrière celle qu'on nomme.
+        let ops = json!([
+            {"op": "create_system", "parent": "Extractor", "kind": "action", "name": "Send",
+             "after": "Extractor/Csv"},
+            {"op": "update_system", "target": "Extractor/Find", "after": "Send"},
+        ]);
+        let (q, _) = run(&p, ops);
+        let at = |name: &str| position(&q, &format!("Extractor/{name}"));
+        assert!(at("Csv").x < at("Send").x && at("Send").x < at("Find").x);
+        assert_eq!((at("Send").y, at("Find").y), (at("Csv").y, at("Csv").y));
+        assert_eq!(at("Read"), position(&p, "Extractor/Read"));
+
+        for before in ["Billing", "Extractor/Read", "/"] {
+            let ops = json!([{"op": "update_system", "target": "Extractor/Read", "after": before}]);
+            let e = error(&p, ops);
+            assert!(e.contains("another node of the same parent"), "{e}");
+        }
     }
 
     #[test]
@@ -1870,6 +2033,70 @@ pub mod tests {
         assert_eq!(p.class(status).unwrap().kind, ClassKind::Enumeration);
         assert_eq!(attribute(&p, "Status/Late").comment, "since the due date");
         assert_eq!(p.class(line).unwrap().kind, ClassKind::Struct);
+    }
+
+    #[test]
+    fn a_class_implements_an_interface_created_later_in_the_call() {
+        let ops = json!([
+            {"op": "create_class", "ref": "order", "system": "Billing", "name": "Order",
+             "implements": [{"class": "$payable"}, "Dated", "Iterator", ""]},
+            {"op": "create_class", "ref": "payable", "system": "Catalog", "name": "Payable",
+             "kind": "interface", "methods": [{"name": "pay"}]},
+            {"op": "create_class", "system": "Billing", "name": "Dated", "kind": "trait"},
+        ]);
+        let (p, plan) = run(&shop(), ops);
+        let class = |path| match get(&p, path) {
+            EntityId::Class(id) => p.class(id).unwrap(),
+            _ => panic!(),
+        };
+        let (payable, dated) = (class("Payable"), class("Dated"));
+        assert_eq!(
+            (payable.kind, dated.kind),
+            (ClassKind::Interface, ClassKind::Trait)
+        );
+        let expected = [
+            TypeRef::Class(payable.id),
+            TypeRef::Class(dated.id),
+            TypeRef::External("Iterator".into()),
+        ];
+        assert_eq!(class("Order").implements, expected);
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        get(&p, "Billing -> Catalog");
+
+        let ops = json!([{"op": "update_class", "target": "Dated", "implements": ["Order"]}]);
+        let e = error(&p, ops);
+        assert!(e.contains("cannot implement or extend itself"), "{e}");
+        let ops = json!([{"op": "update_class", "target": "Order", "implements": []}]);
+        let (p, _) = run(&p, ops);
+        let EntityId::Class(order) = get(&p, "Order") else {
+            panic!()
+        };
+        assert!(p.class(order).unwrap().implements.is_empty());
+    }
+
+    #[test]
+    fn a_dependency_names_the_elements_it_is_about() {
+        let (p, _) = run(
+            &shop(),
+            json!([
+                {"op": "create_system", "ref": "find", "parent": "Catalog", "name": "Find a product",
+                 "kind": "action"},
+                {"op": "create_dependency", "from": "Catalog", "to": "Billing",
+                 "linked": ["$find", "Invoice/total", "Catalog"]},
+            ]),
+        );
+        let linked = |p: &Project| match get(p, "Catalog -> Billing") {
+            EntityId::Dependency(id) => p.dependency(id).unwrap().linked.clone(),
+            _ => panic!(),
+        };
+        let expected = [get(&p, "Find a product"), get(&p, "Invoice/total")];
+        assert_eq!(BTreeSet::from_iter(linked(&p)), BTreeSet::from(expected));
+
+        let update = |linked: Value| json!([{"op": "update_dependency", "target": "Catalog -> Billing", "linked": linked}]);
+        let e = error(&p, update(json!(["/"])));
+        assert!(e.contains("neither inside"), "{e}");
+        let (p, _) = run(&p, update(json!(["Invoice/pay"])));
+        assert_eq!(linked(&p), [get(&p, "Invoice/pay")]);
     }
 
     #[test]

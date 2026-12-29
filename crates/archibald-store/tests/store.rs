@@ -174,6 +174,7 @@ fn sample() -> Sample {
         from: a.id,
         to: b.id,
         description: "A appelle B".into(),
+        linked: Vec::new(),
     };
     let mut c1 = Class::new(a.id, "C1", Position::new(10.0, 20.5));
     c1.attributes_exhaustive = true;
@@ -425,6 +426,7 @@ fn incremental_commits_match_expected_state() {
             from: sys.id,
             to: s.b,
             description: String::new(),
+            linked: Vec::new(),
         };
         let (sys_id, class_id, attr_id) = (sys.id, class.id, attr.id);
         step(
@@ -818,6 +820,7 @@ fn duplicate_dependency_keeps_the_existing_one() {
             from: s.a,
             to: s.b,
             description: "doublon".into(),
+            linked: Vec::new(),
         };
         store
             .commit_to_main(&ChangeSet(vec![Change::created(twin)]))
@@ -1140,6 +1143,35 @@ fn pulse_reads_both_counters() {
         let p = store.read_change_counters().unwrap();
         assert_eq!((p.revision.number, p.transactions), (1, 4));
     });
+}
+
+/// Le projet de départ tenait dans une seule valeur, en clair : au-delà de 64 Mo, plus personne ne
+/// pouvait ouvrir de transaction, et chacune ajoutait au fichier une copie du projet.
+#[test]
+fn a_transaction_opens_on_a_huge_project_and_stays_small() {
+    let env = Env::sqlite();
+    let mut project = Project::new("Énorme");
+    let long = "Une description bien trop longue. ".repeat(30_000);
+    let systems = (0..70).map(|i| {
+        let mut system = System::new(Some(project.root()), format!("S{i}"), Position::default());
+        system.description.clone_from(&long);
+        Change::created(system)
+    });
+    let created = ChangeSet(systems.collect());
+    project.apply(&created);
+    let mut store = create(&env, &project);
+    let size = || {
+        fs::metadata(env.dir.path().join("project.archibald"))
+            .unwrap()
+            .len()
+    };
+    env.raw("PRAGMA wal_checkpoint(TRUNCATE)");
+    let before = size();
+    let by = sig("Claude", true, "essai");
+    let id = store.begin_transaction(&by).unwrap().transaction.id;
+    assert_eq!(store.read_transaction(id).unwrap().base, project);
+    env.raw("PRAGMA wal_checkpoint(TRUNCATE)");
+    assert!(size() < before + before / 10, "{before} -> {}", size());
 }
 
 #[test]
@@ -2051,6 +2083,16 @@ fn kinds() -> Kinds {
     record.kind = ClassKind::Struct;
     record.comment = "Des données, sans comportement".into();
     record.links = vec![link(LinkKind::Url, "https://example.com/recu", "")];
+    let mut interface = Class::new(app.id, "Imprimable", Position::default());
+    interface.kind = ClassKind::Interface;
+    interface.implements = vec![TypeRef::External("Display".into())];
+    let mut behaviour = Class::new(app.id, "Horodaté", Position::default());
+    behaviour.kind = ClassKind::Trait;
+    record.implements = vec![
+        TypeRef::Class(interface.id),
+        TypeRef::Class(behaviour.id),
+        TypeRef::External("Clone \"o'\"".into()),
+    ];
     let mut state = Class::new(app.id, "État", Position::default());
     state.kind = ClassKind::Enumeration;
     let variant = Attribute {
@@ -2151,6 +2193,12 @@ fn kinds() -> Kinds {
     commented(Entity::ReturnValue(
         s.project.return_value(s.method).unwrap().clone(),
     ));
+    let mut linked = Dependency::new(app.id, external.id);
+    linked.linked = vec![
+        EntityId::System(action.id),
+        EntityId::Attribute(collection.id),
+        EntityId::Method(s.method),
+    ];
     let ids = (action.id, reference.id, io_in.id, record.id);
     let mut created: Vec<Entity> = vec![
         app.into(),
@@ -2160,6 +2208,9 @@ fn kinds() -> Kinds {
         endpoint.into(),
         call.into(),
         reference.into(),
+        linked.into(),
+        interface.into(),
+        behaviour.into(),
         record.into(),
         state.into(),
         variant.into(),
@@ -2360,6 +2411,29 @@ fn a_class_deleted_in_the_database_leaves_nested_types_sound() {
     });
 }
 
+/// Les listes en JSON n'ont pas de clé étrangère : ce qui n'existe plus en est oublié, le reste
+/// demeure.
+#[test]
+fn elements_deleted_in_the_database_leave_the_lists_that_name_them() {
+    each_backend(|env| {
+        let k = kinds();
+        create(env, &k.project);
+        let fk = match env.location {
+            Location::Sqlite(_) => "PRAGMA foreign_keys = ON;",
+            Location::Postgres(_) => "",
+        };
+        env.raw(&format!(
+            "{fk} DELETE FROM classes WHERE name = 'Imprimable'; \
+             DELETE FROM systems WHERE id = '{}'",
+            k.action
+        ));
+        let p = Store::open(&env.location).unwrap().1.project;
+        assert_eq!(p.class(k.record).unwrap().implements.len(), 2);
+        let linked = p.dependencies().map(|d| d.linked.len());
+        assert_eq!(linked.max(), Some(2));
+    });
+}
+
 #[test]
 fn only_sqlite_accepts_local_paths() {
     each_backend(|env| {
@@ -2437,6 +2511,9 @@ fn projects_can_be_written_at_any_older_format() {
     );
     // Le format 5 connaît les genres, pas les points de sortie.
     let refused = archibald_store::create_sqlite_at_format(&path, &k.project, 5);
+    assert!(refused.is_err());
+    // Le format 6 ne connaît ni les interfaces ni les éléments liés.
+    let refused = archibald_store::create_sqlite_at_format(&path, &k.project, 6);
     assert!(refused.is_err());
     let refused = archibald_store::create_sqlite_at_format(&path, &project, FORMAT + 1);
     assert!(refused.is_err());

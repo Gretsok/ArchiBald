@@ -1,7 +1,7 @@
 //! Description lisible de ce qu'un `ChangeSet` modifie : lignes détaillées pour l'affichage,
 //! résumé d'une ligne pour les commits sans message.
 
-use crate::labels::{EntityKind, class_kind_key, exit_io_key, system_kind_key};
+use crate::labels::{EntityKind, class_kind_key, exit_io_key, implements_key, system_kind_key};
 use crate::view::{display_name, option_label, path_label, reference_target};
 use archibald_core::{
     Change, ChangeSet, ClassId, ContextLink, Entity, EntityId, Field, IoDirection, LinkKind,
@@ -209,6 +209,10 @@ impl<'a> EntityDescriber<'a> {
             (Entity::System(s), Field::Route) => text(&s.route),
             (Entity::System(s), Field::Destination) => text(&s.destination),
             (Entity::Class(c), Field::Kind) => Some(self.tr(class_kind_key(c.kind)).to_owned()),
+            (Entity::Class(c), Field::Implements) => {
+                let types: Vec<_> = c.implements.iter().map(|ty| self.type_text(ty)).collect();
+                (!types.is_empty()).then(|| types.join(", "))
+            }
             (Entity::Class(c), Field::Comment) => text(&c.comment),
             (Entity::Class(c), Field::Links) => self.links_text(&c.links),
             (Entity::Attribute(a), Field::Comment) => text(&a.comment),
@@ -249,6 +253,14 @@ impl<'a> EntityDescriber<'a> {
             (Entity::Dependency(d), Field::From) => system(d.from),
             (Entity::Dependency(d), Field::To) => system(d.to),
             (Entity::Dependency(d), Field::Description) => text(&d.description),
+            (Entity::Dependency(d), Field::Linked) => {
+                let title = |id: &EntityId| {
+                    let entity = self.find(|p| p.entity(*id));
+                    entity.map_or_else(|| "?".to_owned(), |e| self.entity_title(&e))
+                };
+                let titles: Vec<_> = d.linked.iter().map(title).collect();
+                (!titles.is_empty()).then(|| titles.join(", "))
+            }
             (Entity::Attribute(a), Field::Description) => text(&a.description),
             (Entity::Attribute(a), Field::Order) => Some(a.order.to_string()),
             (Entity::Method(m), Field::Description) => text(&m.description),
@@ -297,6 +309,7 @@ impl<'a> EntityDescriber<'a> {
                 self.tr("export.fl_address")
             }
             (Entity::System(_) | Entity::Class(_), Field::Kind) => self.tr("export.fl_node_kind"),
+            (Entity::Class(c), Field::Implements) => self.tr(implements_key(c.kind)),
             _ => self.usual_field_label(field),
         }
     }
@@ -339,6 +352,8 @@ impl<'a> EntityDescriber<'a> {
             Field::Route => "export.fl_route",
             Field::Destination => "export.fl_destination",
             Field::Direction => "export.fl_direction",
+            Field::Implements => "export.fl_implements",
+            Field::Linked => "export.fl_linked",
         })
     }
 }
@@ -371,6 +386,7 @@ pub(crate) fn displayed_fields(e: &Entity) -> &'static [Field] {
             Field::Kind,
             Field::Comment,
             Field::Links,
+            Field::Implements,
             Field::AttributesExhaustive,
             Field::MethodsExhaustive,
             Field::Position,
@@ -385,7 +401,7 @@ pub(crate) fn displayed_fields(e: &Entity) -> &'static [Field] {
             Field::Order,
         ],
         Entity::MetadataValue(_) => &[Field::Content],
-        Entity::Dependency(_) => &[Field::From, Field::To, Field::Description],
+        Entity::Dependency(_) => &[Field::From, Field::To, Field::Description, Field::Linked],
         Entity::Attribute(_) | Entity::Parameter(_) => &[
             Field::Name,
             Field::Description,
