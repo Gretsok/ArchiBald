@@ -8,6 +8,11 @@ Le format suit [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) et les n
 
 ## [Non publié]
 
+### Corrections
+
+- **Le lanceur démarre sur un Windows tout neuf.** Il réclamait un composant de Microsoft,
+  `VCRUNTIME140.dll`, que d'autres programmes installent souvent, mais pas Windows lui-même.
+
 ## [0.3.0] - 2026-12-27
 
 ### Ajouts

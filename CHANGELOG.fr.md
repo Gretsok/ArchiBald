@@ -6,6 +6,14 @@ Tout ce qui change pour les utilisateurs d'ArchiBald, du plus récent au plus an
 
 ## [Non publié]
 
+### Corrections
+
+- **ArchiBald démarre sur un Windows tout neuf.** Il réclamait un composant de Microsoft,
+  `VCRUNTIME140.dll`, que d'autres programmes installent souvent, mais pas Windows lui-même.
+- **Sur un projet PostgreSQL, une coupure entre deux actions ne fait plus échouer la suivante.**
+  ArchiBald se reconnecte et continue. Il pouvait signaler une erreur de connexion, à vous comme à
+  l'IA, alors que le serveur répondait déjà de nouveau.
+
 ## [0.4.0] - 2026-12-27
 
 ### Ajouts

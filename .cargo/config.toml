@@ -1,3 +1,8 @@
 [alias]
 # Outils du dépôt (versions, notes de version) : `cargo xtask --help`.
 xtask = "run --quiet --package xtask --"
+
+# Le moteur C de Microsoft est mis dans l'exécutable : sinon ArchiBald et son lanceur réclament
+# `VCRUNTIME140.dll`, absent d'un Windows neuf, et ne démarrent pas.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
