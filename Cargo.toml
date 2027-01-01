@@ -28,7 +28,7 @@ archibald-versions = { path = "crates/archibald-versions" }
 
 base64 = "0.23"
 clap = { version = "4.6", features = ["derive"] }
-cpal = "0.17"
+cpal = "0.18"
 directories = "6"
 flate2 = "1"
 # Pour vérifier la signature des versions ; ses options (clés aléatoires…) ne servent pas.
